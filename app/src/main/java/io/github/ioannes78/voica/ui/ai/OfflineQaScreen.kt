@@ -21,6 +21,14 @@ import io.github.ioannes78.voica.ai.*
 import io.github.ioannes78.voica.database.OfflineQaSourceException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
+import io.github.ioannes78.voica.audio.PlaybackSnapshot
+import io.github.ioannes78.voica.audio.PlaybackState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 @Composable
 internal fun OfflineQaScreen(
@@ -29,9 +37,13 @@ internal fun OfflineQaScreen(
     requireCurrent: suspend (OfflineQaSourceIdentity) -> OfflineQaSnapshot,
     onBack: () -> Unit,
     evidencePlayback: OfflineQaEvidencePlaybackCoordinator,
+    sourceIdentity: Flow<OfflineQaSourceIdentity?>,
+    playback: StateFlow<PlaybackSnapshot>,
     modifier: Modifier = Modifier,
 ) {
     val state by session.state.collectAsState()
+    val player by playback.collectAsState()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var input by remember(session) { mutableStateOf("") }
@@ -41,13 +53,50 @@ internal fun OfflineQaScreen(
     var playbackBusy by remember(session) { mutableStateOf(false) }
     var playbackNotice by remember(session) { mutableStateOf<String?>(null) }
     var playbackJob by remember(session) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var copyJob by remember(session) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var foreground by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     val listState = rememberLazyListState()
-    val ready = state.phase == OfflineQaSessionPhase.READY && !playbackBusy
+    val ready = foreground && state.phase == OfflineQaSessionPhase.READY && !playbackBusy
     val active = state.phase == OfflineQaSessionPhase.RUNNING || state.phase == OfflineQaSessionPhase.CANCELLING
     val validInput = input.isNotBlank() && input.trim().codePointCount(0, input.trim().length) <= OfflineQaRequest.MAX_QUESTION_CODE_POINTS
 
     LaunchedEffect(session) { session.refresh() }
-    DisposableEffect(session) { onDispose { playbackJob?.cancel(); session.close() } }
+    LaunchedEffect(session, sourceIdentity) {
+        sourceIdentity.collect { identity ->
+            val expected = session.state.value.source
+            if (expected != null && identity != expected) {
+                playbackJob?.cancel()
+                copyJob?.cancel()
+                session.onObservedIdentity(identity)
+                copyNotice = null
+                playbackNotice = null
+            }
+        }
+    }
+    DisposableEffect(session, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    foreground = false
+                    playbackJob?.cancel()
+                    copyJob?.cancel()
+                    session.cancel()
+                }
+                Lifecycle.Event.ON_START -> {
+                    foreground = true
+                    // Revalidation at each action is still required.
+                }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            playbackJob?.cancel()
+            copyJob?.cancel()
+            session.close()
+        }
+    }
     LaunchedEffect(state.turns.size, state.pendingQuestion, state.turns.lastOrNull()) {
         if (state.turns.isNotEmpty() || state.pendingQuestion != null) {
             val index = state.turns.size + if (state.pendingQuestion != null) 0 else -1
@@ -55,7 +104,7 @@ internal fun OfflineQaScreen(
         }
     }
     fun submit(text: String) {
-        if (!playbackBusy && session.submit(text)) { input = ""; copyNotice = null; playbackNotice = null }
+        if (foreground && !playbackBusy && session.submit(text)) { input = ""; copyNotice = null; playbackNotice = null }
     }
     Column(modifier.fillMaxSize().imePadding().padding(horizontal = 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -92,8 +141,8 @@ internal fun OfflineQaScreen(
                 QaQuestion(turn.question)
                 when (val outcome = turn.outcome) {
                     is OfflineQaOutcome.Answer -> QaAnswer(outcome.result, copyEnabled = ready && !copyBusy,
-                        playbackEnabled = ready && !copyBusy, onPlay = { ref ->
-                            if (!playbackBusy) {
+                        playbackEnabled = ready && !copyBusy, player = player, onPlay = { ref ->
+                            if (foreground && !playbackBusy && !copyBusy) {
                                 playbackBusy = true
                                 playbackNotice = "正在核验原声证据…"
                                 playbackJob = scope.launch {
@@ -112,12 +161,12 @@ internal fun OfflineQaScreen(
                             }
                         }, onCopy = {
                         copyBusy = true
-                        scope.launch {
+                        copyJob = scope.launch {
                             try {
                                 val expected = outcome.result.context.request.source
                                 val fresh = requireCurrent(expected)
                                 val current = session.state.value
-                                if (fresh.source != expected || current.source != expected ||
+                                if (!foreground || fresh.source != expected || current.source != expected ||
                                     current.phase != OfflineQaSessionPhase.READY ||
                                     current.turns.none { it === turn }) {
                                     copyNotice = "会话已变化，未复制"
@@ -170,7 +219,7 @@ internal fun OfflineQaScreen(
     }
     if (clearDialog) AlertDialog(onDismissRequest = { clearDialog = false },
         title = { Text("清空问答？") }, text = { Text("当前页面的问答历史将被清除。") },
-        confirmButton = { TextButton(onClick = { playbackJob?.cancel(); session.clear(); input = ""; copyNotice = null; playbackNotice = null; clearDialog = false }) { Text("清空") } },
+        confirmButton = { TextButton(onClick = { playbackJob?.cancel(); copyJob?.cancel(); session.clear(); input = ""; copyNotice = null; playbackNotice = null; clearDialog = false }) { Text("清空") } },
         dismissButton = { TextButton(onClick = { clearDialog = false }) { Text("保留") } })
 }
 
@@ -185,7 +234,7 @@ private fun QaQuestion(question: String) {
 }
 
 @Composable
-private fun QaAnswer(result: OfflineQaResult, copyEnabled: Boolean, playbackEnabled: Boolean, onPlay: (String) -> Unit, onCopy: () -> Unit) {
+private fun QaAnswer(result: OfflineQaResult, copyEnabled: Boolean, playbackEnabled: Boolean, player: PlaybackSnapshot, onPlay: (String) -> Unit, onCopy: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("闻知", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
@@ -209,6 +258,10 @@ private fun QaAnswer(result: OfflineQaResult, copyEnabled: Boolean, playbackEnab
                         Text(speaker, style = MaterialTheme.typography.labelSmall)
                         Text(evidence.excerpt, style = MaterialTheme.typography.bodySmall)
                         if (evidence.isManualRevision) Text("人工修订文本 · 非原声逐字证明", style = MaterialTheme.typography.labelSmall)
+                        if (qaEvidencePositionMatches(evidence, player)) {
+                            Text("播放器位于此证据范围", color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelSmall)
+                        }
                         TextButton(onClick = { onPlay(ref) }, enabled = playbackEnabled) { Text("回听原声") }
                     }
                 }
@@ -216,6 +269,16 @@ private fun QaAnswer(result: OfflineQaResult, copyEnabled: Boolean, playbackEnab
         }
     }
 }
+
+// This is position indication only; snapshot does not carry SHA or prove the
+// current player was started by this citation.
+internal fun qaEvidencePositionMatches(evidence: OfflineQaEvidence, player: PlaybackSnapshot): Boolean =
+    player.recordingId == evidence.source.recordingId &&
+        player.sourceAssetId == evidence.source.canonicalAssetId &&
+        player.durationSampleCount == evidence.source.totalSampleCount &&
+        player.state in setOf(PlaybackState.PLAYING, PlaybackState.PAUSED) &&
+        player.positionSampleIndex >= evidence.anchor.startSampleIndex &&
+        player.positionSampleIndex < evidence.anchor.endSampleIndexExclusive
 
 internal fun qaTime(sample: Long): String {
     val seconds = sample.coerceAtLeast(0) / 16000L

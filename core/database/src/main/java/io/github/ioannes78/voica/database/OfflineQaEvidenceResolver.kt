@@ -2,6 +2,9 @@ package io.github.ioannes78.voica.database
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import io.github.ioannes78.voica.ai.OfflineQaEvidence
 import io.github.ioannes78.voica.ai.OfflineQaFailureCode
 import io.github.ioannes78.voica.ai.OfflineQaSnapshot
@@ -13,6 +16,19 @@ class OfflineQaSourceException(val code: OfflineQaFailureCode) : IllegalStateExc
 class OfflineQaEvidenceResolver(private val database: VoicaDatabase) {
     private val content = Stage12CContentRepository(database)
     private val builder = StructuredTranscriptInputBuilder(database)
+
+    /** Re-read the actual effective lineage on relevant Room commits, not UI display state. */
+    fun observeCurrentIdentity(recordingId: String): Flow<OfflineQaSourceIdentity?> =
+        database.invalidationTracker.createFlow(
+            "recordings", "audio_assets", "audio_derivations", "transcriptions",
+            "transcript_segments", "transcript_speaker_alignments", "transcript_speaker_spans",
+            "diarization_speakers", "transcription_user_metadata", "transcription_revisions",
+            "transcription_revision_paragraphs", "recording_content_selection",
+        ).map {
+            try { loadCurrent(recordingId).source }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+        }.distinctUntilChanged()
 
     suspend fun loadCurrent(recordingId: String): OfflineQaSnapshot =
         database.withTransaction { readCurrent(recordingId) }

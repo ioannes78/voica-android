@@ -7,6 +7,9 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.collect
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -307,6 +310,24 @@ class TranscriptionRepositoryTest {
         dao.upsertAsset(asset.copy(integrityState = AudioIntegrityState.MISSING))
         assertEquals(io.github.ioannes78.voica.ai.OfflineQaFailureCode.SOURCE_UNAVAILABLE,
             (runCatching { resolver.loadCurrent("rec-1") }.exceptionOrNull() as OfflineQaSourceException).code)
+    }
+
+    @Test
+    fun offlineQaIdentityObserverDetectsCanonicalMetadataChange() = runBlocking {
+        completeQaTranscript("项目预算50万元")
+        val resolver = OfflineQaEvidenceResolver(database)
+        val expected = resolver.loadCurrent("rec-1").source
+        val observed = kotlinx.coroutines.channels.Channel<io.github.ioannes78.voica.ai.OfflineQaSourceIdentity?>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        val job = kotlinx.coroutines.CoroutineScope(coroutineContext + kotlinx.coroutines.Dispatchers.Default).launch {
+            resolver.observeCurrentIdentity("rec-1").collect { observed.send(it) }
+        }
+        try {
+            assertEquals(expected, kotlinx.coroutines.withTimeout(10000) { observed.receive() })
+            val dao = database.recordingDao()
+            val asset = checkNotNull(dao.findAsset("rec-1", AudioAssetRole.CANONICAL_WAV))
+            dao.upsertAsset(asset.copy(sha256 = "d".repeat(64)))
+            assertNull(kotlinx.coroutines.withTimeout(10000) { observed.receive() })
+        } finally { job.cancelAndJoin(); observed.close() }
     }
 
     private suspend fun completeQaTranscript(text: String): String {

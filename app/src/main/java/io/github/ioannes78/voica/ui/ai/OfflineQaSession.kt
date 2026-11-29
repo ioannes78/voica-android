@@ -115,6 +115,12 @@ internal class OfflineQaSession(
         if (task?.isCompleted == false) cancel()
     }
 
+    /** Ignore initial/unchanged notifications; never silently switch an established session. */
+    fun onObservedIdentity(identity: OfflineQaSourceIdentity?) {
+        val expected = mutable.value.source ?: return
+        if (identity != expected) invalidate()
+    }
+
     /** Called by page lineage observer; fail closed until refresh verifies a new snapshot. */
     fun invalidate() {
         if (!owner.isActive || mutable.value.phase == OfflineQaSessionPhase.UNAVAILABLE) return

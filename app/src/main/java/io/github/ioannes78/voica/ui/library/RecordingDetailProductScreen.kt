@@ -440,6 +440,11 @@ internal fun RecordingDetailProductScreen(
         onDestinationChanged(selectedTab.toDestination())
     }
 
+    LaunchedEffect(selectedTab, candidatePreview, recordingDocument != null) {
+        if (selectedTab != ProductDetailTab.TRANSCRIPT || candidatePreview || recordingDocument == null) {
+            offlineQaOpen = false
+        }
+    }
     if (offlineQaOpen && selectedTab == ProductDetailTab.TRANSCRIPT && !candidatePreview && recordingDocument != null) {
         val qaScope = rememberCoroutineScope()
         val resolver = application.container.offlineQaEvidenceResolver
@@ -453,7 +458,10 @@ internal fun RecordingDetailProductScreen(
                 application.container.playbackController::playVerifiedEvidence,
             )
         }
+        val sourceIdentity = remember(recording.id, resolver) { resolver.observeCurrentIdentity(recording.id) }
         OfflineQaScreen(
+            sourceIdentity = sourceIdentity,
+            playback = playbackViewModel.snapshot,
             evidencePlayback = evidencePlayback,
             recordingName = recording.displayName,
             session = session,

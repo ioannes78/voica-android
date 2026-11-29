@@ -113,4 +113,35 @@ class OfflineQaSessionTest {
             assertEquals(listOf(0,1,0), counts)
         } finally { session.close() }
     }
+
+    @Test fun observedIdentityOnlyInvalidatesEstablishedChangedSource() = runBlocking {
+        val s = snapshot()
+        val session = OfflineQaSession("r", CoroutineScope(coroutineContext + Dispatchers.Unconfined), { s }, { q, _ -> answer(q, s) })
+        try {
+            session.onObservedIdentity(null)
+            assertTrue(session.refresh())
+            assertTrue(session.submit("预算"))
+            session.onObservedIdentity(s.source)
+            assertEquals(1, session.state.value.turns.size)
+            session.onObservedIdentity(snapshot("新预算").source)
+            assertEquals(OfflineQaSessionPhase.UNAVAILABLE, session.state.value.phase)
+            assertTrue(session.state.value.turns.isEmpty())
+        } finally { session.close() }
+    }
+
+    @Test fun playbackPositionIndicatorRequiresRecordingAssetDurationAndHalfOpenRange() {
+        val s = snapshot()
+        val e = s.evidence.first()
+        val p = io.github.ioannes78.voica.audio.PlaybackSnapshot(
+            recordingId = s.source.recordingId, sourceAssetId = s.source.canonicalAssetId,
+            durationSampleCount = s.source.totalSampleCount,
+            state = io.github.ioannes78.voica.audio.PlaybackState.PLAYING,
+            positionSampleIndex = e.anchor.startSampleIndex,
+        )
+        assertTrue(qaEvidencePositionMatches(e, p))
+        assertFalse(qaEvidencePositionMatches(e, p.copy(recordingId = "other")))
+        assertFalse(qaEvidencePositionMatches(e, p.copy(sourceAssetId = "other")))
+        assertFalse(qaEvidencePositionMatches(e, p.copy(durationSampleCount = 999)))
+        assertFalse(qaEvidencePositionMatches(e, p.copy(positionSampleIndex = e.anchor.endSampleIndexExclusive)))
+    }
 }
