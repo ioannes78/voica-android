@@ -24,6 +24,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import io.github.ioannes78.voica.audio.PlaybackSnapshot
 import io.github.ioannes78.voica.audio.PlaybackState
 import androidx.lifecycle.Lifecycle
@@ -42,7 +44,6 @@ internal fun OfflineQaScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by session.state.collectAsState()
-    val player by playback.collectAsState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -55,6 +56,8 @@ internal fun OfflineQaScreen(
     var playbackJob by remember(session) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var copyJob by remember(session) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var foreground by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    var searchScope by remember(session, state.source) { mutableStateOf(QaSearchScope()) }
+    var filterDialog by remember(session) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val ready = foreground && state.phase == OfflineQaSessionPhase.READY && !playbackBusy
     val active = state.phase == OfflineQaSessionPhase.RUNNING || state.phase == OfflineQaSessionPhase.CANCELLING
@@ -67,10 +70,10 @@ internal fun OfflineQaScreen(
             if (expected != null && identity != expected) {
                 playbackJob?.cancel()
                 copyJob?.cancel()
-                session.onObservedIdentity(identity)
                 copyNotice = null
                 playbackNotice = null
             }
+            session.onObservedIdentity(identity)
         }
     }
     DisposableEffect(session, lifecycle) {
@@ -104,7 +107,7 @@ internal fun OfflineQaScreen(
         }
     }
     fun submit(text: String) {
-        if (foreground && !playbackBusy && session.submit(text)) { input = ""; copyNotice = null; playbackNotice = null }
+        if (foreground && !playbackBusy && session.submit(text, searchScope.speakerId, searchScope.sampleRange)) { input = ""; copyNotice = null; playbackNotice = null }
     }
     Column(modifier.fillMaxSize().imePadding().padding(horizontal = 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -118,6 +121,11 @@ internal fun OfflineQaScreen(
         }
         Text("本地 AI · 仅依据当前转写", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(start = 8.dp, bottom = 8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(qaScopeLabel(searchScope, state.speakers), Modifier.weight(1f),
+                style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            TextButton(onClick = { filterDialog = true }, enabled = ready && !copyBusy) { Text("检索范围") }
+        }
         HorizontalDivider()
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -139,9 +147,11 @@ internal fun OfflineQaScreen(
             }
             items(state.turns) { turn ->
                 QaQuestion(turn.question)
+                Text(qaScopeLabel(turn.scope, state.speakers), style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 when (val outcome = turn.outcome) {
                     is OfflineQaOutcome.Answer -> QaAnswer(outcome.result, copyEnabled = ready && !copyBusy,
-                        playbackEnabled = ready && !copyBusy, player = player, onPlay = { ref ->
+                        playbackEnabled = ready && !copyBusy, playback = playback, onPlay = { ref ->
                             if (foreground && !playbackBusy && !copyBusy) {
                                 playbackBusy = true
                                 playbackNotice = "正在核验原声证据…"
@@ -217,6 +227,11 @@ internal fun OfflineQaScreen(
             else Button(onClick = { submit(input) }, enabled = ready && validInput) { Text("发送") }
         }
     }
+    if (filterDialog && state.source != null && ready) {
+        QaScopeDialog(searchScope, state.speakers, state.source!!.totalSampleCount,
+            onDismiss = { filterDialog = false },
+            onApply = { searchScope = it; filterDialog = false })
+    }
     if (clearDialog) AlertDialog(onDismissRequest = { clearDialog = false },
         title = { Text("清空问答？") }, text = { Text("当前页面的问答历史将被清除。") },
         confirmButton = { TextButton(onClick = { playbackJob?.cancel(); copyJob?.cancel(); session.clear(); input = ""; copyNotice = null; playbackNotice = null; clearDialog = false }) { Text("清空") } },
@@ -234,7 +249,7 @@ private fun QaQuestion(question: String) {
 }
 
 @Composable
-private fun QaAnswer(result: OfflineQaResult, copyEnabled: Boolean, playbackEnabled: Boolean, player: PlaybackSnapshot, onPlay: (String) -> Unit, onCopy: () -> Unit) {
+private fun QaAnswer(result: OfflineQaResult, copyEnabled: Boolean, playbackEnabled: Boolean, playback: StateFlow<PlaybackSnapshot>, onPlay: (String) -> Unit, onCopy: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("闻知", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
@@ -258,7 +273,11 @@ private fun QaAnswer(result: OfflineQaResult, copyEnabled: Boolean, playbackEnab
                         Text(speaker, style = MaterialTheme.typography.labelSmall)
                         Text(evidence.excerpt, style = MaterialTheme.typography.bodySmall)
                         if (evidence.isManualRevision) Text("人工修订文本 · 非原声逐字证明", style = MaterialTheme.typography.labelSmall)
-                        if (qaEvidencePositionMatches(evidence, player)) {
+                        val positionMatchesFlow = remember(evidence, playback) {
+                            playback.map { qaEvidencePositionMatches(evidence, it) }.distinctUntilChanged()
+                        }
+                        val positionMatches by positionMatchesFlow.collectAsState(qaEvidencePositionMatches(evidence, playback.value))
+                        if (positionMatches) {
                             Text("播放器位于此证据范围", color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.labelSmall)
                         }
@@ -268,6 +287,49 @@ private fun QaAnswer(result: OfflineQaResult, copyEnabled: Boolean, playbackEnab
             }
         }
     }
+}
+
+private fun qaScopeLabel(scope: QaSearchScope, speakers: List<QaSpeakerChoice>): String {
+    val speaker = scope.speakerId?.let { id -> speakers.firstOrNull { it.id == id }?.label ?: id } ?: "全部说话人"
+    val range = scope.sampleRange?.let { "${qaTime(it.start)} – ${qaTime(it.endExclusive)}" } ?: "整段录音"
+    return "$speaker · $range"
+}
+
+@Composable
+private fun QaScopeDialog(
+    current: QaSearchScope,
+    speakers: List<QaSpeakerChoice>,
+    total: Long,
+    onDismiss: () -> Unit,
+    onApply: (QaSearchScope) -> Unit,
+) {
+    var selected by remember { mutableStateOf(current.speakerId) }
+    var expanded by remember { mutableStateOf(false) }
+    var start by remember { mutableStateOf(current.sampleRange?.start?.div(16000L)?.toString().orEmpty()) }
+    var end by remember { mutableStateOf(current.sampleRange?.endExclusive?.takeIf { it != total }?.div(16000L)?.toString().orEmpty()) }
+    val parsed = remember(start, end, total) { runCatching { qaParseRange(start, end, total) } }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("检索范围") }, text = {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box {
+                OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(speakers.firstOrNull { it.id == selected }?.label ?: "全部说话人")
+                }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    DropdownMenuItem(text = { Text("全部说话人") }, onClick = { selected = null; expanded = false })
+                    speakers.forEach { choice ->
+                        DropdownMenuItem(text = { Text(choice.label) }, onClick = { selected = choice.id; expanded = false })
+                    }
+                }
+            }
+            Text("时间范围（秒），留空表示录音起点或终点。总时长 ${qaTime(total)}",
+                style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(start, { start = it }, label = { Text("起始秒数") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(end, { end = it }, label = { Text("结束秒数") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            if (parsed.isFailure) Text("请输入有效且不超出录音时长的范围", color = MaterialTheme.colorScheme.error)
+        }
+    }, confirmButton = {
+        TextButton(onClick = { onApply(QaSearchScope(selected, parsed.getOrThrow())) }, enabled = parsed.isSuccess) { Text("应用") }
+    }, dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
 }
 
 // This is position indication only; snapshot does not carry SHA or prove the

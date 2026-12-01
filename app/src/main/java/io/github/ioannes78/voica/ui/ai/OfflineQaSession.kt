@@ -12,6 +12,7 @@ internal enum class OfflineQaSessionPhase { LOADING, READY, RUNNING, CANCELLING,
 internal data class OfflineQaSessionTurn(
     val question: String,
     val outcome: OfflineQaOutcome,
+    val scope: QaSearchScope = QaSearchScope(),
 )
 
 internal data class OfflineQaSessionState(
@@ -20,6 +21,7 @@ internal data class OfflineQaSessionState(
     val turns: List<OfflineQaSessionTurn> = emptyList(),
     val pendingQuestion: String? = null,
     val failure: OfflineQaFailureCode? = null,
+    val speakers: List<QaSpeakerChoice> = emptyList(),
 )
 
 /** Page-owned, dispatcher-confined session. Call public methods from the page dispatcher. */
@@ -35,6 +37,8 @@ internal class OfflineQaSession(
     val state: StateFlow<OfflineQaSessionState> = mutable.asStateFlow()
     private var generation = 0L
     private var task: Job? = null
+    private var observationVersion = 0L
+    private var observedIdentity: OfflineQaSourceIdentity? = null
 
     init { require(recordingId.isNotBlank()) }
 
@@ -44,12 +48,17 @@ internal class OfflineQaSession(
         val previous = mutable.value
         mutable.value = previous.copy(phase = OfflineQaSessionPhase.LOADING, failure = null)
         launchOwned(token) {
+            val observationAtStart = observationVersion
             val snapshot = loadCurrent(recordingId)
+            if (observationVersion != observationAtStart && observedIdentity != snapshot.source) {
+                throw OfflineQaSourceException(OfflineQaFailureCode.SOURCE_CHANGED)
+            }
             if (snapshot.source.recordingId != recordingId) throw OfflineQaSourceException(OfflineQaFailureCode.SOURCE_CHANGED)
             if (isCurrent(token)) {
                 mutable.value = OfflineQaSessionState(
                     phase = OfflineQaSessionPhase.READY,
                     source = snapshot.source,
+                    speakers = qaSpeakerChoices(snapshot),
                     turns = if (previous.source == snapshot.source) previous.turns else emptyList(),
                 )
             }
@@ -63,10 +72,13 @@ internal class OfflineQaSession(
         if (!owner.isActive || before.phase != OfflineQaSessionPhase.READY || task?.isCompleted == false) return false
         val request = try { OfflineQaRequest(source, question.trim(), speakerId, sampleRange) }
         catch (_: IllegalArgumentException) { return false }
-        val history = before.turns.takeLast(OfflineQaPromptContract.MAX_HISTORY_TURNS)
-            .mapNotNull { (it.outcome as? OfflineQaOutcome.Answer)?.result?.let(::OfflineQaHistoryTurn) }
-        // Do not bridge a failed most recent turn into older context.
-        val usableHistory = if (before.turns.lastOrNull()?.outcome is OfflineQaOutcome.Failed) emptyList() else history
+        if (speakerId != null && before.speakers.none { it.id == speakerId }) return false
+        val searchScope = QaSearchScope(speakerId, sampleRange)
+        // Never bridge across failed turns or changes of search scope.
+        val usableHistory = before.turns.asReversed()
+            .takeWhile { it.scope == searchScope && it.outcome is OfflineQaOutcome.Answer }
+            .take(OfflineQaPromptContract.MAX_HISTORY_TURNS).asReversed()
+            .map { OfflineQaHistoryTurn((it.outcome as OfflineQaOutcome.Answer).result) }
         val token = ++generation
         mutable.value = before.copy(phase = OfflineQaSessionPhase.RUNNING, pendingQuestion = request.question, failure = null)
         launchOwned(token) {
@@ -83,7 +95,7 @@ internal class OfflineQaSession(
             requireSource(source)
             if (isCurrent(token)) {
                 val turns = Collections.unmodifiableList(ArrayList((before.turns +
-                    OfflineQaSessionTurn(request.question, outcome)).takeLast(MAX_DISPLAY_TURNS)))
+                    OfflineQaSessionTurn(request.question, outcome, searchScope)).takeLast(MAX_DISPLAY_TURNS)))
                 mutable.value = before.copy(phase = OfflineQaSessionPhase.READY, turns = turns, pendingQuestion = null)
             }
         }
@@ -117,6 +129,8 @@ internal class OfflineQaSession(
 
     /** Ignore initial/unchanged notifications; never silently switch an established session. */
     fun onObservedIdentity(identity: OfflineQaSourceIdentity?) {
+        observationVersion++
+        observedIdentity = identity
         val expected = mutable.value.source ?: return
         if (identity != expected) invalidate()
     }
