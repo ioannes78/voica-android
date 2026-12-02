@@ -11,4 +11,4 @@ Coverage:
 - UI and canonical seek: automated P6 pass, no true-device focus/FGS/layout/latency proof; Room notifications and cross-module deletion asynchronous, P7E/F and P8.
 - No cloud, no extra native owner, Room v17, M4B1 safety: static audit P7F pending.
 - Acceptance metrics not measured yet; no PASS claim for recall/support/refusal or physical audio accuracy.
-P7A1 candidate implementation only; exact-head CI pending. P7A2 full static diff/contract gap triage before P7B. Stage 17.3 core real-device Freeze remains mandatory before P8. No native execution, production merge or manual QA APK.
+P7A1 exact-head CI 46874856933 SUCCESS; diagnostic 46874857118 and observation 46874857198 SUCCESS. P7A2 triage archived in STAGE_17_4_P7A2_STATIC_AUDIT.md; P7B benchmark protocol documented. Archive commit CI pending. Stage 17.3 core real-device Freeze remains mandatory before P8. No native execution, production merge or manual QA APK.
