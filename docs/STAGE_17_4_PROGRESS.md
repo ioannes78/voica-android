@@ -46,3 +46,5 @@ P6F1 exact-head CI 46588102348 SUCCESS. P6F2 UI changes: collapsible evidence ex
 P6F2 exact-head CI 46822423324 SUCCESS. P6 AUTOMATED PASS / CLOSED (not physical acceptance). P7A1 audited V2/plan and draft V1; QA-only reason enum supplement schema v2/prompt 174103, strict status mapping, UI reason mapping, fixtures and one additional test. Requirements coverage candidate documented; remaining P7A2 static gap triage and P7B–F quality/security tests pending. CI pending.
 
 P7A1 exact-head CI 46874856933 SUCCESS, diagnostic 46874857118 SUCCESS, safe observation 46874857198 SUCCESS. P7A2 archives 47-file diff and key behavior audit with G01–G10 triage, P7B benchmark scoring protocol. Documentation only; archive exact-head CI pending; no measured quality or device pass.
+
+P7A2 archive exact-head CI 46879060916 SUCCESS, diagnostic 46879060764 SUCCESS, observation 46879060778 SUCCESS. P7B1 adds 160 fixed synthetic fixtures and production retrieval/packing baseline evaluator; diagnostic metrics pending CI, no production tuning. Known numeric-only leakage deferred to P7B2; independent validation limitations recorded.
