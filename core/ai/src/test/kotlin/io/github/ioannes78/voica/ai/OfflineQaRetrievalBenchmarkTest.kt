@@ -254,7 +254,7 @@ class OfflineQaRetrievalBenchmarkTest {
             val score = Score(f,gold,result.allowedRefs,refs,result.candidates.firstOrNull()?.anchor?.ref,
                 result.allowedRefs.size - refs.size, packed == OfflineQaPackingResult.BudgetExceeded)
             scores.add(score)
-            if (!score.retrieved.containsAll(gold) || !score.packed.containsAll(gold)) {
+            if (f.split == "development" && (!score.retrieved.containsAll(gold) || !score.packed.containsAll(gold) || (gold.isEmpty() && score.retrieved.isNotEmpty()))) {
                 println("QA_BENCH_MISS " + f.id + " split=" + f.split + " gold=" + gold + " retrieved=" + score.retrieved + " packed=" + refs)
             }
         }
