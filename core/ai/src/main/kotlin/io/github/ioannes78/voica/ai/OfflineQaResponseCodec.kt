@@ -26,11 +26,19 @@ object OfflineQaResponseCodec {
         } catch (_: IllegalArgumentException) {
             fail(OfflineQaOutputError.INVALID_JSON)
         }
-        if (root.keys != setOf("schemaVersion", "status", "claims")) fail(OfflineQaOutputError.INVALID_SHAPE)
+        if (root.keys != setOf("schemaVersion", "status", "reason", "claims")) fail(OfflineQaOutputError.INVALID_SHAPE)
         val version = root["schemaVersion"] as? JsonPrimitive ?: fail(OfflineQaOutputError.INVALID_SHAPE)
         if (version.isString || version.content != OfflineQaPromptContract.SCHEMA_VERSION.toString()) fail(OfflineQaOutputError.INVALID_SHAPE)
         val status = OfflineQaStatus.entries.firstOrNull { it.name == string(root["status"]) }
             ?: fail(OfflineQaOutputError.INVALID_STATUS)
+        val reason = OfflineQaReason.entries.firstOrNull { it.name == string(root["reason"]) }
+            ?: fail(OfflineQaOutputError.INVALID_STATUS)
+        val expectedReason = when (status) {
+            OfflineQaStatus.ANSWERED -> OfflineQaReason.NONE
+            OfflineQaStatus.PARTIAL -> OfflineQaReason.LIMITED_EVIDENCE
+            OfflineQaStatus.INSUFFICIENT_EVIDENCE -> OfflineQaReason.NO_SUPPORTING_EVIDENCE
+        }
+        if (reason != expectedReason) fail(OfflineQaOutputError.INVALID_STATUS)
         val array = root["claims"] as? JsonArray ?: fail(OfflineQaOutputError.INVALID_SHAPE)
         if (array.size > OfflineQaPromptContract.MAX_CLAIMS) fail(OfflineQaOutputError.INVALID_SHAPE)
         if ((status == OfflineQaStatus.INSUFFICIENT_EVIDENCE) != array.isEmpty()) fail(OfflineQaOutputError.INVALID_STATUS)
@@ -45,7 +53,7 @@ object OfflineQaResponseCodec {
             ) fail(OfflineQaOutputError.INVALID_EVIDENCE)
             OfflineQaClaim(text, refs)
         }
-        val result = OfflineQaResult(context, status, claims)
+        val result = OfflineQaResult(context, status, claims, reason)
         OfflineQaEvidenceValidator.validate(result)
         return result
     }

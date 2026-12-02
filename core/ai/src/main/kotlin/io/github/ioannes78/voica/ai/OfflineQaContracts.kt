@@ -162,6 +162,9 @@ data class OfflineQaRequest(
 
 enum class OfflineQaStatus { ANSWERED, PARTIAL, INSUFFICIENT_EVIDENCE }
 
+/** Bounded explanation codes, not uncited model-generated prose. */
+enum class OfflineQaReason { NONE, LIMITED_EVIDENCE, NO_SUPPORTING_EVIDENCE }
+
 enum class OfflineQaFailureCode {
     SOURCE_CHANGED, SOURCE_UNAVAILABLE, INVALID_OUTPUT, INVALID_EVIDENCE,
     INPUT_TOO_LARGE, MODEL_NOT_INSTALLED, MODEL_NOT_READY, RESOURCE_BLOCKED,
@@ -209,10 +212,20 @@ class OfflineQaResult(
     val context: OfflineQaContext,
     val status: OfflineQaStatus,
     claims: List<OfflineQaClaim>,
+    val reason: OfflineQaReason = when (status) {
+        OfflineQaStatus.ANSWERED -> OfflineQaReason.NONE
+        OfflineQaStatus.PARTIAL -> OfflineQaReason.LIMITED_EVIDENCE
+        OfflineQaStatus.INSUFFICIENT_EVIDENCE -> OfflineQaReason.NO_SUPPORTING_EVIDENCE
+    },
 ) {
     val claims: List<OfflineQaClaim> = immutableList(claims)
 
     init {
+        require(reason == when (status) {
+            OfflineQaStatus.ANSWERED -> OfflineQaReason.NONE
+            OfflineQaStatus.PARTIAL -> OfflineQaReason.LIMITED_EVIDENCE
+            OfflineQaStatus.INSUFFICIENT_EVIDENCE -> OfflineQaReason.NO_SUPPORTING_EVIDENCE
+        })
         require((status == OfflineQaStatus.INSUFFICIENT_EVIDENCE) == this.claims.isEmpty())
         val allowed = context.allowedRefs
         require(this.claims.all { claim -> claim.evidenceIds.all { it in allowed } })

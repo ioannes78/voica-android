@@ -4,8 +4,8 @@ import kotlinx.serialization.json.*
 
 /** Separate QA envelope; never changes the frozen summary budget or runtime preset. */
 object OfflineQaPromptContract {
-    const val PROMPT_VERSION = 174102
-    const val SCHEMA_VERSION = 1
+    const val PROMPT_VERSION = 174103
+    const val SCHEMA_VERSION = 2
     const val RUNTIME_MAX_TOKENS = 4000
     const val MAX_OUTPUT_TOKENS = 1024
     const val TEMPLATE_RESERVE = 192
@@ -27,14 +27,15 @@ object OfflineQaResponseFormat {
         val refs = JsonArray(allowedRefs.sorted().map { JsonPrimitive(it) })
         return """
             {"x-guidance":{"whitespace_flexible":false},"type":"object","additionalProperties":false,
-            "properties":{"schemaVersion":{"type":"integer","const":1},
+            "properties":{"schemaVersion":{"type":"integer","const":${OfflineQaPromptContract.SCHEMA_VERSION}},
             "status":{"type":"string","enum":["ANSWERED","PARTIAL","INSUFFICIENT_EVIDENCE"]},
+            "reason":{"type":"string","enum":["NONE","LIMITED_EVIDENCE","NO_SUPPORTING_EVIDENCE"]},
             "claims":{"type":"array","maxItems":${OfflineQaPromptContract.MAX_CLAIMS},"items":{
             "type":"object","additionalProperties":false,"properties":{
             "text":{"type":"string","minLength":1,"maxLength":${OfflineQaPromptContract.MAX_CLAIM_CHARS}},
             "evidenceIds":{"type":"array","minItems":1,"maxItems":${OfflineQaPromptContract.MAX_REFS_PER_CLAIM},
             "items":{"type":"string","enum":$refs}}},"required":["text","evidenceIds"]}}},
-            "required":["schemaVersion","status","claims"]}
+            "required":["schemaVersion","status","reason","claims"]}
         """.trimIndent()
     }
 }
@@ -137,6 +138,7 @@ class OfflineQaContextPacker(
             证据冲突时如实说明，不自行选择真值。候选有限，不宣称全文穷尽。
             无足够证据返回 INSUFFICIENT_EVIDENCE 与空 claims；仅部分可答返回 PARTIAL。
             ANSWERED 和 PARTIAL 均需非空 claims，每项至少一个引用。
+            reason 仅允许对应状态的枚举：ANSWERED 为 NONE，PARTIAL 为 LIMITED_EVIDENCE，INSUFFICIENT_EVIDENCE 为 NO_SUPPORTING_EVIDENCE。
             最多4条事实，每条最多80字符、3个引用。简体中文，返回唯一完整 JSON，不要 Markdown。
             数据 JSON：
             $payload

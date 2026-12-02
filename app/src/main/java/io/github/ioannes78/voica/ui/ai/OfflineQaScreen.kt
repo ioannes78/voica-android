@@ -265,10 +265,10 @@ private fun QaAnswer(result: OfflineQaResult, copyEnabled: Boolean, playbackEnab
             Text("闻知", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
             if (result.claims.isNotEmpty()) TextButton(onClick = onCopy, enabled = copyEnabled) { Text("复制") }
         }
-        when (result.status) {
-            OfflineQaStatus.INSUFFICIENT_EVIDENCE -> Text("当前检索证据不足，无法可靠回答。")
-            OfflineQaStatus.PARTIAL -> Text("部分回答 · 其余内容证据不足", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OfflineQaStatus.ANSWERED -> Unit
+        when (result.reason) {
+            OfflineQaReason.NO_SUPPORTING_EVIDENCE -> Text("当前检索证据不足，无法可靠回答。")
+            OfflineQaReason.LIMITED_EVIDENCE -> Text("部分回答 · 其余内容证据不足", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OfflineQaReason.NONE -> Unit
         }
         result.claims.forEach { claim ->
             Text(claim.text, style = MaterialTheme.typography.bodyLarge)

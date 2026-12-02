@@ -25,7 +25,7 @@ class OfflineQaCoordinatorTest {
     )
     private val gate = OfflineAiTaskAdmission()
     private val request = OfflineQaRequest(source.source, "项目预算是多少")
-    private val valid = """{"schemaVersion":1,"status":"ANSWERED","claims":[{"text":"预算50万元","evidenceIds":["S00001"]}]}"""
+    private val valid = """{"schemaVersion":2,"status":"ANSWERED","reason":"NONE","claims":[{"text":"预算50万元","evidenceIds":["S00001"]}]}"""
     private fun generation(text: String = valid): LocalLlmGenerationResult {
         val backend = LocalLlmBackendResolution(LocalLlmBackendPolicy.CPU, LocalLlmBackend.CPU, "test")
         return LocalLlmGenerationResult(text, model, backend,
