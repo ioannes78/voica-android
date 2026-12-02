@@ -4,6 +4,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -57,9 +63,9 @@ internal fun OfflineQaScreen(
     var copyJob by remember(session) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var foreground by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     var searchScope by remember(session, state.source) { mutableStateOf(QaSearchScope()) }
-    var filterDialog by remember(session) { mutableStateOf(false) }
+    var filterDialog by remember(session, state.source) { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    val ready = foreground && state.phase == OfflineQaSessionPhase.READY && !playbackBusy
+    val ready = foreground && state.phase == OfflineQaSessionPhase.READY && !playbackBusy && !copyBusy
     val active = state.phase == OfflineQaSessionPhase.RUNNING || state.phase == OfflineQaSessionPhase.CANCELLING
     val validInput = input.isNotBlank() && input.trim().codePointCount(0, input.trim().length) <= OfflineQaRequest.MAX_QUESTION_CODE_POINTS
 
@@ -81,6 +87,8 @@ internal fun OfflineQaScreen(
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
                     foreground = false
+                    filterDialog = false
+                    clearDialog = false
                     playbackJob?.cancel()
                     copyJob?.cancel()
                     session.cancel()
@@ -107,7 +115,7 @@ internal fun OfflineQaScreen(
         }
     }
     fun submit(text: String) {
-        if (foreground && !playbackBusy && session.submit(text, searchScope.speakerId, searchScope.sampleRange)) { input = ""; copyNotice = null; playbackNotice = null }
+        if (foreground && !playbackBusy && !copyBusy && session.submit(text, searchScope.speakerId, searchScope.sampleRange)) { input = ""; copyNotice = null; playbackNotice = null }
     }
     Column(modifier.fillMaxSize().imePadding().padding(horizontal = 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -170,6 +178,7 @@ internal fun OfflineQaScreen(
                                 }
                             }
                         }, onCopy = {
+                        if (!copyBusy && !playbackBusy && foreground && session.state.value.phase == OfflineQaSessionPhase.READY) {
                         copyBusy = true
                         copyJob = scope.launch {
                             try {
@@ -192,6 +201,7 @@ internal fun OfflineQaScreen(
                             catch (_: OfflineQaSourceException) { session.invalidate(); copyNotice = "来源已变化，未复制" }
                             catch (_: Exception) { copyNotice = "复制失败" }
                             finally { copyBusy = false }
+                        }
                         }
                     })
                     is OfflineQaOutcome.Failed -> Text(offlineQaFailureMessage(outcome.code), color = MaterialTheme.colorScheme.error)
@@ -243,7 +253,7 @@ private fun QaQuestion(question: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.medium,
             modifier = Modifier.fillMaxWidth(0.86f)) {
-            Text(question, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onPrimaryContainer)
+            Text(question, Modifier.padding(12.dp), color = qaReadableForeground(MaterialTheme.colorScheme.onPrimaryContainer, MaterialTheme.colorScheme.primaryContainer))
         }
     }
 }
@@ -264,24 +274,36 @@ private fun QaAnswer(result: OfflineQaResult, copyEnabled: Boolean, playbackEnab
             Text(claim.text, style = MaterialTheme.typography.bodyLarge)
             claim.evidenceIds.forEach { ref ->
                 val evidence = result.context.candidates.firstOrNull { it.anchor.ref == ref } ?: return@forEach
-                Card(Modifier.fillMaxWidth()) {
+                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = qaReadableForeground(MaterialTheme.colorScheme.onSurface, MaterialTheme.colorScheme.surfaceContainerLow),
+                )) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("${qaTime(evidence.anchor.startSampleIndex)} – ${qaTime(evidence.anchor.endSampleIndexExclusive)} · $ref",
-                            color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                            color = qaReadableForeground(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.surfaceContainerLow), style = MaterialTheme.typography.labelMedium)
                         val speaker = if (evidence.anchor.ambiguous || evidence.anchor.overlap) "说话人归属不确定"
                             else evidence.speakerDisplayName ?: evidence.speakerId ?: "未知说话人"
                         Text(speaker, style = MaterialTheme.typography.labelSmall)
-                        Text(evidence.excerpt, style = MaterialTheme.typography.bodySmall)
+                        var expanded by remember(evidence) { mutableStateOf(false) }
+                        var clipped by remember(evidence) { mutableStateOf(false) }
+                        Text(evidence.excerpt, style = MaterialTheme.typography.bodySmall,
+                            maxLines = if (expanded) Int.MAX_VALUE else 3,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { if (!expanded) clipped = it.hasVisualOverflow })
+                        if (clipped || expanded) TextButton(onClick = { expanded = !expanded }) {
+                            Text(if (expanded) "收起摘录" else "展开摘录")
+                        }
                         if (evidence.isManualRevision) Text("人工修订文本 · 非原声逐字证明", style = MaterialTheme.typography.labelSmall)
                         val positionMatchesFlow = remember(evidence, playback) {
                             playback.map { qaEvidencePositionMatches(evidence, it) }.distinctUntilChanged()
                         }
                         val positionMatches by positionMatchesFlow.collectAsState(qaEvidencePositionMatches(evidence, playback.value))
                         if (positionMatches) {
-                            Text("播放器位于此证据范围", color = MaterialTheme.colorScheme.primary,
+                            Text("播放器位于此证据范围", color = qaReadableForeground(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.surfaceContainerLow),
                                 style = MaterialTheme.typography.labelSmall)
                         }
-                        TextButton(onClick = { onPlay(ref) }, enabled = playbackEnabled) { Text("回听原声") }
+                        TextButton(onClick = { onPlay(ref) }, enabled = playbackEnabled,
+                            colors = ButtonDefaults.textButtonColors(contentColor = qaReadableForeground(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.surfaceContainerLow))) { Text("回听原声") }
                     }
                 }
             }
@@ -309,7 +331,7 @@ private fun QaScopeDialog(
     var end by remember { mutableStateOf(current.sampleRange?.endExclusive?.takeIf { it != total }?.div(16000L)?.toString().orEmpty()) }
     val parsed = remember(start, end, total) { runCatching { qaParseRange(start, end, total) } }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("检索范围") }, text = {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box {
                 OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
                     Text(speakers.firstOrNull { it.id == selected }?.label ?: "全部说话人")
@@ -323,8 +345,8 @@ private fun QaScopeDialog(
             }
             Text("时间范围（秒），留空表示录音起点或终点。总时长 ${qaTime(total)}",
                 style = MaterialTheme.typography.bodySmall)
-            OutlinedTextField(start, { start = it }, label = { Text("起始秒数") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(end, { end = it }, label = { Text("结束秒数") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(start, { start = it }, label = { Text("起始秒数") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(end, { end = it }, label = { Text("结束秒数") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
             if (parsed.isFailure) Text("请输入有效且不超出录音时长的范围", color = MaterialTheme.colorScheme.error)
         }
     }, confirmButton = {
@@ -341,6 +363,20 @@ internal fun qaEvidencePositionMatches(evidence: OfflineQaEvidence, player: Play
         player.state in setOf(PlaybackState.PLAYING, PlaybackState.PAUSED) &&
         player.positionSampleIndex >= evidence.anchor.startSampleIndex &&
         player.positionSampleIndex < evidence.anchor.endSampleIndexExclusive
+
+/** Preserve the selected theme role whenever readable; otherwise choose the better neutral.
+ * Does not change the global palette or existing summary/transcript theme.
+ */
+internal fun qaReadableForeground(preferred: Color, background: Color): Color {
+    if (qaContrast(preferred, background) >= 4.5f) return preferred
+    return if (qaContrast(Color.Black, background) >= qaContrast(Color.White, background)) Color.Black else Color.White
+}
+
+internal fun qaContrast(foreground: Color, background: Color): Float {
+    val a = foreground.luminance()
+    val b = background.luminance()
+    return (maxOf(a,b) + 0.05f) / (minOf(a,b) + 0.05f)
+}
 
 internal fun qaTime(sample: Long): String {
     val seconds = sample.coerceAtLeast(0) / 16000L
