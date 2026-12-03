@@ -134,4 +134,19 @@ class OfflineQaRetrievalTest {
         val refusal = OfflineQaHistoryTurn(OfflineQaResult(empty, OfflineQaStatus.INSUFFICIENT_EVIDENCE, emptyList()))
         assertTrue(OfflineQaRetrieval().retrieve(OfflineQaRequest(s.source, "多少钱？"), s, h + refusal).candidates.isEmpty())
     }
+
+    @Test fun chineseNumberAloneCannotSeedUnrelatedEvidence() {
+        val s = snapshot("设备数量五十台", "采购预算三千元")
+        for (question in listOf("五十", "三千", "请问五十？", "５０")) {
+            assertTrue(OfflineQaRetrieval().retrieve(OfflineQaRequest(s.source, question), s).candidates.isEmpty())
+        }
+    }
+
+    @Test fun boundedDomainAliasesRetrieveWithoutReplacingOriginalText() {
+        val s = snapshot("供货商报盘已下调", "设备运行正常", "仓库正在清洁")
+        val result = OfflineQaRetrieval(OfflineQaRetrievalConfig(neighborRadius = 0))
+            .retrieve(OfflineQaRequest(s.source, "供应商报价"), s)
+        assertEquals(setOf("S00001"), result.allowedRefs)
+        assertEquals("供货商报盘已下调", result.candidates.single().excerpt)
+    }
 }

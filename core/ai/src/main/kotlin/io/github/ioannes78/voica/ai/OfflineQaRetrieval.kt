@@ -77,8 +77,10 @@ class OfflineQaRetrieval(private val config: OfflineQaRetrievalConfig = OfflineQ
         val words = query.words.count { it in document.words }
         val numbers = query.numbers.count { it in document.numbers }
         // A number alone is insufficient to seed unrelated content.
-        if (phrases == 0 && bigrams == 0 && words == 0) return 0
-        return 8 * phrases + 2 * bigrams + 4 * words + 6 * numbers
+        val concepts = query.concepts.count { it in document.concepts }
+        if (phrases == 0 && bigrams == 0 && words == 0 && concepts == 0) return 0
+        // Alias overlap is a weaker lexical seed; never alters source evidence.
+        return 8 * phrases + 2 * bigrams + 4 * words + 6 * numbers + 2 * concepts
     }
 
     private data class IndexedEvidence(val index: Int, val evidence: OfflineQaEvidence)

@@ -11,6 +11,43 @@ internal object OfflineQaLexicalTokenizer {
     private val chineseNumbers = Regex("[零〇一二两三四五六七八九十百千万亿]+")
     private val hanRuns = Regex("\\p{IsHan}+")
 
+    // Bounded domain aliases are search hints, never evidence or answer substitutions.
+    // Keep the original lexical features so exact matches retain their priority.
+    private val aliases = listOf(
+        listOf("采购", "购买", "买机器", "购置", "买设备"),
+        listOf("费用", "花费", "开支", "成本"),
+        listOf("交付", "交货", "交期", "交货期"),
+        listOf("生产主管", "车间主管", "车间负责人", "管车间"),
+        listOf("库存", "存货", "仓库货物"),
+        listOf("积压", "滞销", "卖不出去"),
+        listOf("供应商", "供货商", "供货"),
+        listOf("报价", "价格", "报盘"),
+        listOf("质检", "质量检验", "检测", "质量检测"),
+        listOf("不合格", "未通过", "没过关"),
+        listOf("岗位调整", "调岗", "换岗", "部门调整", "换到哪个部门"),
+        listOf("应收账款", "应收款", "客户欠款", "未收货款"),
+        listOf("逾期", "超期", "拖欠"),
+        listOf("停机", "停产", "机器停止"),
+        listOf("检修", "维修", "修理"),
+        listOf("恢复运行", "复机", "机器恢复"),
+        listOf("培训", "授课", "学习", "教学"),
+        listOf("线上", "在线", "网上", "网络授课"),
+        listOf("故障", "损坏", "坏了", "失灵"),
+        listOf("售后", "售后服务", "保修"),
+        listOf("签字", "签署", "签名"),
+        listOf("审批", "批准", "审核"),
+        listOf("产能不足", "生产能力不足", "做不完", "产量不足"),
+        listOf("样品", "样件", "试制件", "试样"),
+        listOf("租赁", "租用", "租房", "继续租"),
+        listOf("续签", "续约", "续租"),
+    )
+
+    private fun concepts(text: String): Set<Int> =
+        aliases.mapIndexedNotNull { index, terms -> if (terms.any { it in text }) index else null }.toSet()
+
+    private val numericOnly = Regex("[零〇一二两三四五六七八九十百千万亿点负正]+")
+    private fun isNumericHan(text: String): Boolean = numericOnly.matches(text)
+
     fun normalize(text: String): String =
         Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
 
@@ -18,16 +55,16 @@ internal object OfflineQaLexicalTokenizer {
         val normalized = normalize(text)
         val clean = if (question) questionNoise.replace(normalized, " ") else normalized
         val phrases = hanRuns.findAll(clean).map { it.value }.filter {
-            it.codePointCount(0, it.length) >= 2
+            it.codePointCount(0, it.length) >= 2 && !isNumericHan(it)
         }.toSet()
         val bigrams = phrases.flatMap { phrase ->
             val points = phrase.codePoints().toArray()
             (0 until points.size - 1).map { index -> String(points, index, 2) }
-        }.toSet()
+        }.filterNot(::isNumericHan).toSet()
         val words = latinWords.findAll(clean).map { it.value }.toSet()
         val numeric = (numbers.findAll(clean).map { it.value } +
             chineseNumbers.findAll(clean).map { it.value }).toSet()
-        return Features(clean, phrases, bigrams, words, numeric)
+        return Features(clean, phrases, bigrams, words, numeric, concepts(normalized))
     }
 
     data class Features(
@@ -36,5 +73,6 @@ internal object OfflineQaLexicalTokenizer {
         val bigrams: Set<String>,
         val words: Set<String>,
         val numbers: Set<String>,
+        val concepts: Set<Int>,
     )
 }
