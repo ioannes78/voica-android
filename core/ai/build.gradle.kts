@@ -21,9 +21,16 @@ dependencies {
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     addTestOutputListener(object : org.gradle.api.tasks.testing.TestOutputListener {
         override fun onOutput(descriptor: org.gradle.api.tasks.testing.TestDescriptor, event: org.gradle.api.tasks.testing.TestOutputEvent) {
-            if (descriptor.className == "io.github.ioannes78.voica.ai.OfflineQaRetrievalBenchmarkTest") {
-                event.message.lineSequence().filter { it.startsWith("QA_BENCH ") || it.startsWith("QA_BENCH_MISS ") }.forEach { logger.lifecycle(it) }
+            val prefixes = when (descriptor.className) {
+                "io.github.ioannes78.voica.ai.OfflineQaRetrievalBenchmarkTest" ->
+                    listOf("QA_BENCH ", "QA_BENCH_MISS ")
+                "io.github.ioannes78.voica.ai.OfflineQaRetrievalGeneralizationTest" ->
+                    listOf("QA_R2 ", "QA_R2_CATEGORY ", "QA_R2_MISS ", "QA_R2_FALSE_POSITIVE ")
+                else -> emptyList()
             }
+            event.message.lineSequence()
+                .filter { line -> prefixes.any { prefix -> line.startsWith(prefix) } }
+                .forEach { logger.lifecycle(it) }
         }
     })
 }
