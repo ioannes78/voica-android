@@ -34,3 +34,10 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
         }
     })
 }
+
+// Benchmark stdout is an acceptance artifact; a cached Test result cannot replay it.
+// Limit fresh execution to this JVM test task, retaining compilation/other module caches.
+tasks.named<org.gradle.api.tasks.testing.Test>("test") {
+    outputs.upToDateWhen { false }
+    outputs.doNotCacheIf("QA benchmark requires fresh execution") { true }
+}
