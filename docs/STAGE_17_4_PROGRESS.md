@@ -56,3 +56,5 @@ P7B1R1 exact-head CI 46910030569 SUCCESS, diagnostic/observation SUCCESS. Baseli
 P7B3 exact-head evaluation at aaa5c989: overall micro .9539, dev .9831, fixed holdout .8529 (29/34), paraphrase holdout 0/5. P7B3 NO-GO; P7B NOT CLOSED. Holdout remains frozen; no tuning on holdout. P7B2R2 requires independently authored development examples and broader taxonomy. M4B1 safe controls unchanged.
 
 P7B2R2 adds an independently authored 100-case development corpus (50 answerable paraphrases, 25 alias-collision hard negatives, 25 context-mismatch hard negatives), exercising production retrieval and packing with one-unit snapshots to isolate seed behavior. Frozen 160-case benchmark/holdout unchanged. CI metrics pending; no production algorithm changes in corpus-baseline commit. Current prior-head PR CI success; quality diagnostic and safe observation were still in progress at start; formal 17.3 freeze remains.
+
+P7B2R2 corpus follow-up: exhaustive packer result handling now explicitly records NoCandidates as expected for hard negatives; category metrics reuse one immutable snapshot per case. This is a test harness correction only; no production source changed.

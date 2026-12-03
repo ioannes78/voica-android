@@ -197,6 +197,7 @@ class OfflineQaRetrievalGeneralizationTest {
                     assertTrue(c.id, packed.estimatedInputTokens <= OfflineQaPromptContract.MAX_ESTIMATED_INPUT)
                     packedEvidence += packed.context.allowedRefs.size
                 }
+                OfflineQaPackingResult.NoCandidates -> Unit
                 OfflineQaPackingResult.BudgetExceeded -> budgetFailures++
             }
         }
@@ -215,10 +216,12 @@ class OfflineQaRetrievalGeneralizationTest {
             val positivesInGroup = group.filter { it.answerable }
             val negativesInGroup = group.filterNot { it.answerable }
             val hits = positivesInGroup.count { c ->
-                retrieval.retrieve(OfflineQaRequest(snapshot(c).source, c.question), snapshot(c)).allowedRefs.contains("S00001")
+                val source = snapshot(c)
+                retrieval.retrieve(OfflineQaRequest(source.source, c.question), source).allowedRefs.contains("S00001")
             }
             val empty = negativesInGroup.count { c ->
-                retrieval.retrieve(OfflineQaRequest(snapshot(c).source, c.question), snapshot(c)).candidates.isEmpty()
+                val source = snapshot(c)
+                retrieval.retrieve(OfflineQaRequest(source.source, c.question), source).candidates.isEmpty()
             }
             println(
                 "QA_R2_CATEGORY $category positives=${positivesInGroup.size} hits=$hits " +
