@@ -78,8 +78,12 @@ class OfflineQaRetrieval(private val config: OfflineQaRetrievalConfig = OfflineQ
         val numbers = query.numbers.count { it in document.numbers }
         // A number alone is insufficient to seed unrelated content.
         val concepts = query.concepts.count { it in document.concepts }
-        if (phrases == 0 && bigrams == 0 && words == 0 && concepts == 0) return 0
+        val related = query.topicHints.count { it in document.topicHints }
+        if (phrases == 0 && bigrams == 0 && words == 0 && concepts == 0 && related == 0) return 0
         // Alias overlap is a weaker lexical seed; never alters source evidence.
+        // A directional topic hint ranks below an exact concept. Numeric boosts must not
+        // promote a topic-only match over lexical evidence.
+        if (phrases == 0 && bigrams == 0 && words == 0 && concepts == 0) return 1
         return 8 * phrases + 2 * bigrams + 4 * words + 6 * numbers + 2 * concepts
     }
 

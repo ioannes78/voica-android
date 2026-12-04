@@ -36,7 +36,7 @@ internal object OfflineQaLexicalTokenizer {
         listOf("售后", "售后服务", "保修"),
         listOf("签字", "签署", "签名"),
         listOf("审批", "批准", "审核"),
-        listOf("产能不足", "生产能力不足", "做不完", "产量不足"),
+        listOf("产能不足", "生产能力不足", "做不完", "产量不足", "产量不够", "产能不够"),
         listOf("样品", "样件", "试制件", "试样"),
         listOf("租赁", "租用", "租房", "继续租"),
         listOf("续签", "续约", "续租"),
@@ -44,6 +44,21 @@ internal object OfflineQaLexicalTokenizer {
 
     private fun concepts(text: String): Set<Int> =
         aliases.mapIndexedNotNull { index, terms -> if (terms.any { it in text }) index else null }.toSet()
+
+    // Directional topic hints: a question about resumption may need downtime evidence;
+    // a question about failure handling may need service records. These are NOT synonyms
+    // and cannot establish a resumption date, approval, cause, or completed repair.
+    private val relatedTopics = listOf(
+        listOf("恢复运行", "复机", "恢复生产", "机器恢复", "机器什么时候恢复", "机器何时恢复") to
+            listOf("停机检修", "停机维护", "停产检修", "设备检修"),
+        listOf("故障怎么解决", "故障如何处理", "故障处理", "故障修复") to
+            listOf("售后服务", "售后维修", "更换模块", "更换部件"),
+    )
+
+    private fun topicHints(text: String, question: Boolean): Set<Int> =
+        relatedTopics.mapIndexedNotNull { index, (queries, documents) ->
+            if ((if (question) queries else documents).any { it in text }) index else null
+        }.toSet()
 
     private val numericOnly = Regex("[零〇一二两三四五六七八九十百千万亿点负正]+")
     private fun isNumericHan(text: String): Boolean = numericOnly.matches(text)
@@ -64,7 +79,7 @@ internal object OfflineQaLexicalTokenizer {
         val words = latinWords.findAll(clean).map { it.value }.toSet()
         val numeric = (numbers.findAll(clean).map { it.value } +
             chineseNumbers.findAll(clean).map { it.value }).toSet()
-        return Features(clean, phrases, bigrams, words, numeric, concepts(normalized))
+        return Features(clean, phrases, bigrams, words, numeric, concepts(normalized), topicHints(normalized, question))
     }
 
     data class Features(
@@ -74,5 +89,6 @@ internal object OfflineQaLexicalTokenizer {
         val words: Set<String>,
         val numbers: Set<String>,
         val concepts: Set<Int>,
+        val topicHints: Set<Int>,
     )
 }

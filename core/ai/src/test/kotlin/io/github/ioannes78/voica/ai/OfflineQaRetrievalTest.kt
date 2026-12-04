@@ -149,4 +149,28 @@ class OfflineQaRetrievalTest {
         assertEquals(setOf("S00001"), result.allowedRefs)
         assertEquals("供货商报盘已下调", result.candidates.single().excerpt)
     }
+
+    @Test fun directionalMaintenanceHintPreservesExactHitPriorityAndSource() {
+        val s = snapshot("停机检修两天", "机器恢复运行时间为周一", "食堂供应午餐")
+        val result = OfflineQaRetrieval(OfflineQaRetrievalConfig(neighborRadius = 0))
+            .retrieve(OfflineQaRequest(s.source, "机器什么时候恢复"), s)
+        assertEquals(listOf("S00002", "S00001"), result.candidates.map { it.anchor.ref })
+        assertEquals("停机检修两天", result.candidates.last().excerpt)
+        assertTrue(result.candidates.all { it.source == s.source })
+    }
+
+    @Test fun directionalTopicDoesNotReverseExpandDocument() {
+        val s = snapshot("机器什么时候恢复", "设备停机检修两天")
+        val result = OfflineQaRetrieval(OfflineQaRetrievalConfig(neighborRadius = 0))
+            .retrieve(OfflineQaRequest(s.source, "停机检修"), s)
+        assertEquals(setOf("S00002"), result.allowedRefs)
+    }
+
+    @Test fun capacityVariantMatchesWithoutRewritingEvidence() {
+        val s = snapshot("产量不够需要加班", "食堂供应午餐")
+        val result = OfflineQaRetrieval(OfflineQaRetrievalConfig(neighborRadius = 0))
+            .retrieve(OfflineQaRequest(s.source, "生产能力不足怎么解决"), s)
+        assertEquals(setOf("S00001"), result.allowedRefs)
+        assertEquals("产量不够需要加班", result.candidates.single().excerpt)
+    }
 }
