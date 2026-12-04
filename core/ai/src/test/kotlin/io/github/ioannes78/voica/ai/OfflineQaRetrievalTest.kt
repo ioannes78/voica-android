@@ -173,4 +173,36 @@ class OfflineQaRetrievalTest {
         assertEquals(setOf("S00001"), result.allowedRefs)
         assertEquals("产量不够需要加班", result.candidates.single().excerpt)
     }
+
+    @Test fun rareQueryFeatureWinsAgainstFrequentTopicBeyondDefaultCap() {
+        val s = snapshot(*(Array(16) { "设备正常" } + arrayOf("校准完成")))
+        val request = OfflineQaRequest(s.source, "设备校准")
+        val topOne = OfflineQaRetrieval(OfflineQaRetrievalConfig(topK = 1, neighborRadius = 0))
+        assertEquals(listOf("S00017"), topOne.retrieve(request, s).candidates.map { it.anchor.ref })
+        val result = OfflineQaRetrieval().retrieve(request, s)
+        assertEquals("S00017", result.candidates.first().anchor.ref)
+        assertEquals(12, result.candidates.size)
+        assertEquals(result.candidates.map { it.anchor.ref },
+            OfflineQaRetrieval().retrieve(request, s).candidates.map { it.anchor.ref })
+        result.candidates.forEach { assertEquals(s.resolve(it.anchor.ref), it) }
+    }
+
+    @Test fun rarityStatisticsDoNotIncludeOutOfScopeUnits() {
+        // Two in-scope units have equal base scores and equal document frequency.
+        // Excluded units would break the tie if included in frequency statistics.
+        val s = snapshot("设备正常", "设备正常", "校准完成", "设备正常", "闲聊", "设备正常")
+        val request = OfflineQaRequest(s.source, "设备校准", speakerId = "a",
+            sampleRange = OfflineQaSampleRange(0, 300))
+        val result = OfflineQaRetrieval(OfflineQaRetrievalConfig(topK = 2, neighborRadius = 0))
+            .retrieve(request, s)
+        assertEquals(listOf("S00001", "S00003"), result.candidates.map { it.anchor.ref })
+    }
+
+    @Test fun rarityCannotSeedNumbersOrOutOfScopeTopicHints() {
+        val s = snapshot("设备数量200台", "停机检修两天", "物料已经入库")
+        val retrieval = OfflineQaRetrieval()
+        assertTrue(retrieval.retrieve(OfflineQaRequest(s.source, "200"), s).candidates.isEmpty())
+        assertTrue(retrieval.retrieve(OfflineQaRequest(s.source, "机器什么时候恢复", speakerId = "a"), s)
+            .candidates.isEmpty())
+    }
 }

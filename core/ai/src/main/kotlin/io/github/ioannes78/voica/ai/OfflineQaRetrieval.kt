@@ -33,10 +33,15 @@ class OfflineQaRetrieval(private val config: OfflineQaRetrievalConfig = OfflineQ
         val eligible = snapshot.evidence.mapIndexedNotNull { index, evidence ->
             if (inScope(request, evidence)) IndexedEvidence(index, evidence) else null
         }
-        val seeds = eligible.mapNotNull { entry ->
-            val document = OfflineQaLexicalTokenizer.features(entry.evidence.excerpt)
-            val direct = score(query, document)
-            val contextual = hint?.let { score(it, document) } ?: 0
+        // Tokenize once per eligible unit. Frequency statistics never include
+        // another recording or evidence excluded by the current request scope.
+        val documents = eligible.map { OfflineQaLexicalTokenizer.features(it.evidence.excerpt) }
+        val directWeights = QueryRarity.from(query, documents)
+        val contextualWeights = hint?.let { QueryRarity.from(it, documents) }
+        val seeds = eligible.mapIndexedNotNull { index, entry ->
+            val document = documents[index]
+            val direct = score(query, document, directWeights)
+            val contextual = hint?.let { score(it, document, checkNotNull(contextualWeights)) } ?: 0
             val anchored = entry.evidence.anchor.ref in anchors
             // In a referential question, generic words such as "负责" alone are not enough.
             val relevance = if (hint == null) direct else if (anchored || contextual > 0) {
@@ -71,6 +76,7 @@ class OfflineQaRetrieval(private val config: OfflineQaRetrievalConfig = OfflineQ
     private fun score(
         query: OfflineQaLexicalTokenizer.Features,
         document: OfflineQaLexicalTokenizer.Features,
+        rarity: QueryRarity,
     ): Int {
         val phrases = query.phrases.count { it in document.text }
         val bigrams = query.bigrams.count { it in document.bigrams }
@@ -84,7 +90,54 @@ class OfflineQaRetrieval(private val config: OfflineQaRetrievalConfig = OfflineQ
         // A directional topic hint ranks below an exact concept. Numeric boosts must not
         // promote a topic-only match over lexical evidence.
         if (phrases == 0 && bigrams == 0 && words == 0 && concepts == 0) return 1
-        return 8 * phrases + 2 * bigrams + 4 * words + 6 * numbers + 2 * concepts
+        return 8 * phrases + 2 * bigrams + 4 * words + 6 * numbers + 2 * concepts +
+            rarity.bonus(document)
+    }
+
+    /** Bounded inverse-document-frequency bonus, not BM25 or semantic similarity.
+     * Only query features are counted; each distinct feature contributes at most 2.
+     * No bonus for numbers, topic hints, or features present in every eligible unit.
+     * Single-unit scopes retain the previous score exactly.
+     */
+    private class QueryRarity(
+        private val bigrams: Map<String, Int>,
+        private val words: Map<String, Int>,
+        private val concepts: Map<Int, Int>,
+    ) {
+        fun bonus(document: OfflineQaLexicalTokenizer.Features): Int =
+            document.bigrams.sumOf { bigrams[it] ?: 0 } +
+                document.words.sumOf { words[it] ?: 0 } +
+                document.concepts.sumOf { concepts[it] ?: 0 }
+
+        companion object {
+            fun from(
+                query: OfflineQaLexicalTokenizer.Features,
+                documents: List<OfflineQaLexicalTokenizer.Features>,
+            ): QueryRarity {
+                fun <T> weights(terms: Set<T>, extract: (OfflineQaLexicalTokenizer.Features) -> Set<T>): Map<T, Int> {
+                    val counts = mutableMapOf<T, Int>()
+                    for (document in documents) {
+                        for (term in extract(document)) {
+                            if (term in terms) counts[term] = (counts[term] ?: 0) + 1
+                        }
+                    }
+                    val total = documents.size.toLong()
+                    return counts.mapValues { (_, count) ->
+                        val df = count.toLong()
+                        when {
+                            df * 4 <= total -> 2
+                            df * 2 <= total -> 1
+                            else -> 0
+                        }
+                    }
+                }
+                return QueryRarity(
+                    weights(query.bigrams) { it.bigrams },
+                    weights(query.words) { it.words },
+                    weights(query.concepts) { it.concepts },
+                )
+            }
+        }
     }
 
     private data class IndexedEvidence(val index: Int, val evidence: OfflineQaEvidence)
