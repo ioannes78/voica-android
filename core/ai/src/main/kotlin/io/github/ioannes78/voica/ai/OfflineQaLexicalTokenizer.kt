@@ -40,6 +40,33 @@ internal object OfflineQaLexicalTokenizer {
         listOf("样品", "样件", "试制件", "试样"),
         listOf("租赁", "租用", "租房", "继续租"),
         listOf("续签", "续约", "续租"),
+        // General recording domains: education, interviews, office administration,
+        // healthcare logistics and finance. Match only explicitly listed phrases.
+        // These are retrieval concepts, not an ontology of factual equivalence.
+        listOf("请假", "申请休假", "告假"),
+        listOf("报到", "办理入学", "新生登记"),
+        listOf("补考", "补参加考试"),
+        listOf("实习", "岗位实践"),
+        listOf("毕业论文", "学位论文"),
+        listOf("招聘面试", "求职面谈"),
+        listOf("试用期", "转正前考察期"),
+        listOf("离职", "辞职", "辞去工作"),
+        listOf("出勤", "到岗情况", "考勤"),
+        listOf("加班", "延长工时"),
+        listOf("报销", "凭票领款"),
+        listOf("发票", "税务票据"),
+        listOf("退款", "退还款项"),
+        listOf("定金", "订约保证金"),
+        listOf("挂号", "预约门诊"),
+        listOf("复诊", "再次就诊"),
+        listOf("体检", "健康检查"),
+        listOf("过敏", "变态反应"),
+        listOf("接送", "往返接驳"),
+        listOf("住宿", "留宿", "安排住处"),
+        listOf("停电", "供电中断"),
+        listOf("备份", "制作副本"),
+        listOf("保密协议", "不披露协议"),
+        listOf("违约金", "违约赔偿约定金额"),
     )
 
     private fun concepts(text: String): Set<Int> =

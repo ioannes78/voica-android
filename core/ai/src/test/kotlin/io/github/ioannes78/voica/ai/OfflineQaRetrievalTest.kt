@@ -205,4 +205,54 @@ class OfflineQaRetrievalTest {
         assertTrue(retrieval.retrieve(OfflineQaRequest(s.source, "机器什么时候恢复", speakerId = "a"), s)
             .candidates.isEmpty())
     }
+
+    @Test fun generalDomainAliasesRecoverZeroBigramOverlap() {
+        // These examples exercise the new dictionary, not blind validation.
+        val cases = listOf(
+            "告假" to "申请休假",
+            "考勤" to "到岗情况",
+            "加班" to "延长工时",
+            "发票" to "税务票据",
+            "挂号" to "预约门诊",
+            "体检" to "健康检查",
+            "停电" to "供电中断",
+            "备份" to "制作副本",
+            "招聘面试" to "求职面谈",
+            "住宿" to "安排住处",
+        )
+        for ((question, excerpt) in cases) {
+            val q = OfflineQaLexicalTokenizer.features(question, question = true)
+            val e = OfflineQaLexicalTokenizer.features(excerpt)
+            assertTrue(question, q.bigrams.intersect(e.bigrams).isEmpty())
+            assertTrue(question, q.concepts.intersect(e.concepts).isNotEmpty())
+            val s = snapshot("桌椅已经摆放", excerpt, "天气晴朗")
+            val result = OfflineQaRetrieval(OfflineQaRetrievalConfig(neighborRadius = 0))
+                .retrieve(OfflineQaRequest(s.source, question), s)
+            assertEquals(question, setOf("S00002"), result.allowedRefs)
+            assertEquals(question, s.resolve("S00002"), result.candidates.single())
+        }
+    }
+
+    @Test fun generalDomainConceptsDoNotMergeDistinctTransactions() {
+        val pairs = listOf(
+            "定金" to "税务票据",
+            "复诊" to "预约门诊",
+            "考勤" to "申请休假",
+            "辞职" to "求职面谈",
+        )
+        for ((question, excerpt) in pairs) {
+            val s = snapshot(excerpt)
+            assertTrue(question, OfflineQaRetrieval().retrieve(OfflineQaRequest(s.source, question), s)
+                .candidates.isEmpty())
+        }
+    }
+
+    @Test fun expandedConceptsRemainScopedAndKeepExactMatchFirst() {
+        val s = snapshot("健康检查安排周一", "体检安排周五", "天气晴朗")
+        val r = OfflineQaRetrieval(OfflineQaRetrievalConfig(neighborRadius = 0))
+        assertEquals(listOf("S00002", "S00001"),
+            r.retrieve(OfflineQaRequest(s.source, "体检"), s).candidates.map { it.anchor.ref })
+        assertEquals(setOf("S00001"),
+            r.retrieve(OfflineQaRequest(s.source, "体检", speakerId = "a"), s).allowedRefs)
+    }
 }
