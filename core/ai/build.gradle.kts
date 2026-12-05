@@ -16,3 +16,30 @@ dependencies {
     testImplementation(kotlin("test-junit"))
     testImplementation("junit:junit:4.13.2")
 }
+
+// Publish only synthetic QA benchmark diagnostics, not arbitrary test output.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    addTestOutputListener(object : org.gradle.api.tasks.testing.TestOutputListener {
+        override fun onOutput(descriptor: org.gradle.api.tasks.testing.TestDescriptor, event: org.gradle.api.tasks.testing.TestOutputEvent) {
+            val prefixes = when (descriptor.className) {
+                "io.github.ioannes78.voica.ai.OfflineQaRetrievalBenchmarkTest" ->
+                    listOf("QA_BENCH ", "QA_BENCH_MISS ")
+                "io.github.ioannes78.voica.ai.OfflineQaRetrievalGeneralizationTest" ->
+                    listOf("QA_R2 ", "QA_R2_CATEGORY ", "QA_R2_MISS ", "QA_R2_FALSE_POSITIVE ")
+                "io.github.ioannes78.voica.ai.OfflineQaRankingCompetitionTest" ->
+                    listOf("QA_RANK ", "QA_RANK_CASE ")
+                else -> emptyList()
+            }
+            event.message.lineSequence()
+                .filter { line -> prefixes.any { prefix -> line.startsWith(prefix) } }
+                .forEach { logger.lifecycle(it) }
+        }
+    })
+}
+
+// Benchmark stdout is an acceptance artifact; a cached Test result cannot replay it.
+// Limit fresh execution to this JVM test task, retaining compilation/other module caches.
+tasks.named<org.gradle.api.tasks.testing.Test>("test") {
+    outputs.upToDateWhen { false }
+    outputs.doNotCacheIf("QA benchmark requires fresh execution") { true }
+}
