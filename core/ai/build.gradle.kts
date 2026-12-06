@@ -28,6 +28,8 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
                     listOf("QA_R2 ", "QA_R2_CATEGORY ", "QA_R2_MISS ", "QA_R2_FALSE_POSITIVE ")
                 "io.github.ioannes78.voica.ai.OfflineQaRankingCompetitionTest" ->
                     listOf("QA_RANK ", "QA_RANK_CASE ")
+                "io.github.ioannes78.voica.ai.OfflineQaLongRecordingScaleTest" ->
+                    listOf("QA_SCALE ")
                 else -> emptyList()
             }
             event.message.lineSequence()
