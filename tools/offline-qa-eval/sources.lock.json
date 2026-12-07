@@ -1,0 +1,22 @@
+{
+  "repository": "ymcui/cmrc2018",
+  "commit": "c0eb1b6ba219847457e6af3180da722bbeb656af",
+  "licenseStatus": "UNVERIFIED_DO_NOT_IMPORT",
+  "files": [
+    {
+      "path": "squad-style-data/cmrc2018_train.json",
+      "blob": "cd56f7d38f6f4a6f92df2616479bbf134a37bebf",
+      "bytes": 7408757
+    },
+    {
+      "path": "squad-style-data/cmrc2018_dev.json",
+      "blob": "94c1f2df14a669b0b7b836665d6339a34df8aa97",
+      "bytes": 3299139
+    },
+    {
+      "path": "squad-style-data/cmrc2018_trial.json",
+      "blob": "020e3559e914d23404ffc5bf9411ee52a9c38451",
+      "bytes": 800221
+    }
+  ]
+}
