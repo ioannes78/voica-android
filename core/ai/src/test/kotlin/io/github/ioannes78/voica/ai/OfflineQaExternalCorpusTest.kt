@@ -72,15 +72,16 @@ class OfflineQaExternalCorpusTest {
         }
         assertEquals(Triple(true,true,true),evaluate(row))
     }
-    @Test fun importedManifestOptIn() {
-        val root = System.getenv("WENZHI_QA_CORPUS_DIR") ?: return
-        val split = System.getenv("WENZHI_QA_CORPUS_SPLIT") ?: "development"
+    private fun loadRows(dir: File, split: String, syntheticOnly: Boolean = false): List<JsonObject> {
         require(split in setOf("development","holdout"))
-        val dir = File(root)
         val manifest = Json.parseToJsonElement(File(dir,"manifest.json").readText()).jsonObject
         require(manifest.getValue("schemaVersion").jsonPrimitive.int == 1)
         val synthetic = manifest.getValue("synthetic").jsonPrimitive.boolean
-        if (!synthetic) {
+        if (syntheticOnly) require(synthetic)
+        if (synthetic) {
+            require(manifest.getValue("sourceCommit") == JsonNull)
+            require(manifest.getValue("licenseReview") == JsonNull)
+        } else {
             val review = manifest.getValue("licenseReview").jsonObject
             require(review.getValue("approved").jsonPrimitive.boolean)
             require(review.str("sha256") == manifest.str("inputSha256"))
@@ -91,17 +92,69 @@ class OfflineQaExternalCorpusTest {
         val rows = bytes.toString(Charsets.UTF_8).lineSequence().filter { it.isNotBlank() }
             .map { Json.parseToJsonElement(it).jsonObject }.toList()
         require(rows.size == manifest.getValue("perSplit").jsonPrimitive.int)
+        require(rows.isNotEmpty())
         require(rows.map { it.str("questionId") }.distinct().size == rows.size)
-        var coverable = 0; var retrieved = 0; var packed = 0
         for (row in rows) {
             require(row.str("split") == split)
             require(row.getValue("synthetic").jsonPrimitive.boolean == synthetic)
             require(row.getValue("sourceCommit") == manifest.getValue("sourceCommit"))
+        }
+        return rows
+    }
+
+    @Test fun importedManifestOptIn() {
+        val root = System.getenv("WENZHI_QA_CORPUS_DIR") ?: return
+        val split = System.getenv("WENZHI_QA_CORPUS_SPLIT") ?: "development"
+        val rows = loadRows(File(root), split)
+        var coverable = 0; var retrieved = 0; var packed = 0
+        for (row in rows) {
             val (c,r,p) = evaluate(row)
             if(c) coverable++
             if(r) retrieved++
             if(p) packed++
         }
-        println("QA_EXTERNAL split=$split synthetic=$synthetic total=${rows.size} coverable=$coverable retrieved=$retrieved packed=$packed")
+        println("QA_EXTERNAL split=$split synthetic=${rows.first().getValue("synthetic").jsonPrimitive.boolean} total=${rows.size} coverable=$coverable retrieved=$retrieved packed=$packed")
+    }
+
+    @Test fun pythonGeneratedSyntheticSmoke() {
+        val root = System.getenv("WENZHI_QA_SYNTHETIC_E2E_DIR")
+        if (System.getenv("WENZHI_QA_REQUIRE_SYNTHETIC_E2E") == "1") {
+            assertNotNull("CI must supply the generated synthetic directory", root)
+        }
+        if (root == null) return
+        val dir = File(root)
+        val development = loadRows(dir, "development", syntheticOnly = true)
+        val holdout = loadRows(dir, "holdout", syntheticOnly = true)
+        for (key in listOf("questionId", "articleId", "groupId", "contextHash")) {
+            assertTrue("cross-split overlap: $key", development.map { it.str(key) }.toSet()
+                .intersect(holdout.map { it.str(key) }.toSet()).isEmpty())
+        }
+        val starts = (development + holdout).map {
+            it.getValue("answers").jsonArray.first().jsonObject.getValue("start").jsonPrimitive.int
+        }.toSet()
+        assertEquals(setOf(1, 119, 156, 241), starts)
+        for ((split, rows) in listOf("development" to development, "holdout" to holdout)) {
+            assertEquals(8, rows.size)
+            rows.forEach { row ->
+                assertEquals(row.str("questionId"), Triple(true, true, true), evaluate(row))
+            }
+            println("QA_EXTERNAL smoke=true split=$split synthetic=true total=${rows.size} coverable=${rows.size} retrieved=${rows.size} packed=${rows.size}")
+        }
+
+        // Reuse actual generated files; tampering must fail before evaluation.
+        val tampered = java.nio.file.Files.createTempDirectory("qa-external-tamper").toFile()
+        try {
+            File(dir, "manifest.json").copyTo(File(tampered, "manifest.json"))
+            File(dir, "development.jsonl").copyTo(File(tampered, "development.jsonl"))
+            File(tampered, "development.jsonl").appendText(" ")
+            try {
+                loadRows(tampered, "development", syntheticOnly = true)
+                fail("tampered JSONL was accepted")
+            } catch (_: IllegalArgumentException) {
+                // Expected: exact byte hash mismatch.
+            }
+        } finally {
+            tampered.deleteRecursively()
+        }
     }
 }

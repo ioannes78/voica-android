@@ -15,6 +15,7 @@ on:
       - ".github/workflows/android-ci.yml"
       - ".github/workflows/android-release-gate.yml"
       - "ci/**"
+      - "tools/offline-qa-eval/**"
   workflow_dispatch:
     inputs:
       mode:
@@ -71,6 +72,13 @@ jobs:
             exit 1
           fi
 
+      - name: Offline QA Python importer and synthetic JSONL smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tools/offline-qa-eval -v
+          python3 tools/offline-qa-eval/synthetic_e2e.py "$RUNNER_TEMP/wenzhi-qa-external-smoke"
+
       - name: Setup JDK 17
         uses: actions/setup-java@v5
         with:
@@ -111,6 +119,9 @@ jobs:
 
       - name: Unit tests and debug compile gate
         shell: bash
+        env:
+          WENZHI_QA_SYNTHETIC_E2E_DIR: ${{ runner.temp }}/wenzhi-qa-external-smoke
+          WENZHI_QA_REQUIRE_SYNTHETIC_E2E: "1"
         run: |
           set -euo pipefail
           gradle \
