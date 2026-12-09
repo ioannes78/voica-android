@@ -6,6 +6,7 @@ import kotlin.math.ln
 
 /**
  * R5C test-only algorithm comparison. Uses development fixtures only.
+ * R2 is a de-overlapped synthetic development stress set, not external/blind validation.
  * BM25 variants operate on binary tokenizer features; no production behavior changes.
  */
 class OfflineQaAlgorithmComparisonTest {
@@ -49,7 +50,7 @@ class OfflineQaAlgorithmComparisonTest {
         }
     }
 
-    private fun independentDevelopment(): List<EvaluationCase> {
+    private fun r2Development(): List<EvaluationCase> {
         val source = OfflineQaRetrievalGeneralizationTest()
         return source.cases.map { c ->
             val snapshot = source.snapshot(c)
@@ -226,17 +227,17 @@ class OfflineQaAlgorithmComparisonTest {
 
     @Test fun compareProductionBm25AndHybridOnDevelopmentOnly() {
         val benchmark = benchmarkDevelopment()
-        val independent = independentDevelopment()
+        val r2 = r2Development()
         assertEquals(119, benchmark.size)
-        assertEquals(100, independent.size)
-        assertEquals(50, independent.count { it.gold.isNotEmpty() })
-        assertEquals(50, independent.count { it.gold.isEmpty() })
+        assertEquals(100, r2.size)
+        assertEquals(50, r2.count { it.gold.isNotEmpty() })
+        assertEquals(50, r2.count { it.gold.isEmpty() })
 
         for (algorithm in Algorithm.values()) {
             val benchmarkRows = evaluate(benchmark, algorithm)
-            val independentRows = evaluate(independent, algorithm)
+            val r2Rows = evaluate(r2, algorithm)
             report("fixed_development", algorithm, benchmarkRows)
-            report("independent_development", algorithm, independentRows)
+            report("r2_development", algorithm, r2Rows)
         }
     }
 

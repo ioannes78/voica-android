@@ -152,7 +152,7 @@ class OfflineQaRetrievalGeneralizationTest {
     )
 
     @Test
-    fun independentDevelopmentCorpusReportsRecallAndHardNegativePrecision() {
+    fun r2DevelopmentCorpusReportsRecallAndHardNegativePrecision() {
         assertEquals(100, cases.size)
         assertEquals(100, cases.map { it.id }.distinct().size)
         assertTrue(cases.all { it.rationale.isNotBlank() && it.question.isNotBlank() && it.excerpt.isNotBlank() })
