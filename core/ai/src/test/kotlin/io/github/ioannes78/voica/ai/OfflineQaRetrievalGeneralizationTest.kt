@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Independently authored P7B2R2 development corpus. Not part of the frozen 160-case holdout. */
+/** De-overlapped synthetic P7B2R2 development corpus; not external validation or part of the frozen holdout. */
 class OfflineQaRetrievalGeneralizationTest {
     internal data class Case(
         val id: String,
@@ -58,7 +58,7 @@ class OfflineQaRetrievalGeneralizationTest {
         Case("r2-pos-040", "paraphrase", "质量检验结果不合格", "检测是否过关", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-041", "paraphrase", "岗位变动通知已发布", "员工调岗通知发了吗", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-042", "paraphrase", "应收款逾期30天", "客户欠款超期多久", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-043", "paraphrase", "合同到期后续约一年", "租约还继续吗", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
+        Case("r2-pos-043", "paraphrase", "员工实习安排在技术部门", "岗位实践被安排到哪里", true, "新增去重开发样本；实习安排及所在部门由证据直接陈述。"),
         Case("r2-pos-044", "paraphrase", "样品由客户确认", "试样谁验收", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-045", "paraphrase", "线上教学面向新员工", "培训是不是在网上", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-046", "paraphrase", "审批文件需要签名", "材料谁签字", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
@@ -254,7 +254,7 @@ class OfflineQaRetrievalGeneralizationTest {
         )
         val positiveSnapshot = snapshot(positive)
         assertEquals(
-            listOf("S00001"),
+            setOf("S00001"),
             retrieval.retrieve(OfflineQaRequest(positiveSnapshot.source, positive.question), positiveSnapshot).allowedRefs,
         )
 
