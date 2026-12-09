@@ -61,6 +61,7 @@ class OfflineQaResponseCodecTest {
     @Test fun chineseNumeralsAndDeterministicUnitEquivalencesAreValidated() {
         val money = contextFor("预算500000元")
         OfflineQaResponseCodec.decode(response("预算五十万元"), money)
+        OfflineQaResponseCodec.decode(response("预算伍拾万元"), money)
         reject(response("预算五万元"), OfflineQaOutputError.NUMERIC_MISMATCH, money)
 
         val percent = contextFor("折扣5%")

@@ -26,21 +26,28 @@ object OfflineQaEvidenceValidator {
         "[+-]?[0-9]+(?:[.,:/-][0-9]+)*(?:\\s*(?:$unitPattern))?",
         RegexOption.IGNORE_CASE,
     )
-    private val chineseNumber = "[负正]?[零〇一二两三四五六七八九十百千万亿]+(?:点[零〇一二三四五六七八九]+)?"
+    private val chineseNumber = "[负正]?[零〇一二两三四五六七八九十百千万亿兩壹贰貳叁參肆伍陆陸柒捌玖拾佰仟萬億]+(?:[点點][零〇一二三四五六七八九壹贰貳叁參肆伍陆陸柒捌玖]+)?"
     private val chineseQuantity = Regex("(?:$chineseNumber)(?:\\s*(?:$unitPattern))?")
     private val percentPrefix = Regex("百分之($chineseNumber|[+-]?[0-9]+(?:\\.[0-9]+)?)")
     private val chineseDigits = mapOf(
         '零' to 0, '〇' to 0, '一' to 1, '二' to 2, '两' to 2, '三' to 3,
         '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9,
+        '兩' to 2, '壹' to 1, '贰' to 2, '貳' to 2, '叁' to 3, '參' to 3,
+        '肆' to 4, '伍' to 5, '陆' to 6, '陸' to 6, '柒' to 7, '捌' to 8, '玖' to 9,
     )
     private val smallUnits = mapOf(
         '十' to BigInteger.TEN,
         '百' to BigInteger.valueOf(100),
         '千' to BigInteger.valueOf(1_000),
+        '拾' to BigInteger.TEN,
+        '佰' to BigInteger.valueOf(100),
+        '仟' to BigInteger.valueOf(1_000),
     )
     private val largeUnits = mapOf(
         '万' to BigInteger.valueOf(10_000),
         '亿' to BigInteger.valueOf(100_000_000),
+        '萬' to BigInteger.valueOf(10_000),
+        '億' to BigInteger.valueOf(100_000_000),
     )
 
     private data class UnitScale(val canonical: String, val multiplier: BigDecimal)
@@ -114,7 +121,7 @@ object OfflineQaEvidenceValidator {
     private fun parseNumber(raw: String): BigDecimal? {
         val value = raw.trim()
         if (value.isEmpty()) return null
-        return if (value.any { it in chineseDigits.keys || it in "十百千万亿点负正" }) {
+        return if (value.any { it in chineseDigits.keys || it in "十百千万亿點点负正拾佰仟萬億" }) {
             parseChineseNumber(value)
         } else {
             runCatching { BigDecimal(value.replace(",", "")) }.getOrNull()
@@ -126,7 +133,7 @@ object OfflineQaEvidenceValidator {
         val negative = value.startsWith("负")
         if (value.startsWith("负") || value.startsWith("正")) value = value.drop(1)
         if (value.isEmpty()) return null
-        val parts = value.split("点")
+        val parts = Regex("[点點]").split(value)
         if (parts.size > 2) return null
         val integer = parseChineseInteger(parts[0]) ?: return null
         val result = if (parts.size == 1) {
@@ -185,7 +192,7 @@ object OfflineQaEvidenceValidator {
             "万元" -> UnitScale("CNY", BigDecimal("10000"))
             "亿元" -> UnitScale("CNY", BigDecimal("100000000"))
             "美元" -> UnitScale("USD", BigDecimal.ONE)
-            "吨" -> UnitScale("g", BigDecimal("1000000"))
+            "吨", "t" -> UnitScale("g", BigDecimal("1000000"))
             "公斤", "千克", "kg" -> UnitScale("g", BigDecimal("1000"))
             "克", "g" -> UnitScale("g", BigDecimal.ONE)
             "公里", "千米", "km" -> UnitScale("m", BigDecimal("1000"))
