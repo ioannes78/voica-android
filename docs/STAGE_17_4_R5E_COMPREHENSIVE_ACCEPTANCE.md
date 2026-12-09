@@ -34,7 +34,7 @@ P7B2R5B6 verifies Python → JSONL → Kotlin → Retrieval → Context Packer u
 
 The importer-generated synthetic Holdout is only a cross-language smoke split. It is NOT the frozen P7B quality-validation holdout and is not external generalization evidence.
 
-CMRC 2018 real data was not imported. Upstream license evidence remains unresolved; a procedural manifest assertion is not legal approval. No external corpus was redistributed or bundled.
+CMRC 2018 real data was not imported. The official project homepage declares CC BY-SA 4.0; the pinned repository commit contains the corresponding LICENCE file. The README badge points to a missing LICENSE path, while the actual file is LICENCE. This corrects the source-evidence gap, but human review of attribution/share-alike obligations and approval bound to the exact input SHA remains pending. The importer lock remains REVIEW_PENDING_DO_NOT_IMPORT; no external corpus was redistributed or bundled.
 
 ## 3. Retrieval decision and quality boundary
 
@@ -72,7 +72,7 @@ R5E automated acceptance is PASS WITH RESTRICTIONS for importer, offline retriev
 
 It does NOT close Stage 17.4:
 1. P7B fixed validation recall remains below the 90% gate (NO-GO).
-2. CMRC 2018 licensing is unresolved; real external data remains excluded.
+2. CMRC 2018 upstream declares CC BY-SA 4.0, but project legal review/approval for attribution and share-alike obligations remains pending; real external data remains excluded.
 3. Stage 17.3 real-device Freeze has not occurred; Stage 17.4 physical acceptance remains open.
 4. P2-M4B1 remains DEFERRED / NOT CLOSED.
 

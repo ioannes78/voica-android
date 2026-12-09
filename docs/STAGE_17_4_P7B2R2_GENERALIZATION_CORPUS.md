@@ -37,4 +37,4 @@ Android PR CI: 48277075362 / Fast PR Gate 148209534319 — SUCCESS.
 
 A non-empty lexical candidate on a hard negative is not automatically an irrelevant retrieval or a model hallucination: retrieval relevance is not evidence entailment. R2 does not measure semantic answer correctness or refusal accuracy. P7C must validate support, polarity, attribution, units and numeric equivalence separately.
 
-No frozen holdout rows were inspected, relabeled, or used for tuning. CMRC 2018 remains excluded until license clearance. Stage 17.3 device Freeze remains a prerequisite for formal Stage 17.4 physical acceptance; P2-M4B1 remains DEFERRED with safety controls unchanged.
+No frozen holdout rows were inspected, relabeled, or used for tuning. CMRC 2018 official source declares CC BY-SA 4.0; human review of attribution/share-alike obligations remains pending, so real data remains excluded. Stage 17.3 device Freeze remains a prerequisite for formal Stage 17.4 physical acceptance; P2-M4B1 remains DEFERRED with safety controls unchanged.
