@@ -2,7 +2,9 @@
 
 Status: PASS WITH RESTRICTIONS / Stage 17.4 NOT CLOSED.
 
-Evaluated candidate HEAD: 3fd85e8c168a1827127d08edeccc6bae3d78e765  
+Evaluated code HEAD: 3fd85e8c168a1827127d08edeccc6bae3d78e765  
+R5E archive HEAD: 6af62087167831ac4621315bb6fa1d0946069a77  
+Android PR CI: 48221250834 SUCCESS; Fast PR Gate: 148021739657 SUCCESS.  
 Base/main: 28ec9a837c5b0debac8e6d32ab99e0cf8d80be12  
 PR #37: OPEN / DRAFT / UNMERGED.
 
@@ -15,10 +17,10 @@ PR #37: OPEN / DRAFT / UNMERGED.
 | R5D | Frozen-reference exact ranking parity, scope/follow-up/packer checks, 100–10,000-unit resource measurements | PASS |
 | Android PR CI | Exact-head Fast PR Gate, all core/app unit tests and debug build gates | SUCCESS |
 | Python importer | 5 unit tests and 16-row original synthetic corpus smoke | PASS |
-| Stage 17.3 Quality Diagnostic APK | Exact-head diagnostic workflow | SUCCESS |
+| Stage 17.3 Quality Diagnostic APK | R5D code HEAD 3fd85e8, run 48220036289 | SUCCESS; R5E archive run 48221250783 was IN_PROGRESS |
 | P2-M4B1 static safety fixture | Process/native/manifest/poison isolation source gate | PASS |
 | Android Production Gate | Exact-head workflow | SKIPPED — not a pass |
-| QA APK Gate / Lab APK Handoff | No explicit APK handoff authorization | SKIPPED — no APK published |
+| QA APK Gate / Isolated M4B Lab Handoff | No explicit handoff title edit | SKIPPED; neither handoff job ran |
 
 ## 2. Offline data-path evidence
 
@@ -69,4 +71,4 @@ It does NOT close Stage 17.4:
 3. Stage 17.3 real-device Freeze has not occurred; Stage 17.4 physical acceptance remains open.
 4. P2-M4B1 remains DEFERRED / NOT CLOSED.
 
-The previously confirmed overall Stage 17.4 progress was 70%; this acceptance does not invent a new percentage or claim full stage completion. No PR merge or release authorization is granted.
+The previously confirmed overall Stage 17.4 progress was 70%; this acceptance does not invent a new percentage or claim full stage completion. The safe Cloud Emulator Observation on the R5E archive head was still in progress and is not evidence of physical Freeze or P2-M4B1 closure. No PR merge or release authorization is granted.
