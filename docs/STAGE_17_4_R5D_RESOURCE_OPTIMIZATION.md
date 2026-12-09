@@ -1,6 +1,6 @@
 # Stage 17.4 R5D — Retrieval resource optimization
 
-Status: IMPLEMENTED / EXACT-HEAD CI PENDING. Production change is limited to the pure Kotlin offline retrieval implementation.
+Status: BITSET FOLLOW-UP IMPLEMENTED / EXACT-HEAD CI PENDING. The first query-set projection passed exact parity but increased measured per-thread allocation by approximately 4.4%; see progress log. This follow-up removes per-document HashSet projection allocations.
 
 ## Selected algorithm
 
