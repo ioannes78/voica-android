@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OfflineQaRetrievalTest {
-    private fun snapshot(vararg texts: String): OfflineQaSnapshot = OfflineQaSnapshot.from(
+    internal fun snapshot(vararg texts: String): OfflineQaSnapshot = OfflineQaSnapshot.from(
         StructuredTranscriptInput(
             recordingId = "recording", transcriptionId = "transcript",
             inputContentDigest = "a".repeat(64), transcriptionMode = "HIGH_QUALITY",
@@ -84,7 +84,7 @@ class OfflineQaRetrievalTest {
         result.candidates.forEach { assertEquals(source.resolve(it.anchor.ref)?.excerpt, it.excerpt) }
     }
 
-    private fun history(s: OfflineQaSnapshot, vararg claims: OfflineQaClaim): List<OfflineQaHistoryTurn> {
+    internal fun history(s: OfflineQaSnapshot, vararg claims: OfflineQaClaim): List<OfflineQaHistoryTurn> {
         val context = OfflineQaContext(OfflineQaRequest(s.source, "会议任务"), s, s.evidence.map { it.anchor.ref })
         return listOf(OfflineQaHistoryTurn(OfflineQaResult(context, OfflineQaStatus.ANSWERED, claims.toList())))
     }

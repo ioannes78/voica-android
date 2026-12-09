@@ -5,10 +5,10 @@ import org.junit.Test
 
 /** Development-only ranking diagnostics; no frozen holdout examples used. */
 class OfflineQaRankingCompetitionTest {
-    private data class Case(val id: String, val question: String, val gold: String,
+    internal data class Case(val id: String, val question: String, val gold: String,
         val distractors: List<String>, val rationale: String)
 
-    private val cases = listOf(
+    internal val cases = listOf(
         Case("rank-01", "消防水泵压力", "消防水泵压力为六百千帕",
             listOf("消防通道畅通", "水泵外壳清洁", "压力表已登记"), "完整设备与属性匹配"),
         Case("rank-02", "冷却液浓度", "冷却液浓度保持百分之八",
@@ -37,7 +37,7 @@ class OfflineQaRankingCompetitionTest {
 
     private fun ref(i: Int) = "S" + (i + 1).toString().padStart(5, '0')
 
-    private fun snapshot(id: String, texts: List<String>): OfflineQaSnapshot =
+    internal fun snapshot(id: String, texts: List<String>): OfflineQaSnapshot =
         OfflineQaSnapshot.from(StructuredTranscriptInput(
             recordingId = id, transcriptionId = "tx-$id",
             inputContentDigest = "a".repeat(64), transcriptionMode = "HIGH_QUALITY",

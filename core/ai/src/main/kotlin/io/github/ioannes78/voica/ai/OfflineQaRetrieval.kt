@@ -14,6 +14,9 @@ data class OfflineQaRetrievalConfig(
  * Deterministic, scoped lexical retrieval. Positive lexical matches are seeds,
  * not proof that a question is answerable. Neighbors provide context only.
  * No source text is truncated here; P3 owns the prompt budget.
+ *
+ * R5D keeps only query-projected features per eligible evidence unit and retains
+ * a bounded top-K seed list. Ranking scores and tie ordering are unchanged.
  */
 class OfflineQaRetrieval(private val config: OfflineQaRetrievalConfig = OfflineQaRetrievalConfig()) {
     fun retrieve(
@@ -30,40 +33,96 @@ class OfflineQaRetrieval(private val config: OfflineQaRetrievalConfig = OfflineQ
             OfflineQaLexicalTokenizer.features(it.claim.text, question = true)
         }
         val anchors = (followUp as? OfflineQaFollowUp.Resolved)?.claim?.evidenceIds.orEmpty().toSet()
-        val eligible = snapshot.evidence.mapIndexedNotNull { index, evidence ->
-            if (inScope(request, evidence)) IndexedEvidence(index, evidence) else null
+
+        val projected = ArrayList<ProjectedEvidence>(snapshot.evidence.size)
+        val directRarityBuilder = QueryRarityBuilder()
+        val contextualRarityBuilder = if (hint == null) null else QueryRarityBuilder()
+
+        // Tokenize each in-scope excerpt once, then retain only features that can
+        // affect this query's score. Full per-document vocabularies are discarded.
+        snapshot.evidence.forEachIndexed { index, evidence ->
+            if (!inScope(request, evidence)) return@forEachIndexed
+            val document = OfflineQaLexicalTokenizer.features(evidence.excerpt)
+            val direct = project(query, document)
+            directRarityBuilder.add(direct)
+            val contextual = hint?.let { project(it, document) }
+            if (contextual != null) contextualRarityBuilder?.add(contextual)
+            projected.add(ProjectedEvidence(index, evidence, direct, contextual))
         }
-        // Tokenize once per eligible unit. Frequency statistics never include
-        // another recording or evidence excluded by the current request scope.
-        val documents = eligible.map { OfflineQaLexicalTokenizer.features(it.evidence.excerpt) }
-        val directWeights = QueryRarity.from(query, documents)
-        val contextualWeights = hint?.let { QueryRarity.from(it, documents) }
-        val seeds = eligible.mapIndexedNotNull { index, entry ->
-            val document = documents[index]
-            val direct = score(query, document, directWeights)
-            val contextual = hint?.let { score(it, document, checkNotNull(contextualWeights)) } ?: 0
+        if (projected.isEmpty()) return OfflineQaContext(request, snapshot, emptyList())
+
+        val directWeights = directRarityBuilder.build(projected.size)
+        val contextualWeights = contextualRarityBuilder?.build(projected.size)
+        val topSeeds = ArrayList<Scored>(config.topK)
+
+        // Bounded insertion preserves the exact score-descending / index-ascending
+        // order of the previous full sort while retaining at most topK seed objects.
+        for (entry in projected) {
+            val direct = score(entry.direct, directWeights)
+            val contextual = entry.contextual?.let { score(it, checkNotNull(contextualWeights)) } ?: 0
             val anchored = entry.evidence.anchor.ref in anchors
             // In a referential question, generic words such as "负责" alone are not enough.
             val relevance = if (hint == null) direct else if (anchored || contextual > 0) {
                 direct + contextual * 2 + if (anchored) 12 else 0
             } else 0
-            if (relevance > 0) Scored(entry, relevance) else null
-        }.sortedWith(compareByDescending<Scored> { it.score }.thenBy { it.entry.index })
+            if (relevance > 0) insertTopK(topSeeds, Scored(entry, relevance))
+        }
+
         val selected = linkedSetOf<String>()
         // Keep all higher-ranked direct hits ahead of contextual neighbors.
-        seeds.take(config.topK).forEach { selected.add(it.entry.evidence.anchor.ref) }
+        topSeeds.forEach { selected.add(it.entry.evidence.anchor.ref) }
         if (config.neighborRadius > 0 && selected.size < config.topK) {
-            val byIndex = eligible.associateBy { it.index }
-            for (seed in seeds) {
+            // Resolve adjacent evidence directly from the immutable snapshot; avoid
+            // constructing a second eligible-index map for the entire recording.
+            for (seed in topSeeds) {
                 if (selected.size >= config.topK) break
                 for (offset in listOf(-1, 1)) {
                     if (selected.size >= config.topK) break
-                    val neighbor = byIndex[seed.entry.index + offset] ?: continue
-                    selected.add(neighbor.evidence.anchor.ref)
+                    val neighbor = snapshot.evidence.getOrNull(seed.entry.index + offset) ?: continue
+                    if (inScope(request, neighbor)) selected.add(neighbor.anchor.ref)
                 }
             }
         }
         return OfflineQaContext(request, snapshot, selected.toList())
+    }
+
+    private fun project(
+        query: OfflineQaLexicalTokenizer.Features,
+        document: OfflineQaLexicalTokenizer.Features,
+    ): QueryProjection = QueryProjection(
+        phrases = query.phrases.count { it in document.text },
+        bigrams = query.bigrams.filterTo(LinkedHashSet()) { it in document.bigrams },
+        words = query.words.filterTo(LinkedHashSet()) { it in document.words },
+        numbers = query.numbers.count { it in document.numbers },
+        concepts = query.concepts.filterTo(LinkedHashSet()) { it in document.concepts },
+        topicHints = query.topicHints.filterTo(LinkedHashSet()) { it in document.topicHints },
+    )
+
+    private fun score(query: QueryProjection, rarity: QueryRarity): Int {
+        val phrases = query.phrases
+        val bigrams = query.bigrams.size
+        val words = query.words.size
+        val numbers = query.numbers
+        val concepts = query.concepts.size
+        val related = query.topicHints.size
+        if (phrases == 0 && bigrams == 0 && words == 0 && concepts == 0 && related == 0) return 0
+        if (phrases == 0 && bigrams == 0 && words == 0 && concepts == 0) return 1
+        return 8 * phrases + 2 * bigrams + 4 * words + 6 * numbers + 2 * concepts +
+            rarity.bonus(query)
+    }
+
+    private fun insertTopK(seeds: MutableList<Scored>, candidate: Scored) {
+        var insertion = 0
+        while (insertion < seeds.size && compare(seeds[insertion], candidate) <= 0) insertion++
+        if (insertion >= config.topK) return
+        seeds.add(insertion, candidate)
+        if (seeds.size > config.topK) seeds.removeAt(config.topK)
+    }
+
+    /** Negative means left is already ordered before right. */
+    private fun compare(left: Scored, right: Scored): Int {
+        val byScore = right.score.compareTo(left.score)
+        return if (byScore != 0) byScore else left.entry.index.compareTo(right.entry.index)
     }
 
     private fun inScope(request: OfflineQaRequest, evidence: OfflineQaEvidence): Boolean {
@@ -73,25 +132,38 @@ class OfflineQaRetrieval(private val config: OfflineQaRetrievalConfig = OfflineQ
             evidence.anchor.endSampleIndexExclusive > range.start
     }
 
-    private fun score(
-        query: OfflineQaLexicalTokenizer.Features,
-        document: OfflineQaLexicalTokenizer.Features,
-        rarity: QueryRarity,
-    ): Int {
-        val phrases = query.phrases.count { it in document.text }
-        val bigrams = query.bigrams.count { it in document.bigrams }
-        val words = query.words.count { it in document.words }
-        val numbers = query.numbers.count { it in document.numbers }
-        // A number alone is insufficient to seed unrelated content.
-        val concepts = query.concepts.count { it in document.concepts }
-        val related = query.topicHints.count { it in document.topicHints }
-        if (phrases == 0 && bigrams == 0 && words == 0 && concepts == 0 && related == 0) return 0
-        // Alias overlap is a weaker lexical seed; never alters source evidence.
-        // A directional topic hint ranks below an exact concept. Numeric boosts must not
-        // promote a topic-only match over lexical evidence.
-        if (phrases == 0 && bigrams == 0 && words == 0 && concepts == 0) return 1
-        return 8 * phrases + 2 * bigrams + 4 * words + 6 * numbers + 2 * concepts +
-            rarity.bonus(document)
+    private data class QueryProjection(
+        val phrases: Int,
+        val bigrams: Set<String>,
+        val words: Set<String>,
+        val numbers: Int,
+        val concepts: Set<Int>,
+        val topicHints: Set<Int>,
+    )
+
+    private class QueryRarityBuilder {
+        private val bigrams = mutableMapOf<String, Int>()
+        private val words = mutableMapOf<String, Int>()
+        private val concepts = mutableMapOf<Int, Int>()
+
+        fun add(projection: QueryProjection) {
+            projection.bigrams.forEach { bigrams[it] = (bigrams[it] ?: 0) + 1 }
+            projection.words.forEach { words[it] = (words[it] ?: 0) + 1 }
+            projection.concepts.forEach { concepts[it] = (concepts[it] ?: 0) + 1 }
+        }
+
+        fun build(total: Int): QueryRarity {
+            fun <T> weights(counts: Map<T, Int>): Map<T, Int> = counts.mapValues { (_, count) ->
+                val df = count.toLong()
+                val documents = total.toLong()
+                when {
+                    df * 4 <= documents -> 2
+                    df * 2 <= documents -> 1
+                    else -> 0
+                }
+            }
+            return QueryRarity(weights(bigrams), weights(words), weights(concepts))
+        }
     }
 
     /** Bounded inverse-document-frequency bonus, not BM25 or semantic similarity.
@@ -104,42 +176,17 @@ class OfflineQaRetrieval(private val config: OfflineQaRetrievalConfig = OfflineQ
         private val words: Map<String, Int>,
         private val concepts: Map<Int, Int>,
     ) {
-        fun bonus(document: OfflineQaLexicalTokenizer.Features): Int =
-            document.bigrams.sumOf { bigrams[it] ?: 0 } +
-                document.words.sumOf { words[it] ?: 0 } +
-                document.concepts.sumOf { concepts[it] ?: 0 }
-
-        companion object {
-            fun from(
-                query: OfflineQaLexicalTokenizer.Features,
-                documents: List<OfflineQaLexicalTokenizer.Features>,
-            ): QueryRarity {
-                fun <T> weights(terms: Set<T>, extract: (OfflineQaLexicalTokenizer.Features) -> Set<T>): Map<T, Int> {
-                    val counts = mutableMapOf<T, Int>()
-                    for (document in documents) {
-                        for (term in extract(document)) {
-                            if (term in terms) counts[term] = (counts[term] ?: 0) + 1
-                        }
-                    }
-                    val total = documents.size.toLong()
-                    return counts.mapValues { (_, count) ->
-                        val df = count.toLong()
-                        when {
-                            df * 4 <= total -> 2
-                            df * 2 <= total -> 1
-                            else -> 0
-                        }
-                    }
-                }
-                return QueryRarity(
-                    weights(query.bigrams) { it.bigrams },
-                    weights(query.words) { it.words },
-                    weights(query.concepts) { it.concepts },
-                )
-            }
-        }
+        fun bonus(projection: QueryProjection): Int =
+            projection.bigrams.sumOf { bigrams[it] ?: 0 } +
+                projection.words.sumOf { words[it] ?: 0 } +
+                projection.concepts.sumOf { concepts[it] ?: 0 }
     }
 
-    private data class IndexedEvidence(val index: Int, val evidence: OfflineQaEvidence)
-    private data class Scored(val entry: IndexedEvidence, val score: Int)
+    private data class ProjectedEvidence(
+        val index: Int,
+        val evidence: OfflineQaEvidence,
+        val direct: QueryProjection,
+        val contextual: QueryProjection?,
+    )
+    private data class Scored(val entry: ProjectedEvidence, val score: Int)
 }

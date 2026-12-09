@@ -18,7 +18,7 @@ class OfflineQaLongRecordingScaleTest {
         "行政人员登记访客，食堂准备午餐。",
         "仓库门窗已经关闭，保洁人员完成地面清洁。",
     )
-    private fun snapshot(size: Int): OfflineQaSnapshot = OfflineQaSnapshot.from(
+    internal fun snapshot(size: Int): OfflineQaSnapshot = OfflineQaSnapshot.from(
         StructuredTranscriptInput(
             recordingId = "scale-$size", transcriptionId = "tx-scale-$size",
             inputContentDigest = "a".repeat(64), transcriptionMode = "HIGH_QUALITY",
