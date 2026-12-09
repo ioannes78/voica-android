@@ -1,13 +1,49 @@
 package io.github.ioannes78.voica.ai
 
+import java.math.BigDecimal
+import java.math.BigInteger
 import java.text.Normalizer
+import java.util.Locale
 
 /**
- * Conservative lexical guard for explicit Arabic numerals and common adjacent units.
- * Not a semantic entailment checker; unsupported numeric paraphrases fail closed.
+ * Conservative numeric/unit consistency guard for cited claims.
+ *
+ * Supports Arabic and common Chinese numerals, percent-prefix forms, and a
+ * deliberately small set of deterministic unit conversions. This is not a
+ * semantic entailment, polarity, attribution or contradiction checker.
+ * Ambiguous/unsupported numeric forms are not silently converted.
  */
 object OfflineQaEvidenceValidator {
-    private val quantity = Regex("[+-]?[0-9]+(?:[.,:/-][0-9]+)*(?:\\s*(?:亿元|万元|千元|元|人民币|美元|公斤|千克|公里|厘米|毫米|米|小时|分钟|秒|个月|年|月|日|天|台|件|人|吨|%|kg|km|mm|cm))?", RegexOption.IGNORE_CASE)
+    private val units = listOf(
+        "个百分点", "平方公里", "平方米", "平方厘米", "平方毫米", "立方米", "毫升",
+        "亿元", "万元", "千元", "人民币", "美元", "公斤", "千克", "公里", "千米",
+        "厘米", "毫米", "小时", "分钟", "个月", "摄氏度", "秒", "吨", "克", "升",
+        "元", "年", "月", "日", "天", "台", "件", "人", "个", "次", "项", "倍",
+        "级", "%", "kg", "km", "mm", "cm", "m", "g", "t",
+    ).distinct().sortedByDescending { it.length }
+    private val unitPattern = units.joinToString("|") { Regex.escape(it) }
+    private val arabicQuantity = Regex(
+        "[+-]?[0-9]+(?:[.,:/-][0-9]+)*(?:\\s*(?:$unitPattern))?",
+        RegexOption.IGNORE_CASE,
+    )
+    private val chineseNumber = "[负正]?[零〇一二两三四五六七八九十百千万亿]+(?:点[零〇一二三四五六七八九]+)?"
+    private val chineseQuantity = Regex("(?:$chineseNumber)(?:\\s*(?:$unitPattern))?")
+    private val percentPrefix = Regex("百分之($chineseNumber|[+-]?[0-9]+(?:\\.[0-9]+)?)")
+    private val chineseDigits = mapOf(
+        '零' to 0, '〇' to 0, '一' to 1, '二' to 2, '两' to 2, '三' to 3,
+        '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9,
+    )
+    private val smallUnits = mapOf(
+        '十' to BigInteger.TEN,
+        '百' to BigInteger.valueOf(100),
+        '千' to BigInteger.valueOf(1_000),
+    )
+    private val largeUnits = mapOf(
+        '万' to BigInteger.valueOf(10_000),
+        '亿' to BigInteger.valueOf(100_000_000),
+    )
+
+    private data class UnitScale(val canonical: String, val multiplier: BigDecimal)
 
     fun validate(result: OfflineQaResult) {
         val candidates = result.context.candidates.associateBy { it.anchor.ref }
@@ -22,8 +58,154 @@ object OfflineQaEvidenceValidator {
         }
     }
 
-    private fun tokens(text: String): Set<String> =
-        quantity.findAll(Normalizer.normalize(text, Normalizer.Form.NFKC))
-            .map { it.value.replace(Regex("\\s+"), "").lowercase(java.util.Locale.ROOT) }
-            .toSet()
+    internal fun tokens(text: String): Set<String> {
+        val normalized = Normalizer.normalize(text, Normalizer.Form.NFKC)
+        val result = LinkedHashSet<String>()
+        val percentRanges = percentPrefix.findAll(normalized).map { match ->
+            normalizeToken(match.groupValues[1], "%")?.let(result::add)
+            match.range
+        }.toList()
+
+        fun overlapsPercent(range: IntRange): Boolean = percentRanges.any { percent ->
+            range.first <= percent.last && percent.first <= range.last
+        }
+
+        for (match in arabicQuantity.findAll(normalized)) {
+            if (overlapsPercent(match.range)) continue
+            result.add(normalizeRawQuantity(match.value))
+        }
+        for (match in chineseQuantity.findAll(normalized)) {
+            if (overlapsPercent(match.range)) continue
+            val (number, unit) = splitUnit(match.value)
+            if (number.isEmpty()) continue
+            // "零件" is a common noun, not an explicit zero-piece quantity.
+            if (number == "零" && unit == "件") continue
+            // A lone Chinese digit embedded in ordinary prose is too ambiguous;
+            // unit-bearing values, place-value numerals and standalone digits remain supported.
+            if (unit.isEmpty() && number.length == 1 &&
+                number.none { it in "十百千万亿点" } &&
+                !(match.range.first == 0 && match.range.last == normalized.lastIndex)
+            ) continue
+            result.add(normalizeToken(number, unit) ?: match.value)
+        }
+        return result
+    }
+
+    private fun normalizeRawQuantity(raw: String): String {
+        val (number, unit) = splitUnit(raw)
+        return normalizeToken(number.replace(",", ""), unit) ?: raw.trim().lowercase(Locale.ROOT)
+    }
+
+    private fun splitUnit(raw: String): Pair<String, String> {
+        val value = raw.trim()
+        val unit = units.firstOrNull { value.endsWith(it, ignoreCase = true) }.orEmpty()
+        return value.dropLast(unit.length).trim() to unit
+    }
+
+    private fun normalizeToken(rawNumber: String, rawUnit: String): String? {
+        val number = parseNumber(rawNumber) ?: return null
+        val scale = unitScale(rawUnit)
+        val value = number.multiply(scale.multiplier).stripTrailingZeros()
+        val canonicalNumber = if (value.compareTo(BigDecimal.ZERO) == 0) "0" else value.toPlainString()
+        val canonicalUnit = scale.canonical
+        return "$canonicalNumber|$canonicalUnit"
+    }
+
+    private fun parseNumber(raw: String): BigDecimal? {
+        val value = raw.trim()
+        if (value.isEmpty()) return null
+        return if (value.any { it in chineseDigits.keys || it in "十百千万亿点负正" }) {
+            parseChineseNumber(value)
+        } else {
+            runCatching { BigDecimal(value.replace(",", "")) }.getOrNull()
+        }
+    }
+
+    private fun parseChineseNumber(raw: String): BigDecimal? {
+        var value = raw
+        val negative = value.startsWith("负")
+        if (value.startsWith("负") || value.startsWith("正")) value = value.drop(1)
+        if (value.isEmpty()) return null
+        val parts = value.split("点")
+        if (parts.size > 2) return null
+        val integer = parseChineseInteger(parts[0]) ?: return null
+        val result = if (parts.size == 1) {
+            BigDecimal(integer)
+        } else {
+            val fraction = parts[1]
+            if (fraction.isEmpty() || fraction.any { it !in chineseDigits }) return null
+            val decimalDigits = fraction.map { chineseDigits.getValue(it) }.joinToString("")
+            BigDecimal(integer.toString() + "." + decimalDigits)
+        }
+        return if (negative) result.negate() else result
+    }
+
+    private fun parseChineseInteger(raw: String): BigInteger? {
+        if (raw.isEmpty()) return null
+        if (raw.all { it in chineseDigits }) {
+            val digits = raw.map { chineseDigits.getValue(it) }.joinToString("")
+            return runCatching { BigInteger(digits) }.getOrNull()
+        }
+        var total = BigInteger.ZERO
+        var section = BigInteger.ZERO
+        var number = BigInteger.ZERO
+        var hasPendingDigit = false
+        for (char in raw) {
+            val digit = chineseDigits[char]
+            if (digit != null) {
+                number = BigInteger.valueOf(digit.toLong())
+                hasPendingDigit = true
+                continue
+            }
+            val small = smallUnits[char]
+            if (small != null) {
+                val amount = if (hasPendingDigit) number else BigInteger.ONE
+                section += amount * small
+                number = BigInteger.ZERO
+                hasPendingDigit = false
+                continue
+            }
+            val large = largeUnits[char] ?: return null
+            val amount = section + if (hasPendingDigit) number else BigInteger.ZERO
+            total += amount * large
+            section = BigInteger.ZERO
+            number = BigInteger.ZERO
+            hasPendingDigit = false
+        }
+        return total + section + if (hasPendingDigit) number else BigInteger.ZERO
+    }
+
+    private fun unitScale(rawUnit: String): UnitScale {
+        val unit = rawUnit.lowercase(Locale.ROOT)
+        return when (unit) {
+            "", "件", "台", "人", "个", "次", "项", "倍", "级", "年", "月", "个月", "日", "摄氏度", "度" ->
+                UnitScale(unit, BigDecimal.ONE)
+            "元", "人民币" -> UnitScale("CNY", BigDecimal.ONE)
+            "千元" -> UnitScale("CNY", BigDecimal("1000"))
+            "万元" -> UnitScale("CNY", BigDecimal("10000"))
+            "亿元" -> UnitScale("CNY", BigDecimal("100000000"))
+            "美元" -> UnitScale("USD", BigDecimal.ONE)
+            "吨" -> UnitScale("g", BigDecimal("1000000"))
+            "公斤", "千克", "kg" -> UnitScale("g", BigDecimal("1000"))
+            "克", "g" -> UnitScale("g", BigDecimal.ONE)
+            "公里", "千米", "km" -> UnitScale("m", BigDecimal("1000"))
+            "米", "m" -> UnitScale("m", BigDecimal.ONE)
+            "厘米", "cm" -> UnitScale("m", BigDecimal("0.01"))
+            "毫米", "mm" -> UnitScale("m", BigDecimal("0.001"))
+            "平方公里" -> UnitScale("m2", BigDecimal("1000000"))
+            "平方米" -> UnitScale("m2", BigDecimal.ONE)
+            "平方厘米" -> UnitScale("m2", BigDecimal("0.0001"))
+            "平方毫米" -> UnitScale("m2", BigDecimal("0.000001"))
+            "立方米" -> UnitScale("m3", BigDecimal.ONE)
+            "升" -> UnitScale("m3", BigDecimal("0.001"))
+            "毫升" -> UnitScale("m3", BigDecimal("0.000001"))
+            "小时" -> UnitScale("s", BigDecimal("3600"))
+            "分钟" -> UnitScale("s", BigDecimal("60"))
+            "秒" -> UnitScale("s", BigDecimal.ONE)
+            "天" -> UnitScale("s", BigDecimal("86400"))
+            "%" -> UnitScale("%", BigDecimal.ONE)
+            "个百分点" -> UnitScale("percentage_point", BigDecimal.ONE)
+            else -> UnitScale(unit, BigDecimal.ONE)
+        }
+    }
 }

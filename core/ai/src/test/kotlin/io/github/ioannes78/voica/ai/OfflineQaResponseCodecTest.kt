@@ -20,8 +20,8 @@ class OfflineQaResponseCodecTest {
     private val context = OfflineQaContext(OfflineQaRequest(snapshot.source, "预算？"), snapshot, listOf("S00001"))
     private fun response(text: String = "预算50万元", refs: String = "[\"S00001\"]", status: String = "ANSWERED", reason: String = when(status) { "PARTIAL" -> "LIMITED_EVIDENCE"; "INSUFFICIENT_EVIDENCE" -> "NO_SUPPORTING_EVIDENCE"; else -> "NONE" }) =
         """{"schemaVersion":2,"status":"$status","reason":"$reason","claims":[{"text":"$text","evidenceIds":$refs}]}"""
-    private fun reject(raw: String, code: OfflineQaOutputError) {
-        val error = runCatching { OfflineQaResponseCodec.decode(raw, context) }.exceptionOrNull()
+    private fun reject(raw: String, code: OfflineQaOutputError, targetContext: OfflineQaContext = context) {
+        val error = runCatching { OfflineQaResponseCodec.decode(raw, targetContext) }.exceptionOrNull()
         assertTrue(error is OfflineQaOutputException)
         assertEquals(code, (error as OfflineQaOutputException).code)
     }
@@ -58,6 +58,62 @@ class OfflineQaResponseCodecTest {
         reject(response("设备200台"), OfflineQaOutputError.NUMERIC_MISMATCH)
         reject(response("交付日期11月26日"), OfflineQaOutputError.NUMERIC_MISMATCH)
     }
+    @Test fun chineseNumeralsAndDeterministicUnitEquivalencesAreValidated() {
+        val money = contextFor("预算500000元")
+        OfflineQaResponseCodec.decode(response("预算五十万元"), money)
+        reject(response("预算五万元"), OfflineQaOutputError.NUMERIC_MISMATCH, money)
+
+        val percent = contextFor("折扣5%")
+        OfflineQaResponseCodec.decode(response("折扣百分之五"), percent)
+        reject(response("折扣百分之六"), OfflineQaOutputError.NUMERIC_MISMATCH, percent)
+
+        val duration = contextFor("工时210分钟")
+        OfflineQaResponseCodec.decode(response("工时三点五小时"), duration)
+        reject(response("工时四小时"), OfflineQaOutputError.NUMERIC_MISMATCH, duration)
+
+        val date = contextFor("交付日期11月25日")
+        OfflineQaResponseCodec.decode(response("交付日期十一月二十五日"), date)
+
+        val weight = contextFor("设备2000公斤")
+        OfflineQaResponseCodec.decode(response("设备二吨"), weight)
+        reject(response("设备三吨"), OfflineQaOutputError.NUMERIC_MISMATCH, weight)
+
+        val parts = contextFor("已经更换零件")
+        OfflineQaResponseCodec.decode(response("已经更换零件"), parts)
+    }
+
+    private fun contextFor(evidenceText: String): OfflineQaContext {
+        val localSnapshot = OfflineQaSnapshot.from(
+            StructuredTranscriptInput(
+                recordingId = "numeric-check",
+                transcriptionId = "numeric-check-tx",
+                inputContentDigest = "c".repeat(64),
+                transcriptionMode = "HIGH_QUALITY",
+                canonicalAssetId = "numeric-check-asset",
+                canonicalSha256 = "d".repeat(64),
+                canonicalProfileId = "CANONICAL_PCM16_16000_MONO_WAV_V1",
+                totalSampleCount = 200,
+                languageConfig = "zh",
+                alignmentId = null,
+                units = listOf(
+                    StructuredTranscriptUnit(
+                        EvidenceSourceRef(
+                            "S00001", TranscriptEvidenceSourceKind.TRANSCRIPT_SEGMENT,
+                            "numeric-check-segment", null, null, null, false, false, 0, 200,
+                        ),
+                        evidenceText,
+                        "zh",
+                    ),
+                ),
+            ),
+        )
+        return OfflineQaContext(
+            OfflineQaRequest(localSnapshot.source, "数值是什么？"),
+            localSnapshot,
+            listOf("S00001"),
+        )
+    }
+
     @Test fun repairOnlyOnceAndOnlyAfterConfirmedRelease() {
         assertTrue(OfflineQaRepairPolicy.mayRepair(OfflineQaOutputError.INVALID_JSON, 0, true))
         assertFalse(OfflineQaRepairPolicy.mayRepair(OfflineQaOutputError.INVALID_JSON, 1, true))
