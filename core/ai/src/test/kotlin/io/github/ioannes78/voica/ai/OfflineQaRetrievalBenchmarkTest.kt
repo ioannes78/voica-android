@@ -5,12 +5,12 @@ import org.junit.Test
 
 /** Synthetic, fixed before tuning. No native model calls. */
 class OfflineQaRetrievalBenchmarkTest {
-    private data class Fixture(
+    internal data class Fixture(
         val id: String, val category: String, val split: String,
         val excerpts: List<String>, val question: String, val gold: Set<Int>,
         val invalid: String, val rationale: String,
     )
-    private val fixtures = listOf(
+    internal val fixtures = listOf(
         Fixture("direct-01", "direct", "development", listOf("项目预算经财务审核为50万元"), "项目预算是多少", setOf(1), "", "标注片段直接包含问题所需事实；范围题仅第二片段有效。"),
         Fixture("direct-02", "direct", "development", listOf("生产线验收安排在周五"), "生产线验收何时进行", setOf(1), "", "标注片段直接包含问题所需事实；范围题仅第二片段有效。"),
         Fixture("direct-03", "direct", "development", listOf("张工负责设备采购"), "设备采购由谁负责", setOf(1), "", "标注片段直接包含问题所需事实；范围题仅第二片段有效。"),
@@ -175,7 +175,7 @@ class OfflineQaRetrievalBenchmarkTest {
 
     private fun ref(index: Int) = "S" + index.toString().padStart(5, '0')
 
-    private fun snapshot(f: Fixture): OfflineQaSnapshot {
+    internal fun snapshot(f: Fixture): OfflineQaSnapshot {
         // Long cases place relevant evidence last behind independent distractors.
         val distractors = listOf("行政人员登记访客", "食堂调整午餐菜单", "园区道路正在施工",
             "办公室更换照明", "物业检查门锁", "天气预报有阵雨", "停车位重新编号",

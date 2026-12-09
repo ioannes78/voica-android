@@ -6,7 +6,7 @@ import org.junit.Test
 
 /** Independently authored P7B2R2 development corpus. Not part of the frozen 160-case holdout. */
 class OfflineQaRetrievalGeneralizationTest {
-    private data class Case(
+    internal data class Case(
         val id: String,
         val category: String,
         val excerpt: String,
@@ -15,7 +15,7 @@ class OfflineQaRetrievalGeneralizationTest {
         val rationale: String,
     )
 
-    private val cases = listOf(
+    internal val cases = listOf(
         Case("r2-pos-001", "paraphrase", "设备采购费用由财务承担", "买机器的钱谁出", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-002", "paraphrase", "交付截止日期为六月底", "最晚何时交货", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-003", "paraphrase", "生产主管为李工", "谁管车间", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
@@ -118,7 +118,7 @@ class OfflineQaRetrievalGeneralizationTest {
         Case("r2-neg-050", "context_mismatch", "退款流程文件已经起草", "客户退款是否到账", false, "问题与转写存在主题词或概念关联，但该句未陈述问题所需事实。")
     )
 
-    private fun snapshot(c: Case): OfflineQaSnapshot = OfflineQaSnapshot.from(
+    internal fun snapshot(c: Case): OfflineQaSnapshot = OfflineQaSnapshot.from(
         StructuredTranscriptInput(
             recordingId = c.id,
             transcriptionId = "transcript-" + c.id,

@@ -32,6 +32,8 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
                     listOf("QA_SCALE ")
                 "io.github.ioannes78.voica.ai.OfflineQaExternalCorpusTest" ->
                     listOf("QA_EXTERNAL ")
+                "io.github.ioannes78.voica.ai.OfflineQaAlgorithmComparisonTest" ->
+                    listOf("QA_R5C ")
                 else -> emptyList()
             }
             event.message.lineSequence()
