@@ -1,6 +1,6 @@
 # Stage 17.4 R5D — Retrieval resource optimization
 
-Status: BITSET FOLLOW-UP IMPLEMENTED / EXACT-HEAD CI PENDING. The first query-set projection passed exact parity but increased measured per-thread allocation by approximately 4.4%; see progress log. This follow-up removes per-document HashSet projection allocations.
+Status: DIRECT QUERY-PROJECTION FOLLOW-UP IMPLEMENTED / EXACT-HEAD CI PENDING. The bitset follow-up preserved exact ranking and reduced allocations by less than 1%; this revision avoids materializing full document feature sets.
 
 ## Selected algorithm
 

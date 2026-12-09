@@ -15,8 +15,9 @@ data class OfflineQaRetrievalConfig(
  * not proof that a question is answerable. Neighbors provide context only.
  * No source text is truncated here; P3 owns the prompt budget.
  *
- * R5D uses query-projected bitsets, bounded top-K seed insertion and direct
- * snapshot neighbor lookup. Scores and tie ordering match the pre-R5D path.
+ * R5D projects only query-relevant lexical features directly from each excerpt,
+ * retains a bounded top-K seed list, and resolves neighbors from the snapshot.
+ * Scoring and tie ordering remain identical to the pre-R5D implementation.
  */
 class OfflineQaRetrieval(private val config: OfflineQaRetrievalConfig = OfflineQaRetrievalConfig()) {
     fun retrieve(
@@ -35,29 +36,26 @@ class OfflineQaRetrieval(private val config: OfflineQaRetrievalConfig = OfflineQ
         val anchors = (followUp as? OfflineQaFollowUp.Resolved)?.claim?.evidenceIds.orEmpty().toSet()
 
         val projected = ArrayList<ProjectedEvidence>(snapshot.evidence.size)
-        val directBuilder = QueryRarityBuilder(query)
-        val contextualBuilder = hint?.let(::QueryRarityBuilder)
-
-        // Tokenize each in-scope excerpt once. Keep only compact bitsets for query
-        // features, not full vocabulary sets or per-feature hash-set nodes.
         snapshot.evidence.forEachIndexed { index, evidence ->
             if (!inScope(request, evidence)) return@forEachIndexed
-            val document = OfflineQaLexicalTokenizer.features(evidence.excerpt)
-            val direct = directBuilder.project(document)
-            val contextual = contextualBuilder?.project(document)
+            val direct = OfflineQaLexicalTokenizer.project(evidence.excerpt, query)
+            val contextual = hint?.let { OfflineQaLexicalTokenizer.project(evidence.excerpt, it) }
             projected.add(ProjectedEvidence(index, evidence, direct, contextual))
         }
         if (projected.isEmpty()) return OfflineQaContext(request, snapshot, emptyList())
 
-        val directWeights = directBuilder.build(projected.size)
-        val contextualWeights = contextualBuilder?.build(projected.size)
+        val directWeights = QueryRarity.from(query, projected.map { it.direct })
+        val contextualWeights = hint?.let { h ->
+            QueryRarity.from(h, projected.mapNotNull { it.contextual })
+        }
         val topSeeds = ArrayList<Scored>(config.topK)
 
-        // Bounded insertion preserves the previous score-descending / index-ascending
-        // order while retaining at most topK seed objects.
+        // Bounded insertion preserves exact score-descending / index-ascending
+        // order while retaining at most topK scored seeds.
         for (entry in projected) {
-            val direct = directWeights.score(entry.direct)
-            val contextual = entry.contextual?.let { checkNotNull(contextualWeights).score(it) } ?: 0
+            val direct = score(query, entry.direct, directWeights)
+            val contextual = if (hint == null) 0 else
+                score(hint, checkNotNull(entry.contextual), checkNotNull(contextualWeights))
             val anchored = entry.evidence.anchor.ref in anchors
             // In a referential question, generic words such as "负责" alone are not enough.
             val relevance = if (hint == null) direct else if (anchored || contextual > 0) {
@@ -69,8 +67,7 @@ class OfflineQaRetrieval(private val config: OfflineQaRetrievalConfig = OfflineQ
         val selected = linkedSetOf<String>()
         topSeeds.forEach { selected.add(it.entry.evidence.anchor.ref) }
         if (config.neighborRadius > 0 && selected.size < config.topK) {
-            // Resolve adjacent evidence directly from the immutable snapshot; no
-            // second eligible-index map is required.
+            // The previous eligible-index map is unnecessary: snapshot indices are stable.
             for (seed in topSeeds) {
                 if (selected.size >= config.topK) break
                 for (offset in listOf(-1, 1)) {
@@ -104,142 +101,69 @@ class OfflineQaRetrieval(private val config: OfflineQaRetrievalConfig = OfflineQ
             evidence.anchor.endSampleIndexExclusive > range.start
     }
 
-    private data class QueryProjection(
-        val mask: LongArray,
-        val phraseHits: Int,
-        val numberHits: Int,
-        val topicHits: Int,
-    )
-
-    /**
-     * Maps query features to bit positions and accumulates the same scoped
-     * document frequencies as the former set-based QueryRarity implementation.
-     */
-    private class QueryRarityBuilder(query: OfflineQaLexicalTokenizer.Features) {
-        private val phrases = query.phrases.toList()
-        private val numbers = query.numbers.toList()
-        private val bigrams = query.bigrams.toList()
-        private val words = query.words.toList()
-        private val concepts = query.concepts.toList()
-        private val topicHints = query.topicHints.toList()
-
-        private val bigramOffset = 0
-        private val wordOffset = bigrams.size
-        private val conceptOffset = wordOffset + words.size
-        private val featureCount = conceptOffset + concepts.size
-        private val maskWords = (featureCount + 63) / 64
-
-        private val bigramDf = IntArray(bigrams.size)
-        private val wordDf = IntArray(words.size)
-        private val conceptDf = IntArray(concepts.size)
-
-        fun project(document: OfflineQaLexicalTokenizer.Features): QueryProjection {
-            val mask = if (maskWords == 0) EMPTY_MASK else LongArray(maskWords)
-            var phraseHits = 0
-            for (phrase in phrases) if (phrase in document.text) phraseHits++
-            var numberHits = 0
-            for (number in numbers) if (number in document.numbers) numberHits++
-            var topicHits = 0
-            for (topic in topicHints) if (topic in document.topicHints) topicHits++
-
-            for (index in bigrams.indices) {
-                if (bigrams[index] in document.bigrams) {
-                    mark(mask, bigramOffset + index)
-                    bigramDf[index]++
-                }
-            }
-            for (index in words.indices) {
-                if (words[index] in document.words) {
-                    mark(mask, wordOffset + index)
-                    wordDf[index]++
-                }
-            }
-            for (index in concepts.indices) {
-                if (concepts[index] in document.concepts) {
-                    mark(mask, conceptOffset + index)
-                    conceptDf[index]++
-                }
-            }
-            return QueryProjection(mask, phraseHits, numberHits, topicHits)
-        }
-
-        fun build(total: Int): QueryRarity {
-            fun weights(counts: IntArray): IntArray = IntArray(counts.size) { index ->
-                val df = counts[index].toLong()
-                val documents = total.toLong()
-                when {
-                    df * 4 <= documents -> 2
-                    df * 2 <= documents -> 1
-                    else -> 0
-                }
-            }
-            return QueryRarity(
-                bigramOffset = bigramOffset,
-                wordOffset = wordOffset,
-                conceptOffset = conceptOffset,
-                bigramWeights = weights(bigramDf),
-                wordWeights = weights(wordDf),
-                conceptWeights = weights(conceptDf),
-            )
-        }
-
-        private fun mark(mask: LongArray, bit: Int) {
-            val word = bit ushr 6
-            mask[word] = mask[word] or (1L shl (bit and 63))
-        }
-
-        private companion object {
-            val EMPTY_MASK = LongArray(0)
-        }
+    private fun score(
+        query: OfflineQaLexicalTokenizer.Features,
+        document: OfflineQaLexicalTokenizer.Features,
+        rarity: QueryRarity,
+    ): Int {
+        val phrases = query.phrases.count { it in document.text }
+        val bigrams = query.bigrams.count { it in document.bigrams }
+        val words = query.words.count { it in document.words }
+        val numbers = query.numbers.count { it in document.numbers }
+        val concepts = query.concepts.count { it in document.concepts }
+        val related = query.topicHints.count { it in document.topicHints }
+        if (phrases == 0 && bigrams == 0 && words == 0 && concepts == 0 && related == 0) return 0
+        if (phrases == 0 && bigrams == 0 && words == 0 && concepts == 0) return 1
+        return 8 * phrases + 2 * bigrams + 4 * words + 6 * numbers + 2 * concepts +
+            rarity.bonus(document)
     }
 
-    /** Bounded inverse-document-frequency bonus; not BM25 or semantic similarity. */
     private class QueryRarity(
-        private val bigramOffset: Int,
-        private val wordOffset: Int,
-        private val conceptOffset: Int,
-        private val bigramWeights: IntArray,
-        private val wordWeights: IntArray,
-        private val conceptWeights: IntArray,
+        private val bigrams: Map<String, Int>,
+        private val words: Map<String, Int>,
+        private val concepts: Map<Int, Int>,
     ) {
-        fun score(projection: QueryProjection): Int {
-            val bigrams = count(projection.mask, bigramOffset, bigramWeights.size)
-            val words = count(projection.mask, wordOffset, wordWeights.size)
-            val concepts = count(projection.mask, conceptOffset, conceptWeights.size)
-            val related = projection.topicHits
-            val phrases = projection.phraseHits
-            if (phrases == 0 && bigrams == 0 && words == 0 && concepts == 0 && related == 0) return 0
-            if (phrases == 0 && bigrams == 0 && words == 0 && concepts == 0) return 1
-            return 8 * phrases + 2 * bigrams + 4 * words + 6 * projection.numberHits +
-                2 * concepts + rarity(projection.mask, bigramOffset, bigramWeights) +
-                rarity(projection.mask, wordOffset, wordWeights) +
-                rarity(projection.mask, conceptOffset, conceptWeights)
-        }
+        fun bonus(document: OfflineQaLexicalTokenizer.Features): Int =
+            document.bigrams.sumOf { bigrams[it] ?: 0 } +
+                document.words.sumOf { words[it] ?: 0 } +
+                document.concepts.sumOf { concepts[it] ?: 0 }
 
-        private fun count(mask: LongArray, offset: Int, size: Int): Int {
-            var total = 0
-            for (index in 0 until size) {
-                val bit = offset + index
-                if ((mask[bit ushr 6] and (1L shl (bit and 63))) != 0L) total++
+        companion object {
+            fun from(
+                query: OfflineQaLexicalTokenizer.Features,
+                documents: List<OfflineQaLexicalTokenizer.Features>,
+            ): QueryRarity {
+                fun <T> weights(terms: Set<T>, extract: (OfflineQaLexicalTokenizer.Features) -> Set<T>): Map<T, Int> {
+                    val counts = mutableMapOf<T, Int>()
+                    for (document in documents) {
+                        for (term in extract(document)) {
+                            if (term in terms) counts[term] = (counts[term] ?: 0) + 1
+                        }
+                    }
+                    val total = documents.size.toLong()
+                    return counts.mapValues { (_, count) ->
+                        val df = count.toLong()
+                        when {
+                            df * 4 <= total -> 2
+                            df * 2 <= total -> 1
+                            else -> 0
+                        }
+                    }
+                }
+                return QueryRarity(
+                    weights(query.bigrams) { it.bigrams },
+                    weights(query.words) { it.words },
+                    weights(query.concepts) { it.concepts },
+                )
             }
-            return total
-        }
-
-        private fun rarity(mask: LongArray, offset: Int, weights: IntArray): Int {
-            var total = 0
-            for (index in weights.indices) {
-                val bit = offset + index
-                if ((mask[bit ushr 6] and (1L shl (bit and 63))) != 0L) total += weights[index]
-            }
-            return total
         }
     }
 
     private data class ProjectedEvidence(
         val index: Int,
         val evidence: OfflineQaEvidence,
-        val direct: QueryProjection,
-        val contextual: QueryProjection?,
+        val direct: OfflineQaLexicalTokenizer.Features,
+        val contextual: OfflineQaLexicalTokenizer.Features?,
     )
     private data class Scored(val entry: ProjectedEvidence, val score: Int)
 }

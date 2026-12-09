@@ -8,7 +8,7 @@ internal object OfflineQaLexicalTokenizer {
     private val questionNoise = Regex("请问|这次|本次|本录音|会议中|是什么|是多少|什么时候|有哪些|怎么样|有没有|能否|告诉我|什么|多少|如何|哪个|哪些|为什么|谁")
     private val latinWords = Regex("[a-z]+[a-z0-9_]*")
     private val numbers = Regex("[0-9]+(?:[.,][0-9]+)*")
-    private val chineseNumbers = Regex("[零〇一二两三四五六七八九十百千万亿]+")
+    private val chineseNumbers = Regex("[零〇一二两三四五六七八九十百千万亿点负正]+")
     private val hanRuns = Regex("\\p{IsHan}+")
 
     // Bounded domain aliases are search hints, never evidence or answer substitutions.
@@ -40,9 +40,6 @@ internal object OfflineQaLexicalTokenizer {
         listOf("样品", "样件", "试制件", "试样"),
         listOf("租赁", "租用", "租房", "继续租"),
         listOf("续签", "续约", "续租"),
-        // General recording domains: education, interviews, office administration,
-        // healthcare logistics and finance. Match only explicitly listed phrases.
-        // These are retrieval concepts, not an ontology of factual equivalence.
         listOf("请假", "申请休假", "告假"),
         listOf("报到", "办理入学", "新生登记"),
         listOf("补考", "补参加考试"),
@@ -92,6 +89,78 @@ internal object OfflineQaLexicalTokenizer {
 
     fun normalize(text: String): String =
         Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+
+    /**
+     * Tokenize only features that can affect the supplied query. This is equivalent
+     * to features(text) intersected with query terms, but never materializes the full
+     * document vocabulary. Used only by scoped retrieval.
+     */
+    fun project(text: String, query: Features): Features {
+        val normalized = normalize(text)
+        var bigramMatches: MutableSet<String>? = null
+        for (run in hanRuns.findAll(normalized)) {
+            val points = run.value.codePoints().toArray()
+            for (index in 0 until points.size - 1) {
+                val term = String(points, index, 2)
+                if (term in query.bigrams) {
+                    val matches = bigramMatches ?: LinkedHashSet<String>().also { bigramMatches = it }
+                    matches.add(term)
+                }
+            }
+        }
+
+        var wordMatches: MutableSet<String>? = null
+        for (match in latinWords.findAll(normalized)) {
+            val term = match.value
+            if (term in query.words) {
+                val matches = wordMatches ?: LinkedHashSet<String>().also { wordMatches = it }
+                matches.add(term)
+            }
+        }
+
+        var numberMatches: MutableSet<String>? = null
+        for (match in numbers.findAll(normalized)) {
+            val term = match.value
+            if (term in query.numbers) {
+                val matches = numberMatches ?: LinkedHashSet<String>().also { numberMatches = it }
+                matches.add(term)
+            }
+        }
+        for (match in chineseNumbers.findAll(normalized)) {
+            val term = match.value
+            if (term in query.numbers) {
+                val matches = numberMatches ?: LinkedHashSet<String>().also { numberMatches = it }
+                matches.add(term)
+            }
+        }
+
+        val conceptMatches = matching(query.concepts) { index ->
+            aliases[index].any { it in normalized }
+        }
+        val topicMatches = matching(query.topicHints) { index ->
+            relatedTopics[index].second.any { it in normalized }
+        }
+        return Features(
+            text = normalized,
+            phrases = emptySet(),
+            bigrams = bigramMatches ?: emptySet(),
+            words = wordMatches ?: emptySet(),
+            numbers = numberMatches ?: emptySet(),
+            concepts = conceptMatches,
+            topicHints = topicMatches,
+        )
+    }
+
+    private fun <T> matching(query: Set<T>, predicate: (T) -> Boolean): Set<T> {
+        var matches: MutableSet<T>? = null
+        for (term in query) {
+            if (predicate(term)) {
+                val result = matches ?: LinkedHashSet<T>().also { matches = it }
+                result.add(term)
+            }
+        }
+        return matches ?: emptySet()
+    }
 
     fun features(text: String, question: Boolean = false): Features {
         val normalized = normalize(text)
