@@ -16,21 +16,21 @@ class OfflineQaRetrievalGeneralizationTest {
     )
 
     internal val cases = listOf(
-        Case("r2-pos-001", "paraphrase", "设备采购费用由财务承担", "买机器的钱谁出", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-002", "paraphrase", "交付截止日期为六月底", "最晚何时交货", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-003", "paraphrase", "生产主管为李工", "谁管车间", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-004", "paraphrase", "库存积压严重", "仓库货物卖不出去吗", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-005", "paraphrase", "供应商报价下降", "供货价格便宜了吗", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-006", "paraphrase", "质检判定不合格", "检测有没有过关", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-007", "paraphrase", "岗位调整至研发部", "换到哪个部门上班", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-008", "paraphrase", "应收账款逾期", "客户欠款还没给吗", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-009", "paraphrase", "停机检修两天", "机器什么时候恢复", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-010", "paraphrase", "培训采用线上授课", "学习是在网上吗", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-011", "paraphrase", "售后更换故障模块", "坏了怎么处理", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-012", "paraphrase", "文件需主管签字", "材料谁批准", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-013", "paraphrase", "产能不足需增班", "做不完怎么办", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-014", "paraphrase", "样品寄送客户确认", "试制件给谁看", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-015", "paraphrase", "租赁协议到期不续签", "房子还继续租吗", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
+        Case("r2-pos-001", "paraphrase", "设备更新采购经费由财务部列支", "买设备的费用由哪个部门承担", true, "新增去重开发样本；采购经费承担部门由证据直接陈述。"),
+        Case("r2-pos-002", "paraphrase", "供货商承诺四个工作日内送达", "供应商几天能把货送来", true, "新增去重开发样本；供货方和交付周期均有明确表述。"),
+        Case("r2-pos-003", "paraphrase", "车间负责人由周主管统筹", "生产主管是谁", true, "新增去重开发样本；车间负责人与生产主管指向同一岗位。"),
+        Case("r2-pos-004", "paraphrase", "成品库存因包装更新而滞销", "仓库里的产品是不是卖不出去", true, "新增去重开发样本；库存滞销由证据直接陈述。"),
+        Case("r2-pos-005", "paraphrase", "供货企业已将本季度报价下调", "供应商价格是否降低", true, "新增去重开发样本；供货方报价下调由证据直接陈述。"),
+        Case("r2-pos-006", "paraphrase", "来料质检结论为不合格", "检测结果有没有没过关", true, "新增去重开发样本；检测结果及否定状态均有明确表述。"),
+        Case("r2-pos-007", "paraphrase", "员工调岗至技术部门", "岗位调整后被安排到哪个部门", true, "新增去重开发样本；调岗事实及目标部门均有明确表述。"),
+        Case("r2-pos-008", "paraphrase", "客户应收款已超过合同账期", "客户欠款是否已经拖欠", true, "新增去重开发样本；应收款逾期状态由证据直接陈述。"),
+        Case("r2-pos-009", "paraphrase", "设备停机后安排检修两天", "机器停机维修需要几天", true, "新增去重开发样本；停机检修时长由证据直接陈述。"),
+        Case("r2-pos-010", "paraphrase", "新员工培训改用网络授课", "入职学习是不是在线上进行", true, "新增去重开发样本；培训方式由证据直接陈述。"),
+        Case("r2-pos-011", "paraphrase", "售后维修更换了损坏的控制模块", "设备损坏后由谁进行售后维修", true, "新增去重开发样本；损坏部件及售后维修措施均有明确表述。"),
+        Case("r2-pos-012", "paraphrase", "部门经理审批了员工请假申请", "请假手续是否经过批准", true, "新增去重开发样本；请假审批状态由证据直接陈述。"),
+        Case("r2-pos-013", "paraphrase", "产量不足时决定增加夜班", "产能不够准备采取什么措施", true, "新增去重开发样本；产能不足及增加班次的措施均有明确表述。"),
+        Case("r2-pos-014", "paraphrase", "试制样件已寄交客户评估", "样品最终交给哪一方确认", true, "新增去重开发样本；试制样件接收方及确认目的均有明确表述。"),
+        Case("r2-pos-015", "paraphrase", "厂区租赁协议将在年底终止", "租约什么时候到期", true, "新增去重开发样本；租约与租赁协议为明确同义表述。"),
         Case("r2-pos-016", "paraphrase", "设备故障由轴承磨损造成", "机器为什么坏了", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-017", "paraphrase", "设备维修由维修组负责", "机器检修谁处理", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-018", "paraphrase", "供应商供货周期为三天", "供货商交货要几天", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
@@ -40,7 +40,7 @@ class OfflineQaRetrievalGeneralizationTest {
         Case("r2-pos-022", "paraphrase", "员工调岗到研发部", "换岗后去哪个部门", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-023", "paraphrase", "客户欠款已经结清", "应收款还拖欠吗", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-024", "paraphrase", "合同续签已完成", "协议续约了吗", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-025", "paraphrase", "质检未通过", "检测有没有过关", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
+        Case("r2-pos-025", "paraphrase", "生产设备检修由机修组排期", "机器维修计划由哪个小组负责", true, "新增去重开发样本；设备检修责任小组由证据直接陈述。"),
         Case("r2-pos-026", "paraphrase", "生产线停产两天", "机器停止生产多久", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-027", "paraphrase", "在线培训安排周五", "网上授课是什么时候", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-028", "paraphrase", "保修期内免费更换", "售后坏件怎么处理", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
@@ -51,7 +51,7 @@ class OfflineQaRetrievalGeneralizationTest {
         Case("r2-pos-033", "paraphrase", "客户报价单已发送", "供应商价格单发了吗", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-034", "paraphrase", "仓库货物滞销", "库存卖不出去了吗", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-035", "paraphrase", "产量不够需要加班", "生产能力不足怎么解决", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
-        Case("r2-pos-036", "paraphrase", "生产主管李工安排排班", "谁管车间", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
+        Case("r2-pos-036", "paraphrase", "生产主管李工负责排班安排", "谁来管车间排班", true, "新增去重开发样本；生产主管与车间管理职责均有明确表述。"),
         Case("r2-pos-037", "paraphrase", "设备复机时间为周一", "机器何时恢复运行", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-038", "paraphrase", "设备检修安排周末", "机器什么时候维修", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
         Case("r2-pos-039", "paraphrase", "售后服务已更换模块", "产品故障怎么解决", true, "独立撰写的中文改述样本；证据句直接陈述所问事实。"),
@@ -100,7 +100,7 @@ class OfflineQaRetrievalGeneralizationTest {
         Case("r2-neg-032", "context_mismatch", "测试设备已经入库", "产品测试结果是否通过", false, "问题与转写存在主题词或概念关联，但该句未陈述问题所需事实。"),
         Case("r2-neg-033", "context_mismatch", "包装件已经送达", "包装材料使用什么材质", false, "问题与转写存在主题词或概念关联，但该句未陈述问题所需事实。"),
         Case("r2-neg-034", "context_mismatch", "库存软件已经采购", "仓库实际库存数量多少", false, "问题与转写存在主题词或概念关联，但该句未陈述问题所需事实。"),
-        Case("r2-neg-035", "context_mismatch", "设备采购说明书已经起草", "设备采购由谁负责", false, "问题与转写存在主题词或概念关联，但该句未陈述问题所需事实。"),
+        Case("r2-neg-035", "context_mismatch", "设备采购说明书已完成归档", "采购设备的具体型号是多少", false, "新增去重硬负例；证据仅说明说明书归档，未提供采购设备型号。"),
         Case("r2-neg-036", "context_mismatch", "生产线已经重新刷漆", "生产计划何时开始", false, "问题与转写存在主题词或概念关联，但该句未陈述问题所需事实。"),
         Case("r2-neg-037", "context_mismatch", "物流团队培训已经完成", "货物采用什么运输方式", false, "问题与转写存在主题词或概念关联，但该句未陈述问题所需事实。"),
         Case("r2-neg-038", "context_mismatch", "成本中心编码已经修改", "产品成本降低了多少", false, "问题与转写存在主题词或概念关联，但该句未陈述问题所需事实。"),
@@ -230,5 +230,42 @@ class OfflineQaRetrievalGeneralizationTest {
             )
         }
         assertEquals(0, budgetFailures)
+    }
+
+    @Test
+    fun r2DevelopmentCorpusHasNoExactTextOrQuestionOverlapWithFixedDevelopment() {
+        val fixedDevelopment = OfflineQaRetrievalBenchmarkTest().fixtures
+            .filter { it.split == "development" && it.invalid.isEmpty() }
+        val fixedQuestions = fixedDevelopment.map { it.question }.toSet()
+        val fixedExcerpts = fixedDevelopment.flatMap { it.excerpts }.toSet()
+
+        assertEquals(cases.size, cases.map { it.question }.distinct().size)
+        assertEquals(cases.size, cases.map { it.excerpt }.distinct().size)
+        assertTrue(cases.none { it.question in fixedQuestions })
+        assertTrue(cases.none { it.excerpt in fixedExcerpts })
+    }
+
+    @Test
+    fun explicitLeaseAliasMatchesLeaseEvidenceButNotGenericContractRenewal() {
+        val retrieval = OfflineQaRetrieval(OfflineQaRetrievalConfig(neighborRadius = 0))
+        val positive = Case(
+            "lease-alias-positive", "paraphrase", "厂区租赁协议将在年底终止",
+            "租约什么时候到期", true, "租约与租赁协议的明确同义表达。",
+        )
+        val positiveSnapshot = snapshot(positive)
+        assertEquals(
+            listOf("S00001"),
+            retrieval.retrieve(OfflineQaRequest(positiveSnapshot.source, positive.question), positiveSnapshot).allowedRefs,
+        )
+
+        val negative = Case(
+            "lease-alias-negative", "context_mismatch", "商业合同续约一年",
+            "租约什么时候到期", false, "通用合同续约不证明该合同属于租约。",
+        )
+        val negativeSnapshot = snapshot(negative)
+        assertTrue(
+            retrieval.retrieve(OfflineQaRequest(negativeSnapshot.source, negative.question), negativeSnapshot)
+                .candidates.isEmpty(),
+        )
     }
 }
