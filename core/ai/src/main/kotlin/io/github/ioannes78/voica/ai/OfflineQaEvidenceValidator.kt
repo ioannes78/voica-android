@@ -17,7 +17,7 @@ object OfflineQaEvidenceValidator {
     private val units = listOf(
         "个百分点", "平方公里", "平方米", "平方厘米", "平方毫米", "立方米", "毫升",
         "亿元", "万元", "千元", "人民币", "美元", "公斤", "千克", "公里", "千米",
-        "厘米", "毫米", "小时", "分钟", "个月", "摄氏度", "秒", "吨", "克", "升",
+        "厘米", "毫米", "米", "小时", "分钟", "个月", "摄氏度", "秒", "吨", "克", "升",
         "元", "年", "月", "日", "天", "台", "件", "人", "个", "次", "项", "倍",
         "级", "%", "kg", "km", "mm", "cm", "m", "g", "t",
     ).distinct().sortedByDescending { it.length }
@@ -28,7 +28,9 @@ object OfflineQaEvidenceValidator {
     )
     private val chineseNumber = "[负正]?[零〇一二两三四五六七八九十百千万亿兩壹贰貳叁參肆伍陆陸柒捌玖拾佰仟萬億]+(?:[点點][零〇一二三四五六七八九壹贰貳叁參肆伍陆陸柒捌玖]+)?"
     private val chineseQuantity = Regex("(?:$chineseNumber)(?:\\s*(?:$unitPattern))?")
-    private val percentPrefix = Regex("百分之($chineseNumber|[+-]?[0-9]+(?:\\.[0-9]+)?)")
+    private val percentPrefix = Regex("百分之($chineseNumber|[+-]?[0-9]+(?:[.,:/-][0-9]+)*)")
+    private val plainDecimal = Regex("[+-]?[0-9]+(?:\\.[0-9]+)?")
+    private val groupedDecimal = Regex("[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]+)?")
     private val chineseDigits = mapOf(
         '零' to 0, '〇' to 0, '一' to 1, '二' to 2, '两' to 2, '三' to 3,
         '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9,
@@ -69,7 +71,7 @@ object OfflineQaEvidenceValidator {
         val normalized = Normalizer.normalize(text, Normalizer.Form.NFKC)
         val result = LinkedHashSet<String>()
         val percentRanges = percentPrefix.findAll(normalized).map { match ->
-            normalizeToken(match.groupValues[1], "%")?.let(result::add)
+            result.add(normalizeToken(match.groupValues[1], "%") ?: match.value)
             match.range
         }.toList()
 
@@ -90,7 +92,7 @@ object OfflineQaEvidenceValidator {
             // A lone Chinese digit embedded in ordinary prose is too ambiguous;
             // unit-bearing values, place-value numerals and standalone digits remain supported.
             if (unit.isEmpty() && number.length == 1 &&
-                number.none { it in "十百千万亿点" } &&
+                number.none { it in smallUnits || it in largeUnits } &&
                 !(match.range.first == 0 && match.range.last == normalized.lastIndex)
             ) continue
             result.add(normalizeToken(number, unit) ?: match.value)
@@ -100,7 +102,7 @@ object OfflineQaEvidenceValidator {
 
     private fun normalizeRawQuantity(raw: String): String {
         val (number, unit) = splitUnit(raw)
-        return normalizeToken(number.replace(",", ""), unit) ?: raw.trim().lowercase(Locale.ROOT)
+        return normalizeToken(number, unit) ?: raw.trim().lowercase(Locale.ROOT)
     }
 
     private fun splitUnit(raw: String): Pair<String, String> {
@@ -124,6 +126,7 @@ object OfflineQaEvidenceValidator {
         return if (value.any { it in chineseDigits.keys || it in "十百千万亿點点负正拾佰仟萬億" }) {
             parseChineseNumber(value)
         } else {
+            if (!plainDecimal.matches(value) && !groupedDecimal.matches(value)) return null
             runCatching { BigDecimal(value.replace(",", "")) }.getOrNull()
         }
     }
@@ -153,20 +156,33 @@ object OfflineQaEvidenceValidator {
             val digits = raw.map { chineseDigits.getValue(it) }.joinToString("")
             return runCatching { BigInteger(digits) }.getOrNull()
         }
+        // A trailing digit after a high place without an explicit zero can be
+        // colloquial shorthand (一百二 may mean 120). Keep it opaque instead.
+        if (raw.length >= 2 && (chineseDigits[raw.last()] ?: 0) > 0 &&
+            raw[raw.lastIndex - 1] in "百千万亿佰仟萬億") return null
+        var lastLarge: BigInteger? = null
+        var lastSmall: BigInteger? = null
         var total = BigInteger.ZERO
         var section = BigInteger.ZERO
         var number = BigInteger.ZERO
         var hasPendingDigit = false
-        for (char in raw) {
+        for ((index, char) in raw.withIndex()) {
             val digit = chineseDigits[char]
             if (digit != null) {
+                // Consecutive nonzero digits with place markers are ambiguous.
+                if (hasPendingDigit && number.signum() != 0) return null
                 number = BigInteger.valueOf(digit.toLong())
                 hasPendingDigit = true
                 continue
             }
             val small = smallUnits[char]
             if (small != null) {
+                if (lastSmall?.let { small >= it } == true) return null
+                // Only an initial 十/拾 can omit its leading one.
+                if (!hasPendingDigit && (index != 0 || small != BigInteger.TEN)) return null
                 val amount = if (hasPendingDigit) number else BigInteger.ONE
+                if (amount.signum() == 0) return null
+                lastSmall = small
                 section += amount * small
                 number = BigInteger.ZERO
                 hasPendingDigit = false
@@ -174,6 +190,11 @@ object OfflineQaEvidenceValidator {
             }
             val large = largeUnits[char] ?: return null
             val amount = section + if (hasPendingDigit) number else BigInteger.ZERO
+            // Compound/ascending large markers (e.g. 万亿) are not handled by
+            // this additive parser. Never silently map them to a smaller value.
+            if (amount.signum() == 0 || lastLarge?.let { large >= it } == true) return null
+            lastLarge = large
+            lastSmall = null
             total += amount * large
             section = BigInteger.ZERO
             number = BigInteger.ZERO

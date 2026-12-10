@@ -83,6 +83,35 @@ class OfflineQaResponseCodecTest {
         OfflineQaResponseCodec.decode(response("已经更换零件"), parts)
     }
 
+    @Test fun rejectsAmbiguousNumeralsAndMalformedGroupingWithoutDroppingEvidenceTokens() {
+        val distance = contextFor("管道长度100厘米")
+        OfflineQaResponseCodec.decode(response("管道长度一米"), distance)
+        OfflineQaResponseCodec.decode(response("管道长度1m"), distance)
+        reject(response("管道长度两米"), OfflineQaOutputError.NUMERIC_MISMATCH, distance)
+
+        val grouped = contextFor("预算1,234.50元")
+        OfflineQaResponseCodec.decode(response("预算1234.5元"), grouped)
+        reject(response("预算12,34.50元"), OfflineQaOutputError.NUMERIC_MISMATCH, grouped)
+        reject(response("数量1,2件"), OfflineQaOutputError.NUMERIC_MISMATCH, contextFor("数量12件"))
+
+        val count = contextFor("数量102件")
+        OfflineQaResponseCodec.decode(response("数量一百零二件"), count)
+        reject(response("数量一百二件"), OfflineQaOutputError.NUMERIC_MISMATCH, count)
+        reject(response("数量一二百件"), OfflineQaOutputError.NUMERIC_MISMATCH, contextFor("数量200件"))
+        reject(response("数量一百百件"), OfflineQaOutputError.NUMERIC_MISMATCH, contextFor("数量200件"))
+        // Unsupported forms remain literal evidence, not equivalent to a guessed number.
+        OfflineQaResponseCodec.decode(response("数量一百二件"), contextFor("数量一百二件"))
+        reject(response("数量102件"), OfflineQaOutputError.NUMERIC_MISMATCH, contextFor("数量一百二件"))
+        reject(response("规模10000"), OfflineQaOutputError.NUMERIC_MISMATCH, contextFor("规模一万亿"))
+        OfflineQaResponseCodec.decode(response("规模一万亿"), contextFor("规模一万亿"))
+
+        val percent = contextFor("比例102%")
+        OfflineQaResponseCodec.decode(response("比例百分之一百零二"), percent)
+        reject(response("比例百分之一百二"), OfflineQaOutputError.NUMERIC_MISMATCH, percent)
+        reject(response("比例百分之1,2"), OfflineQaOutputError.NUMERIC_MISMATCH, contextFor("比例1%"))
+        OfflineQaResponseCodec.decode(response("比例百分之一百二"), contextFor("比例百分之一百二"))
+    }
+
     private fun contextFor(evidenceText: String): OfflineQaContext {
         val localSnapshot = OfflineQaSnapshot.from(
             StructuredTranscriptInput(
