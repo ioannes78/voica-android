@@ -112,6 +112,34 @@ class OfflineQaResponseCodecTest {
         OfflineQaResponseCodec.decode(response("比例百分之一百二"), contextFor("比例百分之一百二"))
     }
 
+    @Test fun signedValuesAndUnknownLatinUnitsDoNotChangeMeaning() {
+        val negative = contextFor("温度-5摄氏度")
+        for (claim in listOf("温度负5摄氏度", "温度負5摄氏度", "温度−5摄氏度",
+            "温度负五摄氏度", "温度−五摄氏度")) {
+            OfflineQaResponseCodec.decode(response(claim), negative)
+        }
+        reject(response("温度5摄氏度"), OfflineQaOutputError.NUMERIC_MISMATCH, negative)
+        reject(response("温度负5摄氏度"), OfflineQaOutputError.NUMERIC_MISMATCH,
+            contextFor("温度5摄氏度"))
+        OfflineQaResponseCodec.decode(response("温度正5摄氏度"), contextFor("温度+5摄氏度"))
+
+        val percent = contextFor("变化率-5%")
+        OfflineQaResponseCodec.decode(response("变化率百分之负5"), percent)
+        OfflineQaResponseCodec.decode(response("变化率百分之負五"), percent)
+        reject(response("变化率百分之五"), OfflineQaOutputError.NUMERIC_MISMATCH, percent)
+        reject(response("变化率百分之负5"), OfflineQaOutputError.NUMERIC_MISMATCH,
+            contextFor("变化率5%"))
+
+        val mass = contextFor("剂量5mg")
+        OfflineQaResponseCodec.decode(response("剂量5mg"), mass)
+        reject(response("剂量5m"), OfflineQaOutputError.NUMERIC_MISMATCH, mass)
+        reject(response("剂量5g"), OfflineQaOutputError.NUMERIC_MISMATCH, mass)
+        reject(response("剂量5mg"), OfflineQaOutputError.NUMERIC_MISMATCH, contextFor("长度5m"))
+        reject(response("延迟5m"), OfflineQaOutputError.NUMERIC_MISMATCH, contextFor("延迟5ms"))
+        reject(response("长度三m"), OfflineQaOutputError.NUMERIC_MISMATCH, contextFor("长度三ms"))
+        OfflineQaResponseCodec.decode(response("长度5m"), contextFor("长度500cm"))
+    }
+
     private fun contextFor(evidenceText: String): OfflineQaContext {
         val localSnapshot = OfflineQaSnapshot.from(
             StructuredTranscriptInput(

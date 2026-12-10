@@ -21,14 +21,18 @@ object OfflineQaEvidenceValidator {
         "元", "年", "月", "日", "天", "台", "件", "人", "个", "次", "项", "倍",
         "级", "%", "kg", "km", "mm", "cm", "m", "g", "t",
     ).distinct().sortedByDescending { it.length }
-    private val unitPattern = units.joinToString("|") { Regex.escape(it) }
+    // Consume entire contiguous Latin suffixes, including unknown units. A
+    // known prefix (e.g. m in mg/ms) must never become a different quantity.
+    private val unitPattern = "[A-Za-z]+|" + units.filterNot { it.all { c -> c in 'a'..'z' } }
+        .joinToString("|") { Regex.escape(it) }
+    private val numericSign = "[+\\-−负負正]?"
     private val arabicQuantity = Regex(
-        "[+-]?[0-9]+(?:[.,:/-][0-9]+)*(?:\\s*(?:$unitPattern))?",
+        "$numericSign[0-9]+(?:[.,:/-][0-9]+)*(?:\\s*(?:$unitPattern))?",
         RegexOption.IGNORE_CASE,
     )
-    private val chineseNumber = "[负正]?[零〇一二两三四五六七八九十百千万亿兩壹贰貳叁參肆伍陆陸柒捌玖拾佰仟萬億]+(?:[点點][零〇一二三四五六七八九壹贰貳叁參肆伍陆陸柒捌玖]+)?"
-    private val chineseQuantity = Regex("(?:$chineseNumber)(?:\\s*(?:$unitPattern))?")
-    private val percentPrefix = Regex("百分之($chineseNumber|[+-]?[0-9]+(?:[.,:/-][0-9]+)*)")
+    private val chineseNumber = "$numericSign[零〇一二两三四五六七八九十百千万亿兩壹贰貳叁參肆伍陆陸柒捌玖拾佰仟萬億]+(?:[点點][零〇一二三四五六七八九壹贰貳叁參肆伍陆陸柒捌玖]+)?"
+    private val chineseQuantity = Regex("(?:$chineseNumber)(?:\\s*(?:$unitPattern))?", RegexOption.IGNORE_CASE)
+    private val percentPrefix = Regex("百分之($chineseNumber|$numericSign[0-9]+(?:[.,:/-][0-9]+)*)")
     private val plainDecimal = Regex("[+-]?[0-9]+(?:\\.[0-9]+)?")
     private val groupedDecimal = Regex("[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]+)?")
     private val chineseDigits = mapOf(
@@ -121,9 +125,14 @@ object OfflineQaEvidenceValidator {
     }
 
     private fun parseNumber(raw: String): BigDecimal? {
-        val value = raw.trim()
-        if (value.isEmpty()) return null
-        return if (value.any { it in chineseDigits.keys || it in "十百千万亿點点负正拾佰仟萬億" }) {
+        val original = raw.trim()
+        if (original.isEmpty()) return null
+        val value = when (original.first()) {
+            '负', '負', '−' -> "-" + original.drop(1)
+            '正' -> "+" + original.drop(1)
+            else -> original
+        }
+        return if (value.any { it in chineseDigits.keys || it in "十百千万亿點点拾佰仟萬億" }) {
             parseChineseNumber(value)
         } else {
             if (!plainDecimal.matches(value) && !groupedDecimal.matches(value)) return null
@@ -133,8 +142,8 @@ object OfflineQaEvidenceValidator {
 
     private fun parseChineseNumber(raw: String): BigDecimal? {
         var value = raw
-        val negative = value.startsWith("负")
-        if (value.startsWith("负") || value.startsWith("正")) value = value.drop(1)
+        val negative = value.startsWith("-")
+        if (value.startsWith("-") || value.startsWith("+")) value = value.drop(1)
         if (value.isEmpty()) return null
         val parts = Regex("[点點]").split(value)
         if (parts.size > 2) return null
