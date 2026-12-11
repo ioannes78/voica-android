@@ -34,11 +34,15 @@ class OfflineQaMultiExcerptDevelopmentTest {
     private val production = OfflineQaRetrieval()
     private val packer = OfflineQaContextPacker()
 
+    private enum class Probe { BASELINE, RARE_HAN, SKIP_BIGRAM }
+
     private data class Metrics(
         var runs: Int = 0, var isolated: Int = 0, var seed1: Int = 0,
         var seed3: Int = 0, var seed12: Int = 0, var retrieved: Int = 0,
         var packed: Int = 0, var negatives: Int = 0, var negativeEmpty: Int = 0,
         var negativeCandidates: Int = 0, var budgetFailures: Int = 0,
+        var lexicalGap: Int = 0, var neighborRescue: Int = 0, var seedCapLoss: Int = 0,
+        var rankingLoss: Int = 0, var packingLoss: Int = 0,
     ) {
         fun report(category: String) {
             fun ratio(n: Int, d: Int) = if (d == 0) "NA" else "%.4f".format(Locale.ROOT, n.toDouble() / d)
@@ -46,7 +50,8 @@ class OfflineQaMultiExcerptDevelopmentTest {
                 "seed3=$seed3 seed12=$seed12 retrieved=$retrieved packed=$packed " +
                 "recall=" + ratio(retrieved, runs) + " packingRecall=" + ratio(packed, runs) +
                 " negatives=$negatives negativeEmpty=$negativeEmpty negativeCandidates=$negativeCandidates " +
-                "budgetFailures=$budgetFailures")
+                "budgetFailures=$budgetFailures lexicalGap=$lexicalGap neighborRescue=$neighborRescue " +
+                "seedCapLoss=$seedCapLoss rankingLoss=$rankingLoss packingLoss=$packingLoss")
         }
     }
 
@@ -98,7 +103,11 @@ class OfflineQaMultiExcerptDevelopmentTest {
                 assertTrue(c.id, result.allowedRefs.containsAll(kept))
                 metrics.forEach { m ->
                     m.runs++
-                    if (isolated) m.isolated++
+                    if (isolated) m.isolated++ else m.lexicalGap++
+                    if (gold !in seeds && gold in refs) m.neighborRescue++
+                    if (isolated && gold !in seeds) m.seedCapLoss++
+                    if (gold in seeds && seeds.firstOrNull() != gold) m.rankingLoss++
+                    if (gold in refs && gold !in kept) m.packingLoss++
                     if (seeds.firstOrNull() == gold) m.seed1++
                     if (gold in seeds.take(3)) m.seed3++
                     if (gold in seeds) m.seed12++
@@ -132,5 +141,124 @@ class OfflineQaMultiExcerptDevelopmentTest {
         all.report("all")
         categories.forEach { (category, metrics) -> metrics.report(category) }
         // Quality numbers remain diagnostic; do not lower the fixed P7B gate.
+    }
+
+    // Test-only bounded seed backoff. Original seeds always precede additional
+    // candidates. No learned weights, evidence-text rewriting or answer tokens.
+    // A single character or numeric-only query cannot create a fallback seed.
+    private val ignoredHan = "零〇一二两三四五六七八九十百千万亿点负正的了是有在和与及为个这那吗呢么如何谁哪什么请问"
+        .codePoints().toArray().toSet()
+
+    private fun hanRuns(text: String): List<IntArray> =
+        Regex("\\p{IsHan}+").findAll(OfflineQaLexicalTokenizer.normalize(text))
+            .map { it.value.codePoints().toArray() }.toList()
+
+    private fun rareTerms(text: String, probe: Probe): Set<String> = buildSet {
+        for (run in hanRuns(text)) {
+            if (probe == Probe.RARE_HAN) {
+                for (cp in run) if (cp !in ignoredHan) add(String(intArrayOf(cp), 0, 1))
+            } else if (probe == Probe.SKIP_BIGRAM) {
+                for (i in 0 until run.size - 2) {
+                    val a = run[i]
+                    val b = run[i + 2]
+                    if (a !in ignoredHan && b !in ignoredHan && a != b) {
+                        add(String(intArrayOf(a, b), 0, 2))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun seedProbe(request: OfflineQaRequest, snapshot: OfflineQaSnapshot, probe: Probe): List<String> {
+        val base = seedRetrieval.retrieve(request, snapshot).candidates.map { it.anchor.ref }
+        if (probe == Probe.BASELINE || base.size >= 12) return base
+        // Do not introduce fallback on unresolved or resolved history turns:
+        // this experimental entry is only called with standalone development queries.
+        val query = rareTerms(request.question, probe)
+        if (query.isEmpty()) return base
+        val eligible = snapshot.evidence.filter { e ->
+            val range = request.sampleRange
+            (request.speakerId == null || request.speakerId == e.speakerId) &&
+                (range == null || (e.anchor.startSampleIndex < range.endExclusive &&
+                    e.anchor.endSampleIndexExclusive > range.start))
+        }
+        val overlaps = eligible.map { rareTerms(it.excerpt, probe).intersect(query) }
+        val df = query.associateWith { term -> overlaps.count { term in it } }
+        val ranked = eligible.indices.mapNotNull { i ->
+            val ref = eligible[i].anchor.ref
+            val terms = overlaps[i]
+            val rare = terms.count { 2L * df.getValue(it) <= eligible.size || eligible.size == 1 }
+            val eligibleMatch = when (probe) {
+                Probe.RARE_HAN -> terms.size >= 2 && rare >= 1
+                Probe.SKIP_BIGRAM -> terms.isNotEmpty() && rare >= 1
+                Probe.BASELINE -> false
+            }
+            if (!eligibleMatch || ref in base) null
+            else Triple(i, ref, terms.size + rare)
+        }.sortedWith(compareByDescending<Triple<Int, String, Int>> { it.third }.thenBy { it.first })
+        return base + ranked.take(12 - base.size).map { it.second }
+    }
+
+    @Test fun boundedBackoffComparisonDevelopmentOnly() {
+        for (probe in Probe.entries) {
+            var total = 0
+            var hits = 0
+            var top1 = 0
+            var packedHits = 0
+            var added = 0
+            var negativeCandidates = 0
+            var negativeAdded = 0
+            var budgetFailures = 0
+            for (c in cases) {
+                val distractors = c.distractors + background
+                for (position in listOf(0, 8, 16)) {
+                    val texts = distractors.toMutableList().apply { add(position, c.gold) }
+                    val s = snapshots.snapshot(c.id + "-probe-" + position, texts)
+                    val q = OfflineQaRequest(s.source, c.question)
+                    val base = seedProbe(q, s, Probe.BASELINE)
+                    val refs = seedProbe(q, s, probe)
+                    val gold = s.evidence[position].anchor.ref
+                    assertEquals(c.id, base, refs.take(base.size))
+                    assertEquals(c.id, refs, seedProbe(q, s, probe))
+                    assertTrue(c.id, refs.size <= 12 && refs.distinct().size == refs.size)
+                    val context = OfflineQaContext(q, s, refs)
+                    val packed = packer.pack(s, context)
+                    val kept = (packed as? OfflineQaPackingResult.Ready)?.context?.allowedRefs.orEmpty()
+                    assertTrue(c.id, refs.containsAll(kept))
+                    total++
+                    if (gold in refs) hits++
+                    if (refs.firstOrNull() == gold) top1++
+                    if (gold in kept) packedHits++
+                    added += refs.size - base.size
+                    if (packed == OfflineQaPackingResult.BudgetExceeded) budgetFailures++
+                }
+                val s = snapshots.snapshot(c.id + "-probe-negative", distractors)
+                val q = OfflineQaRequest(s.source, c.question)
+                val base = seedProbe(q, s, Probe.BASELINE)
+                val refs = seedProbe(q, s, probe)
+                assertEquals(c.id, base, refs.take(base.size))
+                negativeCandidates += refs.size
+                negativeAdded += refs.size - base.size
+            }
+            assertEquals(36, total)
+            assertEquals(0, budgetFailures)
+            assertTrue(packedHits <= hits)
+            println("QA_R6_PROBE algorithm=$probe runs=$total seedHits=$hits top1=$top1 packed=$packedHits " +
+                "addedCandidates=$added negatives=12 negativeCandidates=$negativeCandidates " +
+                "negativeAdded=$negativeAdded budgetFailures=$budgetFailures")
+        }
+    }
+
+    @Test fun backoffRespectsNumericOnlyAndScope() {
+        val s = snapshots.snapshot("r6-probe-scope", listOf(
+            "紫藤枝条需要修剪", "紫藤枝条完成修剪", "紫藤枝条尚未修剪",
+        ))
+        for (probe in Probe.entries) {
+            assertTrue(seedProbe(OfflineQaRequest(s.source, "123"), s, probe).isEmpty())
+            assertTrue(seedProbe(OfflineQaRequest(s.source, "三十二"), s, probe).isEmpty())
+            val scoped = OfflineQaRequest(s.source, "紫藤修剪", speakerId = "a",
+                sampleRange = OfflineQaSampleRange(16000, 48000))
+            assertEquals(listOf("S00003"), seedProbe(scoped, s, probe))
+        }
     }
 }

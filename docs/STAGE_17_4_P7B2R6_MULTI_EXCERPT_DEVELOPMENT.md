@@ -1,6 +1,6 @@
 # Stage 17.4 P7B2R6A — multi-excerpt development diagnostic
 
-Status: implemented, exact-head CI pending. P7B NO-GO.
+Status: R6A automated diagnostic PASS; R6B experiment implemented, exact-head CI pending. P7B NO-GO.
 
 R2 single-excerpt stress: 50/50 positive hits, 42/50 hard negatives return topical candidates. R4B competition 36/36 hits largely uses shared lexical features. Neither resolves fixed holdout .8529/.8387 versus .90 each.
 
@@ -13,3 +13,16 @@ No new acceptance threshold. Negative candidate return is not a model hallucinat
 ## Next decision
 
 Use development-only results to distinguish lexical gaps from ranking competition before proposing a candidate. Preserve scope, stable ranking, numeric-only guard, regression and resource diagnostics. Frozen holdout remains unchanged gate, never a tuning set. Independent external corpus remains blocked pending approved provenance and exact-input-hash review.
+
+## R6A exact-head baseline and R6B attribution
+
+R6A exact HEAD 4d4fcf6deadf47002c718d743a46a0ad4fb08391: PR CI 48810568831 / Fast PR Gate 150072516560 SUCCESS; diagnostic 48810568834 SUCCESS, safe observation 48810569395 SUCCESS, production 48810568878 SKIPPED. Actual QA_R6 all 36 runs isolated21 seed1=9 seed3=19 seed12=21 retrieved25 packed25, negative empty0/12, negative candidates50, budget0. Colloquial 5/12 retrieved, unseen_domain8/12, composition12/12. Five unique cases lack lexical seeds (15 repeated runs); neighbors rescue4, final misses11. No seed cap losses among isolated matches; 12/21 seeded runs rank below first. Packing loss0. Fixed holdout .8529/.8387 unchanged; R2 50/50 positive, 8/50 hard-negative empty. R6A automated diagnostic PASS, quality is not PASS. R6B adds automated attribution counters and test-only standalone seed backoff experiments (rare Han characters or skip-one Han pairs, bounded to 12, preserve baseline seed prefix, scope/numeric guards). Compare seed/packing gains and added negative candidates on R6 development only. No production algorithm or holdout changes. Exact-head CI pending.
+
+| Category | Isolated | Top1 | Top3 | Top12 | Retrieved | Packed | Negative candidates |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All (36 runs) |21|9|19|21|25|25|50|
+| Colloquial (12)|3|1|3|3|5|5|15|
+| Unseen domain (12)|6|6|6|6|8|8|15|
+| Composition (12)|12|2|10|12|12|12|20|
+
+R6B probe is deliberately an append-only standalone seed experiment, not a complete production retrieval alternative (no neighbor expansion or follow-up history). Compare with neighbor-disabled baseline; packing uses the original snapshot and request. Rare Han requires two distinct non-stop/non-numeric characters, at least one rare within eligible scope; skip-one bigram requires a rare pair. No gold used in selection, no source mutation, no model. Small synthetic development dataset and authored stop characters limit generalization; candidates may be semantically irrelevant. No promotion unless evaluated against broader development data and resource/safety contracts. No real corpus imported. R6B results pending.
