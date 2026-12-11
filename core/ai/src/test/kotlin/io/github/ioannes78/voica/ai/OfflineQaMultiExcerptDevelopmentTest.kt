@@ -1,0 +1,136 @@
+package io.github.ioannes78.voica.ai
+
+import java.util.Locale
+import org.junit.Assert.*
+import org.junit.Test
+
+/** R6A synthetic development only; no frozen holdout rows or model inference. */
+class OfflineQaMultiExcerptDevelopmentTest {
+    private data class Case(val id: String, val category: String, val question: String,
+        val gold: String, val distractors: List<String>, val rationale: String)
+
+    private val cases = listOf(
+        Case("r6-01", "colloquial", "这批木料怎么还不能用", "木材含水率超标，暂缓投入加工。", listOf("木料堆放区已经腾空。", "含水率检测仪已经送校。", "加工车间照明改造完成。", "这批木料的标签已经印好。"), "含水率超标解释暂缓加工。"),
+        Case("r6-02", "colloquial", "那扇门合不上是哪里出毛病", "仓库卷帘门导轨变形，关闭时卡滞。", listOf("仓库门钥匙交给夜班。", "卷帘门外部重新刷漆。", "导轨采购申请正在流转。", "门合不上这一情况已上报。"), "导轨变形解释关闭卡滞。"),
+        Case("r6-03", "colloquial", "这场活动的钱谁先垫了", "志愿者活动支出由周老师先行支付。", listOf("活动场地已布置完毕。", "钱款登记表新增一列。", "志愿者名单已核对。", "垫付凭证格式已经统一。"), "先行支付者是答案。"),
+        Case("r6-04", "colloquial", "老是掉线是哪个零部件惹的祸", "无线采集终端频繁断连，根因是天线接头松脱。", listOf("掉线记录已发给值班人员。", "采集终端外观无明显破损。", "备用天线已入库。", "零部件编码清单已更新。"), "天线接头松脱是根因。"),
+        Case("r6-05", "unseen_domain", "谁负责把展品送回原收藏单位", "展览撤场后的藏品返还由登记员何老师统筹。", listOf("展品运输箱已清点。", "收藏单位联系方式已汇总。", "撤场通道已划定。", "返还手续模板已打印。"), "登记员统筹返还。"),
+        Case("r6-06", "unseen_domain", "果园多久补一次水", "苹果园滴灌计划调整为每隔四天一次。", listOf("果园入口正在整修。", "补水管道已冲洗。", "滴灌设备说明书已领取。", "四天的天气预报已经转发。"), "滴灌间隔是答案。"),
+        Case("r6-07", "unseen_domain", "合唱排练从哪一天起改到晚上", "合唱团自下周二开始，将彩排统一改到晚间。", listOf("合唱排练室灯已更换。", "晚上场馆仍可开放。", "合唱团报名资料已整理。", "下周排练签到表已打印。"), "下周二为明确起始日。"),
+        Case("r6-08", "unseen_domain", "旧底片怎么保存才不发霉", "胶片档案须存于恒湿干燥柜，防止霉变。", listOf("旧底片扫描顺序已编号。", "档案保存制度正在讨论。", "干燥柜外壳已清洁。", "发霉的照片已单独登记。"), "恒湿干燥柜是防霉条件。"),
+        Case("r6-09", "composition", "北区水箱的液位报警上限", "北区储水箱高液位报警设为八十五厘米。", listOf("南区水箱的液位报警上限为七十厘米。", "北区水箱排水阀已经检查。", "北区低液位报警设置为十厘米。", "液位报警记录已经存档。"), "区域、设备、高液位阈值共同约束。"),
+        Case("r6-10", "composition", "夜班空压机巡检责任人", "夜班压缩空气机组的巡视检查由赵师傅承担。", listOf("白班空压机巡检由林师傅负责。", "夜班人员名单贴在门口。", "空压机巡检表已打印。", "夜班照明由许工负责。"), "班次、设备、任务共同约束。"),
+        Case("r6-11", "composition", "二号冷库门禁预计什么时候修完", "第二冷库门锁故障预计周三下午修复完成。", listOf("一号冷库门禁故障已经修好。", "二号冷库温度检查定在周五。", "门禁维修申请已提交。", "冷库故障登记时间为周一。"), "预计时间不是已完成事实。"),
+        Case("r6-12", "composition", "春季少年组报名截止是哪天", "春季少年组登记报名最晚到五月十二日。", listOf("春季成人组报名截止为五月九日。", "少年组报名表已经上传。", "春季报名收费标准已经公布。", "秋季少年组报名尚未启动。"), "赛季与组别共同约束。")
+    )
+    private val background = listOf(
+        "会议室投影设备已经归还。", "茶水间水壶需要清洁。", "办公室窗帘已安装。",
+        "公共通道的纸箱已经搬走。", "会议纪要归档目录已经调整。", "停车区域新增指示牌。",
+        "值班室墙面完成修补。", "桌面文具完成盘点。", "打印机墨盒已经更换。",
+        "楼梯扶手已经擦拭。", "公用插座检查正常。", "垃圾分类标识已经更新。",
+    )
+    private val snapshots = OfflineQaRankingCompetitionTest()
+    private val seedRetrieval = OfflineQaRetrieval(OfflineQaRetrievalConfig(neighborRadius = 0))
+    private val production = OfflineQaRetrieval()
+    private val packer = OfflineQaContextPacker()
+
+    private data class Metrics(
+        var runs: Int = 0, var isolated: Int = 0, var seed1: Int = 0,
+        var seed3: Int = 0, var seed12: Int = 0, var retrieved: Int = 0,
+        var packed: Int = 0, var negatives: Int = 0, var negativeEmpty: Int = 0,
+        var negativeCandidates: Int = 0, var budgetFailures: Int = 0,
+    ) {
+        fun report(category: String) {
+            fun ratio(n: Int, d: Int) = if (d == 0) "NA" else "%.4f".format(Locale.ROOT, n.toDouble() / d)
+            println("QA_R6 category=$category runs=$runs isolatedHit=$isolated seed1=$seed1 " +
+                "seed3=$seed3 seed12=$seed12 retrieved=$retrieved packed=$packed " +
+                "recall=" + ratio(retrieved, runs) + " packingRecall=" + ratio(packed, runs) +
+                " negatives=$negatives negativeEmpty=$negativeEmpty negativeCandidates=$negativeCandidates " +
+                "budgetFailures=$budgetFailures")
+        }
+    }
+
+    @Test fun exactTextDevelopmentOverlapGuard() {
+        val fixed = OfflineQaRetrievalBenchmarkTest().fixtures.filter {
+            it.split == "development" && it.invalid.isEmpty()
+        }
+        val r2 = OfflineQaRetrievalGeneralizationTest().cases
+        val oldQuestions = fixed.map { it.question }.toSet() + r2.map { it.question }
+        val oldExcerpts = fixed.flatMap { it.excerpts }.toSet() + r2.map { it.excerpt }
+        assertEquals(12, cases.size)
+        assertEquals(12, cases.map { it.id }.distinct().size)
+        assertEquals(12, cases.map { it.question }.distinct().size)
+        assertEquals(12, cases.map { it.gold }.distinct().size)
+        assertEquals(3, cases.groupBy { it.category }.size)
+        assertTrue(cases.groupBy { it.category }.values.all { it.size == 4 })
+        assertTrue(cases.none { it.question in oldQuestions || it.gold in oldExcerpts })
+        cases.forEach { c ->
+            assertTrue(c.id, c.rationale.isNotBlank())
+            val texts = c.distractors + background + c.gold
+            assertEquals(c.id, 17, texts.size)
+            assertEquals(c.id, texts.size, texts.distinct().size)
+        }
+    }
+
+    @Test fun baselineSeparatesCoverageCompetitionAndPacking() {
+        val all = Metrics()
+        val categories = cases.map { it.category }.distinct().associateWith { Metrics() }
+        for (c in cases) {
+            val metrics = listOf(all, categories.getValue(c.category))
+            val alone = snapshots.snapshot(c.id + "-alone", listOf(c.gold))
+            val isolated = "S00001" in seedRetrieval.retrieve(OfflineQaRequest(alone.source, c.question), alone).allowedRefs
+            val distractors = c.distractors + background
+            for (position in listOf(0, 8, 16)) {
+                val texts = distractors.toMutableList().apply { add(position, c.gold) }
+                val snapshot = snapshots.snapshot(c.id + "-$position", texts)
+                val request = OfflineQaRequest(snapshot.source, c.question)
+                val gold = snapshot.evidence[position].anchor.ref
+                val seeds = seedRetrieval.retrieve(request, snapshot).candidates.map { it.anchor.ref }
+                val result = production.retrieve(request, snapshot)
+                val refs = result.candidates.map { it.anchor.ref }
+                assertEquals(c.id, seeds, refs.take(seeds.size))
+                assertEquals(c.id, refs, production.retrieve(request, snapshot).candidates.map { it.anchor.ref })
+                assertTrue(c.id, refs.size <= 12)
+                assertEquals(c.id, refs.size, refs.distinct().size)
+                result.candidates.forEach { assertEquals(c.id, snapshot.resolve(it.anchor.ref), it) }
+                val packed = packer.pack(snapshot, result)
+                val kept = (packed as? OfflineQaPackingResult.Ready)?.context?.allowedRefs.orEmpty()
+                assertTrue(c.id, result.allowedRefs.containsAll(kept))
+                metrics.forEach { m ->
+                    m.runs++
+                    if (isolated) m.isolated++
+                    if (seeds.firstOrNull() == gold) m.seed1++
+                    if (gold in seeds.take(3)) m.seed3++
+                    if (gold in seeds) m.seed12++
+                    if (gold in refs) m.retrieved++
+                    if (gold in kept) m.packed++
+                    if (packed == OfflineQaPackingResult.BudgetExceeded) m.budgetFailures++
+                }
+                if (gold !in kept || seeds.firstOrNull() != gold) {
+                    println("QA_R6_CASE id=" + c.id + " position=$position isolated=$isolated " +
+                        "seedRank=" + (seeds.indexOf(gold) + 1) + " retrieved=" + (gold in refs) + " packed=" + (gold in kept))
+                }
+            }
+            // Paired negative: remove only answer-bearing excerpt. Topical retrieval is not hallucination.
+            val negative = snapshots.snapshot(c.id + "-negative", distractors)
+            val request = OfflineQaRequest(negative.source, c.question)
+            val result = production.retrieve(request, negative)
+            val refs = result.candidates.map { it.anchor.ref }
+            assertEquals(c.id, refs, production.retrieve(request, negative).candidates.map { it.anchor.ref })
+            val packed = packer.pack(negative, result)
+            metrics.forEach { m ->
+                m.negatives++
+                if (refs.isEmpty()) m.negativeEmpty++
+                m.negativeCandidates += refs.size
+                if (packed == OfflineQaPackingResult.BudgetExceeded) m.budgetFailures++
+            }
+        }
+        assertEquals(36, all.runs)
+        assertEquals(12, all.negatives)
+        assertEquals(0, all.budgetFailures)
+        assertTrue(all.packed <= all.retrieved)
+        all.report("all")
+        categories.forEach { (category, metrics) -> metrics.report(category) }
+        // Quality numbers remain diagnostic; do not lower the fixed P7B gate.
+    }
+}
