@@ -419,4 +419,60 @@ class OfflineQaMultiExcerptDevelopmentTest {
         val c = DevCase("scope", q, s, setOf("S00003"))
         for (p in Placement.entries) assertEquals(listOf("S00003"), placementRefs(c, p))
     }
+
+    @Test fun productionCandidateMatchesAfterNeighborsOracleOnDevelopment() {
+        val candidate = OfflineQaRetrieval(OfflineQaRetrievalConfig(rareHanBackoff = true))
+        for ((dataset, cases) in broaderDevelopment()) {
+            var gained = 0
+            var lost = 0
+            for (c in cases) {
+                val base = placementRefs(c, Placement.PRODUCTION)
+                val expected = placementRefs(c, Placement.AFTER_NEIGHBORS)
+                val actual = candidate.retrieve(c.request, c.snapshot)
+                val refs = actual.candidates.map { it.anchor.ref }
+                assertEquals(c.id, expected, refs)
+                assertEquals(c.id, base, refs.take(base.size))
+                assertEquals(c.id, refs, candidate.retrieve(c.request, c.snapshot).candidates.map { it.anchor.ref })
+                actual.candidates.forEach { assertEquals(c.id, c.snapshot.resolve(it.anchor.ref), it) }
+                val packed = packer.pack(c.snapshot, actual)
+                val kept = (packed as? OfflineQaPackingResult.Ready)?.context?.allowedRefs.orEmpty()
+                assertTrue(c.id, refs.containsAll(kept))
+                assertTrue(c.id, packed != OfflineQaPackingResult.BudgetExceeded)
+                gained += c.gold.count { it in refs && it !in base }
+                lost += c.gold.count { it in base && it !in refs }
+            }
+            assertEquals(0, lost)
+            println("QA_R6_PLACEMENT dataset=$dataset placement=IMPLEMENTED_AFTER_NEIGHBORS cases=" +
+                cases.size + " exactOrder=true gained=$gained lost=$lost")
+        }
+    }
+
+    @Test fun candidateUsesOnlySpareCapacityAndStableTieOrder() {
+        val s = snapshots.snapshot("r6c-real-candidate", listOf(
+            "松柏例行记录", "松柏木材检查", "松木柏树记录", "松枝柏叶清点",
+            "无关事项", "松木柏叶维护"))
+        val request = OfflineQaRequest(s.source, "松柏")
+        for (cap in listOf(1, 2, 4, 12)) {
+            val base = OfflineQaRetrieval(OfflineQaRetrievalConfig(topK = cap))
+                .retrieve(request, s).candidates.map { it.anchor.ref }
+            val candidate = OfflineQaRetrieval(OfflineQaRetrievalConfig(topK = cap, rareHanBackoff = true))
+            val refs = candidate.retrieve(request, s).candidates.map { it.anchor.ref }
+            assertEquals(base, refs.take(base.size))
+            assertTrue(refs.size <= cap && refs.distinct().size == refs.size)
+            assertEquals(refs, candidate.retrieve(request, s).candidates.map { it.anchor.ref })
+        }
+        // Two separated Han characters match without a contiguous bigram.
+        // Numeric-only and unresolved references must not activate the new path.
+        val isolated = snapshots.snapshot("r6c-real-backoff", listOf("松木柏树记录"))
+        val q = OfflineQaRequest(isolated.source, "松柏")
+        assertTrue(production.retrieve(q, isolated).candidates.isEmpty())
+        val enabled = OfflineQaRetrieval(OfflineQaRetrievalConfig(rareHanBackoff = true))
+        assertEquals(listOf("S00001"), enabled.retrieve(q, isolated).candidates.map { it.anchor.ref })
+        for (query in listOf("123", "三十二", "伍拾万元", "贰佰元", "那项什么时候完成", "第六项费用")) {
+            val guarded = OfflineQaRequest(s.source, query)
+            assertEquals(query, production.retrieve(guarded, s).candidates, enabled.retrieve(guarded, s).candidates)
+        }
+        val scope = OfflineQaRequest(s.source, "松柏", speakerId = "a", sampleRange = OfflineQaSampleRange(16000, 48000))
+        assertTrue(enabled.retrieve(scope, s).candidates.all { it.anchor.ref == "S00003" })
+    }
 }

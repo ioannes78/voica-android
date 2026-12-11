@@ -3,6 +3,8 @@ package io.github.ioannes78.voica.ai
 data class OfflineQaRetrievalConfig(
     val topK: Int = 12,
     val neighborRadius: Int = 1,
+    // R6C candidate: explicit opt-in for evaluation, not enabled by the app.
+    val rareHanBackoff: Boolean = false,
 ) {
     init {
         require(topK in 1..12)
@@ -76,6 +78,10 @@ class OfflineQaRetrieval(private val config: OfflineQaRetrievalConfig = OfflineQ
                     if (inScope(request, neighbor)) selected.add(neighbor.anchor.ref)
                 }
             }
+        }
+        if (config.rareHanBackoff && followUp == OfflineQaFollowUp.Standalone && selected.size < config.topK) {
+            OfflineQaRareHanBackoff.append(request.question, projected, selected, config.topK,
+                text = { it.direct.text }, ref = { it.evidence.anchor.ref })
         }
         return OfflineQaContext(request, snapshot, selected.toList())
     }

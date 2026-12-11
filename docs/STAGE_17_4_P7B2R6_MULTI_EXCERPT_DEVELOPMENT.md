@@ -1,6 +1,6 @@
 # Stage 17.4 P7B2R6A — multi-excerpt development diagnostic
 
-Status: R6A/R6B automated diagnostics PASS; R6C placement comparison implemented, exact-head CI pending. P7B NO-GO.
+Status: R6A/R6B/R6C placement diagnostics PASS; R6C opt-in implementation candidate pending CI. P7B NO-GO.
 
 R2 single-excerpt stress: 50/50 positive hits, 42/50 hard negatives return topical candidates. R4B competition 36/36 hits largely uses shared lexical features. Neither resolves fixed holdout .8529/.8387 versus .90 each.
 
@@ -39,3 +39,10 @@ R6B exact HEAD 6af311cbdbca67bfa781154aa94e0c3dd06de293: Android PR CI 488200908
 | Skip bigram |21|21|9|0|32|
 
 R6C compares against full production with neighbors rather than the R6B seed-only baseline. AFTER_NEIGHBORS preserves all production refs in order and appends rare seeds only when spare capacity remains. BEFORE_NEIGHBORS preserves original lexical seeds but lets rare matches compete for remaining capacity with already-selected production neighbors. Neither expands neighbors around rare seeds. Both are standalone test simulations; follow-up references and numeric-only/counter-only inputs are left to existing production behavior. Fixed development fixture scopes and long-case ref offsets follow the R5C evaluator. Report all candidate additions/removals (including hard negatives), actual retrieval and packed gold gains/losses; never equate negative candidates with hallucinations. No acceptance threshold revised. Results pending. Candidate selection requires checking regression tradeoffs before any implementation in production; broader synthetic development is not independent validation.
+
+
+## R6C measured selection and implementation
+
+R6C exact HEAD e65b2df12f362c339c22b2f4175c468a82e2c238: Android PR CI 48829116903 / Fast PR Gate 150138368304 SUCCESS; quality diagnostic 48829116800 and safe observation 48829116725 still running at initial check; production 48829116718 SKIPPED. Actual QA_R6_PLACEMENT: fixed development117/118 and R2 50/50 unchanged with zero candidate additions/removals; R6 production25/36, AFTER and BEFORE29/36 retrieved/packed, +4 gold, zero losses, +8 total candidates including +1 hard-negative candidate, Top1 unchanged9/36, budget failures0. No newly nonempty negative. Fixed holdout remains .8529/.8387. Select AFTER_NEIGHBORS due to prefix preservation. R6C implementation candidate: opt-in config rareHanBackoff=false by default, actual retrieval path appends only after baseline neighbors, only standalone and scoped excerpts, no source rewrite, two-pass query projection and bounded spare-capacity rank list. New tests compare exact ordered refs against R6C test oracle across 267 development items and check cap/determinism/numeric/reference/scope guards. Default app behavior unchanged; no promotion or resource/holdout acceptance claimed. Exact-head CI pending. P7B remains NO-GO.
+
+R6C opt-in implementation does not expose a UI or change the default. Actual path reuses the scoped projected normalized text, calculates query-character frequency over all eligible excerpts, then scans unselected excerpts with a bounded ranking list; no full per-document character sets or extra retrieval pass. Stable score-desc/index-asc order, baseline prefix and cap retained. The oracle's truncated extra seeds followed by filtering already-selected neighbors has the same capacity bound as directly choosing the best unselected candidates. Resource diagnostics and broader safety/quality decision still pending; this is not semantic entailment or real-world generalization.
