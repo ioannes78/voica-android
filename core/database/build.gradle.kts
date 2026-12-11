@@ -28,6 +28,15 @@ android {
     }
 }
 
+// Match app's existing Robolectric runtime artifact repository. These
+// downloads are outside Gradle's dependency resolution/cache.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    systemProperty(
+        "robolectric.dependency.repo.url",
+        "https://maven-central.storage-download.googleapis.com/maven2",
+    )
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)

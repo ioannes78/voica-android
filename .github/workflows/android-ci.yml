@@ -155,31 +155,49 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as ET
-          folder = Path("app/build/test-results/testDebugUnitTest")
+          folders = (
+              Path("core/database/build/test-results/testDebugUnitTest"),
+              Path("app/build/test-results/testDebugUnitTest"),
+          )
           count = 0
-          for path in sorted(folder.glob("TEST-*.xml")):
-              try:
-                  root = ET.parse(path).getroot()
-              except (ET.ParseError, OSError):
-                  continue
-              for case in root.findall(".//testcase"):
-                  failure = case.find("failure")
-                  if failure is None:
+          for folder in folders:
+              paths = sorted(folder.glob("TEST-*.xml"))
+              print("ROBOLECTRIC_REPORTS:", folder, "files=", len(paths))
+              reported = 0
+              for path in paths:
+                  if reported >= 2:
+                      break
+                  try:
+                      root = ET.parse(path).getroot()
+                  except (ET.ParseError, OSError):
                       continue
-                  detail = failure.get("message", "") + "\n" + (failure.text or "")
-                  if "MavenArtifactFetcher" in detail or "RealtimeCanonicalAudioPipeline" in detail:
-                      print("FAILURE_CLASS:", case.get("classname", "unknown"))
-                      print("ROOT_CAUSE_CHAIN:")
-                      for line in detail.splitlines():
-                          if ("Caused by:" in line or
-                              "Failed to fetch maven artifact" in line or
-                              "SSLException" in line or "FileNotFoundException" in line):
-                              print(line[:500])
-                      count += 1
-                      if count >= 2:
-                          break
-              if count >= 2:
-                  break
+                  for case in root.findall(".//testcase"):
+                      failure = case.find("failure")
+                      if failure is None:
+                          failure = case.find("error")
+                      if failure is None:
+                          continue
+                      detail = failure.get("message", "") + "\n" + (failure.text or "")
+                      if "MavenArtifactFetcher" in detail or "RealtimeCanonicalAudioPipeline" in detail:
+                          print("FAILURE_MODULE:", folder)
+                          print("FAILURE_CLASS:", case.get("classname", "unknown"))
+                          print("ROOT_CAUSE_CHAIN:")
+                          emitted = 0
+                          for line in detail.splitlines():
+                              if any(marker in line for marker in (
+                                  "Caused by:", "Failed to fetch maven artifact",
+                                  "SSLException", "FileNotFoundException",
+                                  "HTTP response code", "status code",
+                              )):
+                                  print(line[:500])
+                                  emitted += 1
+                                  if emitted >= 12:
+                                      break
+                          reported += 1
+                          count += 1
+                          if reported >= 2:
+                              break
+          print("ROBOLECTRIC_REPORTED_FAILURES:", count)
           print("Bounded Robolectric diagnostic completed; no test verdict changed.")
           PY
 
