@@ -475,4 +475,124 @@ class OfflineQaMultiExcerptDevelopmentTest {
         val scope = OfflineQaRequest(s.source, "松柏", speakerId = "a", sampleRange = OfflineQaSampleRange(16000, 48000))
         assertTrue(enabled.retrieve(scope, s).candidates.all { it.anchor.ref == "S00003" })
     }
+
+    // R6D test-only intent-shape reranking. Cues do not establish entailment.
+    private enum class Intent { DATE, DURATION, PERSON, CAUSE, UPPER, LOWER }
+    private enum class RankProbe(val boost: Int) { BASELINE(0), CUE_BUMP_2(2), CUE_BUMP_4(4) }
+    private val intentQueries = linkedMapOf(
+        Intent.DATE to Regex("何时|什么时候|哪(?:一)?[天日]|日期|截止|几点"),
+        Intent.DURATION to Regex("多久|多长时间|几天|几小时|周期|间隔|频率|几次|多少次"),
+        Intent.PERSON to Regex("谁|责任人|负责人|哪位|何人"),
+        Intent.CAUSE to Regex("为什么|为何|原因|怎么会"),
+        Intent.UPPER to Regex("上限|最高|最大值"),
+        Intent.LOWER to Regex("下限|最低|最小值"),
+    )
+    private val amount = "[0-9零〇一二两三四五六七八九十百千万亿]+(?:[.点][0-9零〇一二三四五六七八九]+)?"
+    private val intentEvidence = mapOf(
+        Intent.DATE to Regex("(?:周|星期|礼拜)[一二三四五六七日天1-7]|$amount月(?:$amount[日号])?|$amount[日号]|$amount[点时](?:$amount分)?"),
+        Intent.DURATION to Regex("$amount(?:个)?(?:小时|分钟|秒|天|周|月|年|次)|(?:每隔|每)$amount"),
+        Intent.PERSON to Regex("由[^，。；！？\\n]{1,18}(?:负责|承担|统筹|执行|管理|处理|办理|支付)|(?:负责人|责任人)(?:为|是|[:：])[^，。；！？\\n]{1,18}"),
+        Intent.CAUSE to Regex("(?:原因|根因)(?:是|为|[:：])[^，。；！？\\n]{2,}|因为[^，。；！？\\n]{2,}|由于[^，。；！？\\n]{2,}|[^，。；！？\\n]{2,}(?:导致|造成)"),
+        Intent.UPPER to Regex("(?:上限|最高|最大值|高液位)[^，。；！？\\n]{0,12}$amount"),
+        Intent.LOWER to Regex("(?:下限|最低|最小值|低液位)[^，。；！？\\n]{0,12}$amount"),
+    )
+    private val unknownCue = Regex("待查|待定|待确认|待核实|尚未确定|暂未确定|另行通知|未知|不详|(?:谁|何时|什么时候)[？?]")
+
+    private fun questionIntent(question: String): Intent? {
+        val normalized = OfflineQaLexicalTokenizer.normalize(question)
+        // Multi-intent queries stay unchanged rather than guessing a priority.
+        return intentQueries.filterValues { it.containsMatchIn(normalized) }.keys.singleOrNull()
+    }
+
+    private fun hasIntentCue(query: OfflineQaLexicalTokenizer.Features, intent: Intent, excerpt: String): Boolean {
+        val normalized = OfflineQaLexicalTokenizer.normalize(excerpt)
+        if (unknownCue.containsMatchIn(normalized) || !intentEvidence.getValue(intent).containsMatchIn(normalized)) return false
+        // Do not promote a merely adjacent unrelated excerpt for its number/date/person shape.
+        val match = OfflineQaLexicalTokenizer.project(excerpt, query)
+        return match.bigrams.isNotEmpty() || match.words.isNotEmpty() ||
+            match.concepts.isNotEmpty() || match.topicHints.isNotEmpty()
+    }
+
+    private fun rerank(c: DevCase, refs: List<String>, probe: RankProbe): List<String> {
+        if (probe.boost == 0 || refs.size < 2 || !eligibleBackoff(c.request)) return refs
+        val intent = questionIntent(c.request.question) ?: return refs
+        val query = OfflineQaLexicalTokenizer.features(c.request.question, question = true)
+        return refs.withIndex().map { (index, ref) ->
+            val evidence = checkNotNull(c.snapshot.resolve(ref))
+            val bonus = if (hasIntentCue(query, intent, evidence.excerpt)) probe.boost else 0
+            Triple(index, ref, index - bonus)
+        }.sortedWith(compareBy<Triple<Int, String, Int>> { it.third }.thenBy { it.first })
+            .map { it.second }
+    }
+
+    @Test fun intentRerankingComparisonOnDevelopmentOnly() {
+        val candidate = OfflineQaRetrieval(OfflineQaRetrievalConfig(rareHanBackoff = true))
+        for ((dataset, cases) in broaderDevelopment()) {
+            for (probe in RankProbe.entries) {
+                var positives = 0
+                var top1 = 0
+                var top3 = 0
+                var top1Gained = 0
+                var top1Lost = 0
+                var packedGold = 0
+                var packedGained = 0
+                var packedLost = 0
+                var changed = 0
+                var negativeChanged = 0
+                var budgetFailures = 0
+                var rr = 0.0
+                for (c in cases) {
+                    val base = candidate.retrieve(c.request, c.snapshot).candidates.map { it.anchor.ref }
+                    val refs = rerank(c, base, probe)
+                    assertEquals(c.id, base.toSet(), refs.toSet())
+                    assertEquals(c.id, base.size, refs.size)
+                    assertEquals(c.id, refs, rerank(c, base, probe))
+                    if (base != refs) changed++
+                    val packed = packer.pack(c.snapshot, OfflineQaContext(c.request, c.snapshot, refs))
+                    val kept = (packed as? OfflineQaPackingResult.Ready)?.context?.allowedRefs.orEmpty()
+                    val baselinePacked = packer.pack(c.snapshot, OfflineQaContext(c.request, c.snapshot, base))
+                    val baselineKept = (baselinePacked as? OfflineQaPackingResult.Ready)?.context?.allowedRefs.orEmpty()
+                    assertTrue(c.id, refs.containsAll(kept))
+                    if (packed == OfflineQaPackingResult.BudgetExceeded) budgetFailures++
+                    if (c.gold.isEmpty()) {
+                        if (base != refs) negativeChanged++
+                        continue
+                    }
+                    positives++
+                    val before = base.firstOrNull() in c.gold
+                    val after = refs.firstOrNull() in c.gold
+                    if (after) top1++
+                    if (!before && after) top1Gained++
+                    if (before && !after) top1Lost++
+                    if (refs.take(3).any { it in c.gold }) top3++
+                    val rank = refs.indexOfFirst { it in c.gold }
+                    if (rank >= 0) rr += 1.0 / (rank + 1)
+                    packedGold += c.gold.count { it in kept }
+                    packedGained += c.gold.count { it in kept && it !in baselineKept }
+                    packedLost += c.gold.count { it in baselineKept && it !in kept }
+                }
+                assertEquals(0, budgetFailures)
+                val mrr = "%.4f".format(Locale.ROOT, rr / positives)
+                println("QA_R6_RANK dataset=$dataset probe=$probe positives=$positives top1=$top1 top3=$top3 " +
+                    "mrr=$mrr top1Gained=$top1Gained top1Lost=$top1Lost packedGold=$packedGold " +
+                    "packedGained=$packedGained packedLost=$packedLost reordered=$changed " +
+                    "negativeReordered=$negativeChanged budgetFailures=$budgetFailures")
+            }
+        }
+    }
+
+    @Test fun intentRerankingDoesNotInventOrPromoteUnrelatedEvidence() {
+        val s = snapshots.snapshot("r6d-intent", listOf(
+            "苗圃灌溉计划待确认", "苗圃灌溉安排在周三", "仓库搬迁安排在周五"))
+        val q = OfflineQaRequest(s.source, "苗圃灌溉什么时候安排")
+        val c = DevCase("intent", q, s, setOf("S00002"))
+        val refs = listOf("S00001", "S00002", "S00003")
+        assertEquals(listOf("S00002", "S00001", "S00003"), rerank(c, refs, RankProbe.CUE_BUMP_2))
+        assertEquals(emptyList<String>(), rerank(c, emptyList(), RankProbe.CUE_BUMP_4))
+        assertEquals(listOf("S00001", "S00003"), rerank(c, listOf("S00001", "S00003"), RankProbe.CUE_BUMP_4))
+        val ambiguous = c.copy(request = OfflineQaRequest(s.source, "谁负责苗圃灌溉以及什么时候安排"))
+        assertEquals(refs, rerank(ambiguous, refs, RankProbe.CUE_BUMP_4))
+        val followUp = c.copy(request = OfflineQaRequest(s.source, "那项什么时候完成"))
+        assertEquals(refs, rerank(followUp, refs, RankProbe.CUE_BUMP_4))
+    }
 }
