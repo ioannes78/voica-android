@@ -261,4 +261,162 @@ class OfflineQaMultiExcerptDevelopmentTest {
             assertEquals(listOf("S00003"), seedProbe(scoped, s, probe))
         }
     }
+
+    private enum class Placement { PRODUCTION, AFTER_NEIGHBORS, BEFORE_NEIGHBORS }
+    private data class DevCase(val id: String, val request: OfflineQaRequest,
+        val snapshot: OfflineQaSnapshot, val gold: Set<String>)
+
+    private fun broaderDevelopment(): Map<String, List<DevCase>> {
+        val benchmark = OfflineQaRetrievalBenchmarkTest()
+        val fixed = benchmark.fixtures.filter { it.split == "development" && it.invalid.isEmpty() }.map { f ->
+            val s = benchmark.snapshot(f)
+            val q = OfflineQaRequest(s.source, f.question,
+                speakerId = if (f.category == "speaker") "b" else null,
+                sampleRange = if (f.category == "time") OfflineQaSampleRange(16001, 31999) else null)
+            val offset = if (f.category == "long") 16 else 0
+            DevCase(f.id, q, s, f.gold.map { "S" + (it + offset).toString().padStart(5, '0') }.toSet())
+        }
+        val r2Source = OfflineQaRetrievalGeneralizationTest()
+        val r2 = r2Source.cases.map { c ->
+            val s = r2Source.snapshot(c)
+            DevCase(c.id, OfflineQaRequest(s.source, c.question), s,
+                if (c.answerable) setOf("S00001") else emptySet())
+        }
+        val r6 = buildList {
+            for (c in cases) {
+                val distractors = c.distractors + background
+                for (position in listOf(0, 8, 16)) {
+                    val s = snapshots.snapshot(c.id + "-r6c-" + position,
+                        distractors.toMutableList().apply { add(position, c.gold) })
+                    add(DevCase(c.id + "-" + position, OfflineQaRequest(s.source, c.question), s,
+                        setOf(s.evidence[position].anchor.ref)))
+                }
+                val s = snapshots.snapshot(c.id + "-r6c-negative", distractors)
+                add(DevCase(c.id + "-negative", OfflineQaRequest(s.source, c.question), s, emptySet()))
+            }
+        }
+        assertEquals(119, fixed.size)
+        assertEquals(100, r2.size)
+        assertEquals(48, r6.size)
+        return linkedMapOf("fixed_development" to fixed, "r2_development" to r2, "r6_development" to r6)
+    }
+
+    // Stricter backoff-only admission; never reinterpret an unresolved reference,
+    // or make a numeral/counter-only expression into a new lexical seed.
+    private val numericAndCounter = Regex(
+        "[0-9０-９零〇一二两兩三四五六七八九十百千万亿萬億壹贰貳叁參肆伍陆陸柒捌玖拾佰仟点點负負正年月日时時分秒个個项項件台臺次人元块塊吨噸米克度倍%％.,，。:+\\-−/\\s]+"
+    )
+
+    private fun eligibleBackoff(request: OfflineQaRequest): Boolean =
+        OfflineQaFollowUp.resolve(request.question, emptyList()) == OfflineQaFollowUp.Standalone &&
+            !numericAndCounter.matches(OfflineQaLexicalTokenizer.normalize(request.question).trim())
+
+    private fun inScope(request: OfflineQaRequest, evidence: OfflineQaEvidence): Boolean {
+        val range = request.sampleRange
+        return (request.speakerId == null || request.speakerId == evidence.speakerId) &&
+            (range == null || (evidence.anchor.startSampleIndex < range.endExclusive &&
+                evidence.anchor.endSampleIndexExclusive > range.start))
+    }
+
+    private fun placementRefs(c: DevCase, placement: Placement): List<String> {
+        val q = c.request
+        val s = c.snapshot
+        val base = production.retrieve(q, s).candidates.map { it.anchor.ref }
+        if (placement == Placement.PRODUCTION || !eligibleBackoff(q)) return base
+        val seeds = seedProbe(q, s, Probe.BASELINE)
+        val expanded = seedProbe(q, s, Probe.RARE_HAN)
+        val additions = expanded.drop(seeds.size)
+        // AFTER preserves all production candidates and ordering. BEFORE gives
+        // rare matches priority over the already-selected production neighbors;
+        // it deliberately does not expand neighbors around speculative seeds.
+        val selected = when (placement) {
+            Placement.AFTER_NEIGHBORS -> base + additions.filterNot { it in base }
+            Placement.BEFORE_NEIGHBORS -> seeds + additions + base.filterNot { it in expanded }
+            Placement.PRODUCTION -> base
+        }.take(12)
+        assertEquals(c.id, selected.size, selected.distinct().size)
+        assertTrue(c.id, selected.all { ref -> s.resolve(ref)?.let { inScope(q, it) } == true })
+        if (placement == Placement.AFTER_NEIGHBORS) assertEquals(c.id, base, selected.take(base.size))
+        else assertEquals(c.id, seeds, selected.take(seeds.size))
+        return selected
+    }
+
+    @Test fun compareRareHanPlacementOnBroaderDevelopment() {
+        for ((dataset, cases) in broaderDevelopment()) {
+            for (placement in Placement.entries) {
+                var gold = 0
+                var hits = 0
+                var packedHits = 0
+                var top1 = 0
+                var gained = 0
+                var lost = 0
+                var packedGained = 0
+                var packedLost = 0
+                var negativeCount = 0
+                var negativeEmpty = 0
+                var negativeEmptyLost = 0
+                var negativeAdded = 0
+                var negativeRemoved = 0
+                var candidatesAdded = 0
+                var candidatesRemoved = 0
+                var budgetFailures = 0
+                for (c in cases) {
+                    val base = placementRefs(c, Placement.PRODUCTION)
+                    val selected = placementRefs(c, placement)
+                    assertEquals(c.id, selected, placementRefs(c, placement))
+                    assertTrue(c.id, selected.size <= 12)
+                    val packed = packer.pack(c.snapshot, OfflineQaContext(c.request, c.snapshot, selected))
+                    val kept = (packed as? OfflineQaPackingResult.Ready)?.context?.allowedRefs.orEmpty()
+                    val basePacked = packer.pack(c.snapshot, OfflineQaContext(c.request, c.snapshot, base))
+                    val baseKept = (basePacked as? OfflineQaPackingResult.Ready)?.context?.allowedRefs.orEmpty()
+                    assertTrue(c.id, selected.containsAll(kept))
+                    if (packed == OfflineQaPackingResult.BudgetExceeded) budgetFailures++
+                    val added = selected.toSet() - base.toSet()
+                    val removed = base.toSet() - selected.toSet()
+                    candidatesAdded += added.size
+                    candidatesRemoved += removed.size
+                    if (c.gold.isEmpty()) {
+                        negativeCount++
+                        if (selected.isEmpty()) negativeEmpty++
+                        if (base.isEmpty() && selected.isNotEmpty()) negativeEmptyLost++
+                        negativeAdded += added.size
+                        negativeRemoved += removed.size
+                    } else {
+                        gold += c.gold.size
+                        hits += c.gold.count { it in selected }
+                        packedHits += c.gold.count { it in kept }
+                        if (selected.firstOrNull() in c.gold) top1++
+                        gained += c.gold.count { it in selected && it !in base }
+                        lost += c.gold.count { it in base && it !in selected }
+                        packedGained += c.gold.count { it in kept && it !in baseKept }
+                        packedLost += c.gold.count { it in baseKept && it !in kept }
+                    }
+                }
+                assertEquals(0, budgetFailures)
+                assertTrue(packedHits <= hits)
+                println("QA_R6_PLACEMENT dataset=$dataset placement=$placement cases=" + cases.size +
+                    " gold=$gold hits=$hits packed=$packedHits top1=$top1 gained=$gained lost=$lost " +
+                    "packedGained=$packedGained packedLost=$packedLost negatives=$negativeCount " +
+                    "negativeEmpty=$negativeEmpty negativeEmptyLost=$negativeEmptyLost " +
+                    "negativeAdded=$negativeAdded negativeRemoved=$negativeRemoved " +
+                    "candidatesAdded=$candidatesAdded candidatesRemoved=$candidatesRemoved budgetFailures=$budgetFailures")
+            }
+        }
+    }
+
+    @Test fun placementBackoffAdmissionAndScope() {
+        val s = snapshots.snapshot("r6c-admission", listOf(
+            "紫藤枝条需要修剪", "紫藤枝条完成修剪", "紫藤枝条尚未修剪",
+            "金额伍拾万元", "费用贰佰元"))
+        for (query in listOf("123", "三十二", "伍拾万元", "贰佰元", "那项什么时候完成", "第六项费用")) {
+            val c = DevCase("guard", OfflineQaRequest(s.source, query), s, emptySet())
+            assertFalse(query, eligibleBackoff(c.request))
+            for (p in Placement.entries) assertEquals(query,
+                placementRefs(c, Placement.PRODUCTION), placementRefs(c, p))
+        }
+        val q = OfflineQaRequest(s.source, "紫藤修剪", speakerId = "a",
+            sampleRange = OfflineQaSampleRange(16000, 48000))
+        val c = DevCase("scope", q, s, setOf("S00003"))
+        for (p in Placement.entries) assertEquals(listOf("S00003"), placementRefs(c, p))
+    }
 }

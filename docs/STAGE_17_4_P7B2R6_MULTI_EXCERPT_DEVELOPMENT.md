@@ -1,6 +1,6 @@
 # Stage 17.4 P7B2R6A — multi-excerpt development diagnostic
 
-Status: R6A automated diagnostic PASS; R6B experiment implemented, exact-head CI pending. P7B NO-GO.
+Status: R6A/R6B automated diagnostics PASS; R6C placement comparison implemented, exact-head CI pending. P7B NO-GO.
 
 R2 single-excerpt stress: 50/50 positive hits, 42/50 hard negatives return topical candidates. R4B competition 36/36 hits largely uses shared lexical features. Neither resolves fixed holdout .8529/.8387 versus .90 each.
 
@@ -26,3 +26,16 @@ R6A exact HEAD 4d4fcf6deadf47002c718d743a46a0ad4fb08391: PR CI 48810568831 / Fas
 | Composition (12)|12|2|10|12|12|12|20|
 
 R6B probe is deliberately an append-only standalone seed experiment, not a complete production retrieval alternative (no neighbor expansion or follow-up history). Compare with neighbor-disabled baseline; packing uses the original snapshot and request. Rare Han requires two distinct non-stop/non-numeric characters, at least one rare within eligible scope; skip-one bigram requires a rare pair. No gold used in selection, no source mutation, no model. Small synthetic development dataset and authored stop characters limit generalization; candidates may be semantically irrelevant. No promotion unless evaluated against broader development data and resource/safety contracts. No real corpus imported. R6B results pending.
+
+
+## R6B results and R6C placement comparison
+
+R6B exact HEAD 6af311cbdbca67bfa781154aa94e0c3dd06de293: Android PR CI 48820090869 / Fast PR Gate 150106265281 SUCCESS; quality diagnostic 48820090806 SUCCESS, safe observation 48820090855 SUCCESS, production 48820090950 SKIPPED. Actual QA_R6_PROBE BASELINE seed/packed21/36, top1=9, negative candidates32; RARE_HAN seed/packed27/36, top1=9, added12, negative candidates34 (+2); SKIP_BIGRAM identical to baseline. All budget failures0. R6B PASS as diagnostic; reject SKIP_BIGRAM, retain RARE_HAN only for further test. Fixed holdout .8529/.8387, R2 50/50 and 8/50 empty unchanged. R6C candidate placement comparison implemented on fixed development119, R2 development100, R6 development48 (36 positive position runs,12 negatives); compares actual production, append after neighbors, and rare seeds before existing neighbors. Tracks added/removed candidates and gold, packed gains/losses, negative-empty losses, negative additions/removals, top1, budget, stable order and scope; standalone backoff guards numeric/counter-only and unresolved references. This is test-only, no promotion, no production change, no holdout row inspection/tuning. Exact-head CI pending; P7B NO-GO.
+
+| Seed-only probe | Gold hits / 36 | Packed | Top1 | Extra positive candidates | Negative candidates |
+|---|---:|---:|---:|---:|---:|
+| Baseline |21|21|9|0|32|
+| Rare Han |27|27|9|12|34|
+| Skip bigram |21|21|9|0|32|
+
+R6C compares against full production with neighbors rather than the R6B seed-only baseline. AFTER_NEIGHBORS preserves all production refs in order and appends rare seeds only when spare capacity remains. BEFORE_NEIGHBORS preserves original lexical seeds but lets rare matches compete for remaining capacity with already-selected production neighbors. Neither expands neighbors around rare seeds. Both are standalone test simulations; follow-up references and numeric-only/counter-only inputs are left to existing production behavior. Fixed development fixture scopes and long-case ref offsets follow the R5C evaluator. Report all candidate additions/removals (including hard negatives), actual retrieval and packed gold gains/losses; never equate negative candidates with hallucinations. No acceptance threshold revised. Results pending. Candidate selection requires checking regression tradeoffs before any implementation in production; broader synthetic development is not independent validation.
