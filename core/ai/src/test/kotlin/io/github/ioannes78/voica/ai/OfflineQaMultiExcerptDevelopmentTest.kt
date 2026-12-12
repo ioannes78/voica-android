@@ -489,7 +489,7 @@ class OfflineQaMultiExcerptDevelopmentTest {
     )
     private val amount = "[0-9零〇一二两三四五六七八九十百千万亿]+(?:[.点][0-9零〇一二三四五六七八九]+)?"
     private val intentEvidence = mapOf(
-        Intent.DATE to Regex("(?:周|星期|礼拜)[一二三四五六七日天1-7]|$amount月(?:$amount[日号])?|$amount[日号]|$amount[点时](?:$amount分)?"),
+        Intent.DATE to Regex("(?:周|星期|礼拜)[一二三四五六七日天1-7]|${amount}月(?:$amount[日号])?|$amount[日号]|$amount[点时](?:${amount}分)?"),
         Intent.DURATION to Regex("$amount(?:个)?(?:小时|分钟|秒|天|周|月|年|次)|(?:每隔|每)$amount"),
         Intent.PERSON to Regex("由[^，。；！？\\n]{1,18}(?:负责|承担|统筹|执行|管理|处理|办理|支付)|(?:负责人|责任人)(?:为|是|[:：])[^，。；！？\\n]{1,18}"),
         Intent.CAUSE to Regex("(?:原因|根因)(?:是|为|[:：])[^，。；！？\\n]{2,}|因为[^，。；！？\\n]{2,}|由于[^，。；！？\\n]{2,}|[^，。；！？\\n]{2,}(?:导致|造成)"),
@@ -504,19 +504,33 @@ class OfflineQaMultiExcerptDevelopmentTest {
         return intentQueries.filterValues { it.containsMatchIn(normalized) }.keys.singleOrNull()
     }
 
+    // Strip intent words and generic relation/administrative verbs from the
+    // query only. A shared "安排" must not boost a different subject's date.
+    // Keep separators so deletion cannot manufacture cross-boundary bigrams.
+    private val genericCueWords = Regex("安排|计划|时间|日期|负责|责任|原因|根因|完成|进行|处理|情况|具体|有关|相关|明确|确定|预计|是否|如何|什么")
+
+    private fun topicQuery(question: String): OfflineQaLexicalTokenizer.Features {
+        var subject = OfflineQaLexicalTokenizer.normalize(question)
+        for (pattern in intentQueries.values) subject = pattern.replace(subject, " ")
+        subject = genericCueWords.replace(subject, " ")
+        return OfflineQaLexicalTokenizer.features(subject, question = true)
+    }
+
     private fun hasIntentCue(query: OfflineQaLexicalTokenizer.Features, intent: Intent, excerpt: String): Boolean {
         val normalized = OfflineQaLexicalTokenizer.normalize(excerpt)
         if (unknownCue.containsMatchIn(normalized) || !intentEvidence.getValue(intent).containsMatchIn(normalized)) return false
         // Do not promote a merely adjacent unrelated excerpt for its number/date/person shape.
         val match = OfflineQaLexicalTokenizer.project(excerpt, query)
+        // Directional hints are not sufficient subject identity for promotion.
         return match.bigrams.isNotEmpty() || match.words.isNotEmpty() ||
-            match.concepts.isNotEmpty() || match.topicHints.isNotEmpty()
+            match.concepts.isNotEmpty()
     }
 
     private fun rerank(c: DevCase, refs: List<String>, probe: RankProbe): List<String> {
         if (probe.boost == 0 || refs.size < 2 || !eligibleBackoff(c.request)) return refs
         val intent = questionIntent(c.request.question) ?: return refs
-        val query = OfflineQaLexicalTokenizer.features(c.request.question, question = true)
+        val query = topicQuery(c.request.question)
+        if (query.bigrams.isEmpty() && query.words.isEmpty() && query.concepts.isEmpty()) return refs
         return refs.withIndex().map { (index, ref) ->
             val evidence = checkNotNull(c.snapshot.resolve(ref))
             val bonus = if (hasIntentCue(query, intent, evidence.excerpt)) probe.boost else 0
@@ -590,9 +604,23 @@ class OfflineQaMultiExcerptDevelopmentTest {
         assertEquals(listOf("S00002", "S00001", "S00003"), rerank(c, refs, RankProbe.CUE_BUMP_2))
         assertEquals(emptyList<String>(), rerank(c, emptyList(), RankProbe.CUE_BUMP_4))
         assertEquals(listOf("S00001", "S00003"), rerank(c, listOf("S00001", "S00003"), RankProbe.CUE_BUMP_4))
+        val generic = c.copy(request = OfflineQaRequest(s.source, "什么时候安排"))
+        assertEquals(refs, rerank(generic, refs, RankProbe.CUE_BUMP_4))
         val ambiguous = c.copy(request = OfflineQaRequest(s.source, "谁负责苗圃灌溉以及什么时候安排"))
         assertEquals(refs, rerank(ambiguous, refs, RankProbe.CUE_BUMP_4))
         val followUp = c.copy(request = OfflineQaRequest(s.source, "那项什么时候完成"))
         assertEquals(refs, rerank(followUp, refs, RankProbe.CUE_BUMP_4))
+    }
+
+    @Test fun dateCueRecognizesChineseMonthAndMinuteExpressions() {
+        val date = intentEvidence.getValue(Intent.DATE)
+        assertTrue(date.containsMatchIn("展览开放时间为五月十二日"))
+        assertTrue(date.containsMatchIn("展览开放时间为9时30分"))
+        assertTrue(date.containsMatchIn("展览开放时间为周三"))
+        assertFalse(date.containsMatchIn("展览开放时间尚未确定"))
+        val topic = topicQuery("展览什么时候安排")
+        assertTrue(hasIntentCue(topic, Intent.DATE, "展览安排在五月十二日"))
+        assertFalse(hasIntentCue(topic, Intent.DATE, "停车场安排在五月十二日"))
+        assertFalse(hasIntentCue(topic, Intent.DATE, "展览安排在五月十二日，日期待确认"))
     }
 }
