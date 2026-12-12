@@ -1,0 +1,16 @@
+# P7A2 static contract and behavior audit — archive
+Exact audited HEAD 6a1a520d4677e1923b0e8db28ce33cff689248d0. PR CI 46874856933 SUCCESS, diagnostic 46874857118 SUCCESS, safe-only observation 46874857198 SUCCESS, production SKIPPED. main 28ec9a837c5b0debac8e6d32ab99e0cf8d80be12 unchanged; PR37 draft.
+Implementation baseline ac21e493454e32b1427dc4ff4b883e5ebbd2d888. Complete recursive Git trees, neither truncated: 47 changed blobs (app 20, core/ai 11, core/audio 2, core/database 2, playback 3, docs 9). No changes to native LLM engine, Room schemas/migrations/entities, frozen Direct/Long prompt/schema/checkpoint files, M4B controller/contract, Gradle dependencies, workflows, global theme. File identity is not proof of behavioral equivalence. Existing modified summary coordinator, app wiring, resolver, player and detail screen require regression.
+Directly inspected key source paths: OfflineQaRetrieval, OfflineQaLexicalTokenizer, OfflineQaFollowUp, OfflineQaEvidenceValidator, OfflineQaCoordinator, OfflineAiTaskAdmission, OfflineSummaryCoordinator start/resume/startOwnedJob/releaseOwnership, AppLocalLlmRuntime.generate, LocalLlmRuntimeCoordinator state/owner release, Stage17P2M4BController and Contract. Prior P6D audit retained for playback. Not an exhaustive line-by-line audit.
+G01 P7B/C: Chinese and Arabic numeric features not unified; numeric Han bigrams may seed without independent lexical signal.
+G02 P7B: synonyms, phrasing, stable ranking and anchored-only neighbor behavior need labeled evaluation; do not assume failures from examples alone.
+G03 P7C: allowlist and numeric lexical checks cannot establish entailment, negation, attribution, conditions or contradictions. Annotated evaluation required.
+G04 P7C: Chinese-only numbers, sign, magnitude and unit equivalence not covered; conservative deterministic handling, no unsupported conversions.
+G05 P7D: ordinal regex matches embedded standalone contract questions; demonstrative prefix may match unrelated words; test ambiguous latest turn.
+G06 P7E: repair catch covers generation and decode; scope to decoder after completed generation and confirmed release. No retry of uncertain native ownership.
+G07 P7E: summary cancellation after durable creation/before execution can leave PREPARING; audit persistence/lease cleanup and resume without changing frozen checkpoint semantics.
+G08 P7E: native owner unlock precedes final IDLE publication; potential competing caller state overwrite, not reproduced. Prefer business-layer tests and containment, obtain separate approval if frozen engine modification required.
+G09 P7E/F: asynchronous deletion, focus, service promotion and source invalidation; preserve same-handle SHA verification; no claim of atomic Room/player transaction or physical seek proof.
+G10 P7F/P8: actual model semantic accuracy/refusal/latency not measured. Synthetic fixtures/fake generators are not real-model results.
+Safety verified directly: IPC_ADMISSION_ENABLED=false, FAULT_INJECTION_ENABLED=false, trustedEnrollment=false. Observation success is non-authorizing; M4B1 DEFERRED/NOT CLOSED, B1-4 NO-GO.
+P7A2 archive is a triage decision, not resolution of G01–G10. P7B next after exact-head CI. P8 remains blocked by 17.3 formal device Freeze. No native/GPU/JNI experiment, no manual QA APK, no merge.
