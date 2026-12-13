@@ -17,6 +17,7 @@ import io.github.ioannes78.voica.localllm.LocalLlmModelIdentity
 import io.github.ioannes78.voica.localllm.LocalLlmRuntimeConfig
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -180,6 +181,8 @@ class OfflineSummaryLongRoutingTest {
         var lastDirectEstimate = 0
         var reconcileCount = 0
         var betweenNodes: suspend () -> Unit = {}
+        var afterPrepare: suspend () -> Unit = {}
+        var cancelCalls = 0
 
         override suspend fun executeNew(
             summaryId: String,
@@ -201,6 +204,7 @@ class OfflineSummaryLongRoutingTest {
             input: StructuredTranscriptInput,
         ): OfflineSummaryRunPhase {
             prepareResumeCalls += 1
+            afterPrepare()
             return OfflineSummaryRunPhase.ANALYZING
         }
 
@@ -218,7 +222,10 @@ class OfflineSummaryLongRoutingTest {
 
         override suspend fun fail(summaryId: String, code: OfflineSummaryFailureCode, message: String?): Boolean = true
 
-        override suspend fun cancel(summaryId: String): Boolean = true
+        override suspend fun cancel(summaryId: String): Boolean {
+            cancelCalls++
+            return true
+        }
 
         override suspend fun reconcileOnStartup(): Int {
             val count = reconcileCount
@@ -345,5 +352,41 @@ class OfflineSummaryLongRoutingTest {
     private companion object {
         const val RECORDING_ID = "recording-long"
         const val SUMMARY_ID = "summary-long"
+    }
+
+    @Test fun cancellationAfterResumePreparationUsesLongCancelBeforeReleasingAdmission() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val admission = OfflineAiTaskAdmission()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val runner = FakeLongRunner().apply { afterPrepare = { entered.complete(Unit); release.await() } }
+        val persistence = FakePersistence()
+        val coordinator = OfflineSummaryCoordinator(
+            scope = scope, resolveInput = { longInput() }, verifyModelReady = { modelIdentity() },
+            generateLocal = { _, _ -> error("must not generate") },
+            persistence = persistence, onCompleted = { _, _ -> }, criticalTaskReason = { null },
+            longRunner = runner, taskAdmission = admission,
+        )
+        val starter = kotlinx.coroutines.CoroutineScope(coroutineContext).launch {
+            coordinator.resume(RECORDING_ID, SUMMARY_ID)
+        }
+        try {
+            withTimeout(5000) { entered.await() }
+            starter.cancel()
+            assertEquals(null, admission.tryAcquire(OfflineAiTaskAdmission.Kind.QA, "other"))
+            release.complete(Unit)
+            withTimeout(5000) { starter.join() }
+            assertTrue(starter.isCancelled)
+            assertEquals(1, runner.prepareResumeCalls)
+            assertEquals(1, runner.cancelCalls)
+            assertEquals(0, runner.resumeExecutions)
+            assertTrue(persistence.transitions.isEmpty())
+            assertEquals(OfflineSummaryRunPhase.CANCELLED, awaitTerminal(coordinator).phase)
+            assertEquals(null, admission.current())
+        } finally {
+            release.complete(Unit)
+            starter.cancel()
+            scope.cancel()
+        }
     }
 }

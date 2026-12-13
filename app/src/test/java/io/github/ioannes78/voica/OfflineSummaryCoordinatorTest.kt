@@ -21,6 +21,9 @@ import io.github.ioannes78.voica.localllm.LocalLlmRuntimeConfig
 import io.github.ioannes78.voica.localllm.LocalLlmRuntimeException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -624,6 +627,9 @@ class OfflineSummaryCoordinatorTest {
         var completedEvidence: List<OfflineSummaryEvidencePersistenceDraft> = emptyList()
         var cancelled = false
         var interruptCount = 0
+        var afterCreate: suspend () -> Unit = {}
+        var afterPreparing: suspend () -> Unit = {}
+        var beforeCancel: suspend () -> Unit = {}
 
         override suspend fun create(
             input: StructuredTranscriptInput,
@@ -632,12 +638,14 @@ class OfflineSummaryCoordinatorTest {
             assertEquals(RECORDING_ID, input.recordingId)
             this.modelIdentitySnapshot = modelIdentitySnapshot
             transitions += "CREATED"
+            afterCreate()
             return "summary-1"
         }
 
         override suspend fun markPreparing(summaryId: String) {
             assertEquals("summary-1", summaryId)
             transitions += "PREPARING"
+            afterPreparing()
         }
 
         override suspend fun markAnalyzing(summaryId: String) {
@@ -674,6 +682,7 @@ class OfflineSummaryCoordinatorTest {
 
         override suspend fun cancel(summaryId: String) {
             assertEquals("summary-1", summaryId)
+            beforeCancel()
             cancelled = true
             transitions += "CANCELLED"
         }
@@ -688,5 +697,96 @@ class OfflineSummaryCoordinatorTest {
 
     private companion object {
         const val RECORDING_ID = "recording-1"
+    }
+
+    private class QueuedDispatcher : CoroutineDispatcher() {
+        private val queue = java.util.ArrayDeque<Runnable>()
+        override fun dispatch(context: CoroutineContext, block: Runnable) { queue.addLast(block) }
+        fun drain() {
+            while (queue.isNotEmpty()) queue.removeFirst().run()
+        }
+    }
+
+    @Test fun cancellationAfterDurableCreateOrPreparingCleansBeforeLeaseRelease() = runBlocking {
+        for (duringCreate in listOf(true, false)) {
+            val appScope = appScope()
+            val admission = OfflineAiTaskAdmission()
+            val entered = CompletableDeferred<Unit>()
+            val resumeCreate = CompletableDeferred<Unit>()
+            val cleaning = CompletableDeferred<Unit>()
+            val finishCleanup = CompletableDeferred<Unit>()
+            val persistence = FakePersistence().apply {
+                val pause: suspend () -> Unit = { entered.complete(Unit); resumeCreate.await() }
+                if (duringCreate) afterCreate = pause else afterPreparing = pause
+                beforeCancel = { cleaning.complete(Unit); finishCleanup.await() }
+            }
+            var generated = 0
+            val coordinator = coordinator(appScope, persistence, taskAdmission = admission,
+                generateLocal = { _, _ -> generated++; generation(validJson()) })
+            val starter = launch { coordinator.start(RECORDING_ID) }
+            try {
+                withTimeout(5000) { entered.await() }
+                starter.cancel()
+                resumeCreate.complete(Unit)
+                withTimeout(5000) { cleaning.await() }
+                assertEquals(null, admission.tryAcquire(OfflineAiTaskAdmission.Kind.QA, "other"))
+                finishCleanup.complete(Unit)
+                withTimeout(5000) { starter.join() }
+                assertTrue(starter.isCancelled)
+                assertEquals(0, generated)
+                assertEquals(if (duringCreate) listOf("CREATED", "CANCELLED")
+                    else listOf("CREATED", "PREPARING", "CANCELLED"), persistence.transitions)
+                assertEquals(OfflineSummaryRunPhase.CANCELLED, awaitTerminal(coordinator).phase)
+                assertEquals(null, admission.current())
+            } finally {
+                resumeCreate.complete(Unit)
+                finishCleanup.complete(Unit)
+                starter.cancelAndJoin()
+                appScope.cancel()
+            }
+        }
+    }
+
+    @Test fun queuedChildCancellationBeforeFirstDispatchCleansDurableRow() = runBlocking {
+        for (cancelScope in listOf(false, true)) {
+            val dispatcher = QueuedDispatcher()
+            val appScope = CoroutineScope(SupervisorJob() + dispatcher)
+            val admission = OfflineAiTaskAdmission()
+            val persistence = FakePersistence()
+            var generated = 0
+            val coordinator = coordinator(appScope, persistence, taskAdmission = admission,
+                generateLocal = { _, _ -> generated++; generation(validJson()) })
+            try {
+                assertTrue(coordinator.start(RECORDING_ID) is OfflineSummaryStartOutcome.Started)
+                assertEquals(listOf("CREATED", "PREPARING"), persistence.transitions)
+                if (cancelScope) appScope.cancel() else assertTrue(coordinator.cancel(RECORDING_ID))
+                assertEquals(null, admission.tryAcquire(OfflineAiTaskAdmission.Kind.QA, "other"))
+                dispatcher.drain()
+                assertEquals(listOf("CREATED", "PREPARING", "CANCELLED"), persistence.transitions)
+                assertEquals(OfflineSummaryRunPhase.CANCELLED, awaitTerminal(coordinator).phase)
+                assertEquals(0, generated)
+                assertEquals(null, admission.current())
+            } finally {
+                appScope.cancel()
+                dispatcher.drain()
+            }
+        }
+    }
+
+    @Test fun inputResolutionCancellationDoesNotCreateSummaryOrConvertToFailure() = runBlocking {
+        val appScope = appScope()
+        val admission = OfflineAiTaskAdmission()
+        val persistence = FakePersistence()
+        try {
+            val coordinator = coordinator(appScope, persistence, taskAdmission = admission,
+                resolveInput = { throw java.util.concurrent.CancellationException("test") })
+            assertTrue(runCatching { coordinator.start(RECORDING_ID) }.exceptionOrNull()
+                is java.util.concurrent.CancellationException)
+            assertTrue(persistence.transitions.isEmpty())
+            assertTrue(coordinator.state.value.isEmpty())
+            assertEquals(null, admission.current())
+        } finally {
+            appScope.cancel()
+        }
     }
 }

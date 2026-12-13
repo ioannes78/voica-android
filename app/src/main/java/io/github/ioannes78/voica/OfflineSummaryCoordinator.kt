@@ -32,8 +32,12 @@ import io.github.ioannes78.voica.localllm.LocalLlmRuntimeConfig
 import io.github.ioannes78.voica.localllm.LocalLlmRuntimeException
 import io.github.ioannes78.voica.protocol.RecordingStatus
 import java.util.concurrent.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -294,13 +298,19 @@ class OfflineSummaryCoordinator internal constructor(
         var createdSummaryId: String? = null
         return try {
             val input = resolveAndValidateInput(normalizedRecordingId)
-            val summaryId =
-                persistence.create(
+            currentCoroutineContext().ensureActive()
+            // Capture the durable ID inside the non-cancellable boundary. A
+            // cancellation at the suspension return must not orphan a CREATED row.
+            withContext(NonCancellable) {
+                createdSummaryId = persistence.create(
                     input = input,
                     modelIdentitySnapshot = Stage172OfflineSummaryModelContract.persistedIdentitySnapshot,
                 )
-            createdSummaryId = summaryId
+            }
+            val summaryId = checkNotNull(createdSummaryId)
+            currentCoroutineContext().ensureActive()
             persistence.markPreparing(summaryId)
+            currentCoroutineContext().ensureActive()
             putState(
                 OfflineSummaryRunState(
                     recordingId = normalizedRecordingId,
@@ -308,7 +318,7 @@ class OfflineSummaryCoordinator internal constructor(
                     phase = OfflineSummaryRunPhase.PREPARING,
                 ),
             )
-            startOwnedJob(normalizedRecordingId, lease) {
+            startOwnedJob(normalizedRecordingId, summaryId, lease, resuming = false) {
                 executeNew(
                     recordingId = normalizedRecordingId,
                     summaryId = summaryId,
@@ -317,15 +327,24 @@ class OfflineSummaryCoordinator internal constructor(
             }
             OfflineSummaryStartOutcome.Started(summaryId)
         } catch (cancelled: CancellationException) {
-            releaseOwnership(normalizedRecordingId, lease)
+            try {
+                createdSummaryId?.let { cancelBeforeExecution(normalizedRecordingId, it, resuming = false) }
+            } finally {
+                releaseOwnership(normalizedRecordingId, lease)
+            }
             throw cancelled
         } catch (error: Throwable) {
             val failure = classifyFailure(error)
-            createdSummaryId?.let { summaryId ->
-                runCatching { persistence.fail(summaryId, failure.code, failure.message) }
-                putFailedState(normalizedRecordingId, summaryId, failure)
+            try {
+                withContext(NonCancellable) {
+                    createdSummaryId?.let { summaryId ->
+                        runCatching { persistence.fail(summaryId, failure.code, failure.message) }
+                        putFailedState(normalizedRecordingId, summaryId, failure)
+                    }
+                }
+            } finally {
+                releaseOwnership(normalizedRecordingId, lease)
             }
-            releaseOwnership(normalizedRecordingId, lease)
             OfflineSummaryStartOutcome.Rejected(failure.code, failure.message)
         }
     }
@@ -351,9 +370,15 @@ class OfflineSummaryCoordinator internal constructor(
             )
         }
 
+        var resumePrepared = false
         return try {
             val input = resolveAndValidateInput(normalizedRecordingId)
-            val phase = longRunner.prepareResume(normalizedSummaryId, input)
+            currentCoroutineContext().ensureActive()
+            // Resume preparation may commit checkpoint state before returning.
+            val phase = withContext(NonCancellable) {
+                longRunner.prepareResume(normalizedSummaryId, input).also { resumePrepared = true }
+            }
+            currentCoroutineContext().ensureActive()
             putState(
                 OfflineSummaryRunState(
                     recordingId = normalizedRecordingId,
@@ -362,7 +387,7 @@ class OfflineSummaryCoordinator internal constructor(
                     message = "从已验证检查点继续",
                 ),
             )
-            startOwnedJob(normalizedRecordingId, lease) {
+            startOwnedJob(normalizedRecordingId, normalizedSummaryId, lease, resuming = true) {
                 executeResume(
                     recordingId = normalizedRecordingId,
                     summaryId = normalizedSummaryId,
@@ -371,12 +396,27 @@ class OfflineSummaryCoordinator internal constructor(
             }
             OfflineSummaryStartOutcome.Started(normalizedSummaryId)
         } catch (cancelled: CancellationException) {
-            releaseOwnership(normalizedRecordingId, lease)
+            try {
+                if (resumePrepared) cancelBeforeExecution(normalizedRecordingId, normalizedSummaryId, resuming = true)
+            } finally {
+                releaseOwnership(normalizedRecordingId, lease)
+            }
             throw cancelled
         } catch (error: Throwable) {
             val failure = classifyFailure(error)
-            putFailedState(normalizedRecordingId, normalizedSummaryId, failure)
-            releaseOwnership(normalizedRecordingId, lease)
+            try {
+                withContext(NonCancellable) {
+                    if (resumePrepared) {
+                        val failed = runCatching {
+                            longRunner.fail(normalizedSummaryId, failure.code, failure.message)
+                        }.getOrDefault(false)
+                        if (!failed) runCatching { persistence.fail(normalizedSummaryId, failure.code, failure.message) }
+                    }
+                    putFailedState(normalizedRecordingId, normalizedSummaryId, failure)
+                }
+            } finally {
+                releaseOwnership(normalizedRecordingId, lease)
+            }
             OfflineSummaryStartOutcome.Rejected(failure.code, failure.message)
         }
     }
@@ -407,6 +447,7 @@ class OfflineSummaryCoordinator internal constructor(
         var repairAttempted = false
         var completionWarning: String? = null
         try {
+            currentCoroutineContext().ensureActive()
             requireResourcesAvailable()
             val preparedIdentity = verifyModelReady()
             Stage172OfflineSummaryModelContract.requireMatches(preparedIdentity)
@@ -621,6 +662,7 @@ class OfflineSummaryCoordinator internal constructor(
         var repairAttempted = false
         var completionWarning: String? = null
         try {
+            currentCoroutineContext().ensureActive()
             requireResourcesAvailable()
             val preparedIdentity = verifyModelReady()
             Stage172OfflineSummaryModelContract.requireMatches(preparedIdentity)
@@ -764,6 +806,8 @@ class OfflineSummaryCoordinator internal constructor(
         val input =
             try {
                 resolveInput(recordingId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (known: OfflineSummaryCoordinatorException) {
                 throw known
             } catch (error: Throwable) {
@@ -782,22 +826,57 @@ class OfflineSummaryCoordinator internal constructor(
         return input
     }
 
-    private fun startOwnedJob(
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun startOwnedJob(
         recordingId: String,
+        summaryId: String,
         lease: OfflineAiTaskAdmission.Lease,
+        resuming: Boolean,
         block: suspend () -> Unit,
     ) {
-        val job = scope.launch(start = CoroutineStart.LAZY) { block() }
-        synchronized(ownershipLock) { activeJobs[recordingId] = job }
-        if (!job.start()) {
+        currentCoroutineContext().ensureActive()
+        if (scope.coroutineContext[Job]?.isActive == false) {
             throw OfflineSummaryCoordinatorException(
                 OfflineSummaryFailureCode.UNKNOWN,
                 "应用级离线总结执行器不可用",
             )
         }
-        // Completion is after all coroutine cleanup, including cancellation before entry.
-        // Registration after start is safe: completed jobs invoke the handler immediately.
+        val registered = CompletableDeferred<Unit>()
+        // ATOMIC ensures the cancellation handler is installed even if the
+        // child is cancelled before its first dispatch. The gate prevents work
+        // from starting before activeJobs and the completion handler are set.
+        val job = scope.launch(start = CoroutineStart.ATOMIC) {
+            try {
+                registered.await()
+                currentCoroutineContext().ensureActive()
+            } catch (cancelled: CancellationException) {
+                cancelBeforeExecution(recordingId, summaryId, resuming)
+                throw cancelled
+            }
+            // Execution owns cancellation cleanup after this point.
+            block()
+        }
+        synchronized(ownershipLock) { activeJobs[recordingId] = job }
         job.invokeOnCompletion { releaseOwnership(recordingId, lease) }
+        registered.complete(Unit)
+    }
+
+    private suspend fun cancelBeforeExecution(recordingId: String, summaryId: String, resuming: Boolean) {
+        withContext(NonCancellable) {
+            val persisted = runCatching {
+                if (!resuming || !longRunner.cancel(summaryId)) persistence.cancel(summaryId)
+            }.isSuccess
+            putState(
+                OfflineSummaryRunState(
+                    recordingId = recordingId,
+                    summaryId = summaryId,
+                    phase = OfflineSummaryRunPhase.CANCELLED,
+                    failureCode = OfflineSummaryFailureCode.GENERATION_CANCELLED,
+                    message = "离线总结已取消",
+                    warning = if (persisted) null else "取消状态未能持久化；需要启动时核对未完成任务",
+                ),
+            )
+        }
     }
 
     private fun acquireOwnership(recordingId: String): OfflineAiTaskAdmission.Lease? =
