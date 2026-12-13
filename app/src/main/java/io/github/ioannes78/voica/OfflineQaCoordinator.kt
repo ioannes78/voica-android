@@ -105,21 +105,38 @@ internal class OfflineQaCoordinator(
             speculativeDecoding = false,
             responseJsonSchema = packed.responseJsonSchema,
         )
-        suspend fun attempt(prompt: String): OfflineQaResult {
+        // A generation-layer exception is never a decoder repair signal.
+        // Returning successfully plus the existing IDLE/model/backend checks is
+        // the business-layer release prerequisite; the native owner remains
+        // exclusively controlled by the frozen runtime.
+        suspend fun generateChecked(prompt: String): LocalLlmGenerationResult {
             currentCoroutineContext().ensureActive()
             checkAdmission()
-            val generated = generate(prompt, config)
+            val generated = try {
+                generate(prompt, config)
+            } catch (_: OfflineQaOutputException) {
+                // A codec-shaped error crossing the generator boundary does
+                // not establish successful inference or native release.
+                currentCoroutineContext().ensureActive()
+                val code = when (runtimeState()) {
+                    LocalLlmRuntimeState.POISONED -> OfflineQaFailureCode.RUNTIME_POISONED
+                    LocalLlmRuntimeState.IDLE -> OfflineQaFailureCode.GENERATION_FAILED
+                    else -> OfflineQaFailureCode.RUNTIME_BUSY
+                }
+                throw AdmissionFailure(code)
+            }
             currentCoroutineContext().ensureActive()
             checkAdmission()
             if (generated.modelIdentity != model ||
                 generated.backendResolution.resolvedBackend != LocalLlmBackend.CPU ||
                 generated.backendResolution.fallbackAttempted
             ) throw AdmissionFailure(OfflineQaFailureCode.MODEL_NOT_READY)
-            return OfflineQaResponseCodec.decode(generated.text, packed.context)
+            return generated
         }
 
+        val first = generateChecked(packed.prompt)
         return try {
-            attempt(packed.prompt)
+            OfflineQaResponseCodec.decode(first.text, packed.context)
         } catch (error: OfflineQaOutputException) {
             if (!OfflineQaRepairPolicy.mayRepair(error.code, 0, runtimeState() == LocalLlmRuntimeState.IDLE)) throw error
             val repair = OfflineQaRepairPolicy.INSTRUCTION + "\n" + packed.prompt
@@ -132,7 +149,10 @@ internal class OfflineQaCoordinator(
             currentCoroutineContext().ensureActive()
             checkAdmission()
             if (verifyModel() != model) throw AdmissionFailure(OfflineQaFailureCode.MODEL_NOT_READY)
-            attempt(repair)
+            // The repair generation and its decode are outside the first
+            // decoder's catch scope. A second failure is terminal.
+            val repaired = generateChecked(repair)
+            OfflineQaResponseCodec.decode(repaired.text, packed.context)
         }
     }
 

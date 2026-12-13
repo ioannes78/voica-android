@@ -36,7 +36,8 @@ class OfflineQaCoordinatorTest {
         state: () -> LocalLlmRuntimeState = { LocalLlmRuntimeState.IDLE },
         critical: () -> String? = { null },
         generate: suspend (String, LocalLlmRuntimeConfig) -> LocalLlmGenerationResult = { _, _ -> generation() },
-    ) = OfflineQaCoordinator(gate, read, { model }, generate, state, critical)
+        verify: suspend () -> LocalLlmModelIdentity = { model },
+    ) = OfflineQaCoordinator(gate, read, verify, generate, state, critical)
 
     @Test fun successUsesScopedSchemaAndRevalidatesBeforeAndAfterGeneration() = runBlocking {
         var reads = 0
@@ -218,5 +219,73 @@ class OfflineQaCoordinatorTest {
         assertEquals(OfflineQaOutcome.Failed(OfflineQaFailureCode.INVALID_OUTPUT), c.ask(candidate.second))
         assertEquals(1, calls)
         assertNull(gate.current())
+    }
+
+    @Test fun generatorThrownCodecErrorNeverStartsRepair() = runBlocking {
+        for ((stateAfterFailure, expected) in listOf(
+            LocalLlmRuntimeState.IDLE to OfflineQaFailureCode.GENERATION_FAILED,
+            LocalLlmRuntimeState.RELEASING to OfflineQaFailureCode.RUNTIME_BUSY,
+            LocalLlmRuntimeState.POISONED to OfflineQaFailureCode.RUNTIME_POISONED,
+        )) {
+            for (error in listOf(OfflineQaOutputError.INVALID_JSON, OfflineQaOutputError.INVALID_SHAPE,
+                OfflineQaOutputError.INVALID_STATUS)) {
+                var state = LocalLlmRuntimeState.IDLE
+                var calls = 0
+                val c = coordinator(state = { state }, generate = { _, _ ->
+                    calls++
+                    state = stateAfterFailure
+                    throw OfflineQaOutputException(error)
+                })
+                assertEquals(OfflineQaOutcome.Failed(expected), c.ask(request))
+                assertEquals(1, calls)
+                assertNull(gate.current())
+            }
+        }
+    }
+
+    @Test fun generatorExceptionDuringRepairIsTerminal() = runBlocking {
+        var calls = 0
+        val c = coordinator(generate = { _, _ ->
+            if (++calls == 1) generation("{}")
+            else throw OfflineQaOutputException(OfflineQaOutputError.INVALID_JSON)
+        })
+        assertEquals(OfflineQaOutcome.Failed(OfflineQaFailureCode.GENERATION_FAILED), c.ask(request))
+        assertEquals(2, calls)
+        assertNull(gate.current())
+    }
+
+    @Test fun repairRechecksModelAndRuntimeBeforeSecondGeneration() = runBlocking {
+        var calls = 0
+        var checks = 0
+        val c = coordinator(verify = {
+            if (++checks == 1) model else model.copy(sha256 = "c".repeat(64))
+        }, generate = { _, _ -> calls++; generation("{}") })
+        assertEquals(OfflineQaOutcome.Failed(OfflineQaFailureCode.MODEL_NOT_READY), c.ask(request))
+        assertEquals(1, calls)
+        assertEquals(2, checks)
+        assertNull(gate.current())
+
+        var state = LocalLlmRuntimeState.IDLE
+        var reads = 0
+        val blocked = coordinator(read = {
+            if (++reads == 3) state = LocalLlmRuntimeState.RELEASING
+            source
+        }, state = { state }, generate = { _, _ -> calls++; generation("{}") })
+        assertEquals(OfflineQaOutcome.Failed(OfflineQaFailureCode.RUNTIME_BUSY), blocked.ask(request))
+        assertEquals(2, calls)
+        assertNull(gate.current())
+    }
+
+    @Test fun numericMismatchAndOversizedOutputAreNotRepairable() = runBlocking {
+        for ((raw, expected) in listOf(
+            valid.replace("50万元", "60万元") to OfflineQaFailureCode.INVALID_EVIDENCE,
+            " ".repeat(OfflineQaResponseCodec.MAX_RAW_CHARS + 1) to OfflineQaFailureCode.INVALID_OUTPUT,
+        )) {
+            var calls = 0
+            val c = coordinator(generate = { _, _ -> calls++; generation(raw) })
+            assertEquals(OfflineQaOutcome.Failed(expected), c.ask(request))
+            assertEquals(1, calls)
+            assertNull(gate.current())
+        }
     }
 }
