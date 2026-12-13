@@ -255,4 +255,47 @@ class OfflineQaRetrievalTest {
         assertEquals(setOf("S00001"),
             r.retrieve(OfflineQaRequest(s.source, "体检", speakerId = "a"), s).allowedRefs)
     }
+
+    @Test fun explicitDocumentClauseIsStandaloneEvenWithUnrelatedHistory() {
+        val s = snapshot("供货合同第三条约定验收后付款", "设备采购由李明负责",
+            "培训手册第五款要求签到", "会议预算由张华负责")
+        val h = history(s, OfflineQaClaim("设备采购", listOf("S00002")),
+            OfflineQaClaim("会议预算", listOf("S00004")),
+            OfflineQaClaim("培训签到", listOf("S00003")))
+        val retrieval = OfflineQaRetrieval(OfflineQaRetrievalConfig(neighborRadius = 0))
+        for ((question, expected) in listOf(
+            "供货合同第三条" to "S00001",
+            "请问供货合同的第三条怎么约定" to "S00001",
+            "培训手册第五款" to "S00003",
+        )) {
+            val q = OfflineQaRequest(s.source, question)
+            assertEquals(question, OfflineQaFollowUp.Standalone, OfflineQaFollowUp.resolve(question, h))
+            val without = retrieval.retrieve(q, s)
+            val with = retrieval.retrieve(q, s, h)
+            assertTrue(question, expected in without.allowedRefs)
+            assertEquals(question, without.candidates, with.candidates)
+        }
+        val scoped = OfflineQaRequest(s.source, "供货合同第三条", speakerId = "b")
+        val result = retrieval.retrieve(scoped, s, h)
+        assertTrue("S00001" !in result.allowedRefs)
+        assertTrue(result.candidates.all { it.speakerId == "b" })
+    }
+
+    @Test fun explicitClauseExclusionDoesNotResolveAmbiguousHistoricalOrdinals() {
+        val s = snapshot("供货合同第三条约定验收后付款", "设备采购由李明负责",
+            "会议预算由张华负责", "培训签到由王工负责")
+        val h = history(s, OfflineQaClaim("设备采购", listOf("S00002")),
+            OfflineQaClaim("会议预算", listOf("S00003")),
+            OfflineQaClaim("培训签到", listOf("S00004")))
+        assertTrue(OfflineQaFollowUp.resolve("第一项由谁负责", h) is OfflineQaFollowUp.Resolved)
+        assertEquals(OfflineQaFollowUp.Unresolved, OfflineQaFollowUp.resolve("第一项由谁负责", emptyList()))
+        for (question in listOf("供货合同第三条和第五条", "刚才供货合同第三条",
+            "请问刚才供货合同第三条", "供货合同第三条和第一项", "供货合同第三条和第五款")) {
+            assertEquals(question, OfflineQaFollowUp.Unresolved, OfflineQaFollowUp.resolve(question, h))
+        }
+        val empty = OfflineQaContext(OfflineQaRequest(s.source, "其他问题"), s, emptyList())
+        val refusal = OfflineQaHistoryTurn(OfflineQaResult(empty, OfflineQaStatus.INSUFFICIENT_EVIDENCE, emptyList()))
+        assertEquals(OfflineQaFollowUp.Unresolved,
+            OfflineQaFollowUp.resolve("第一项由谁负责", h + refusal))
+    }
 }
