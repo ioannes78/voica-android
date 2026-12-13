@@ -59,6 +59,15 @@ class ServiceBackedPlaybackController(
         delegate.setSpeed(speed)
     }
 
+    /** No snapshot-before-unload or unconditional stopService: a new player
+     * may take ownership after this returns. The existing service observes IDLE.
+     */
+    internal suspend fun unloadIfRecording(recordingId: String): Boolean {
+        val runtime = delegate as? AndroidPlaybackController
+            ?: error("conditional unload requires the shared Android playback runtime")
+        return runtime.unloadIfRecording(recordingId)
+    }
+
     override suspend fun unload() {
         delegate.unload()
         PlaybackForegroundService.stop(appContext)

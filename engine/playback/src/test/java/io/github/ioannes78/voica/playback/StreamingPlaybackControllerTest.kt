@@ -318,6 +318,107 @@ class StreamingPlaybackControllerTest {
         } finally { controller.release() }
     }
 
+
+    @Test
+    fun invalidationAfterStartHookNeverStartsEvidenceAudio() = runTest {
+        val bytes = ByteArray(444)
+        val sink = FakeSink()
+        val handle = ByteArrayHandle(bytes)
+        var current = true
+        var checks = 0
+        val controller = StreamingPlaybackController(
+            sourceResolver = object : AudioSourceResolver {
+                override suspend fun resolvePlaybackSource(recordingId: String): PlaybackAudioSource {
+                    val source = FakeResolver(bytes).resolvePlaybackSource(recordingId)
+                    source.handle.close()
+                    return source.copy(handle = handle)
+                }
+            },
+            sinkFactory = PlaybackAudioSinkFactory { sink }, scope = this,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            assertTrue(!controller.playVerifiedEvidence(evidenceExpectation(bytes),
+                beforeStart = { current = false }) { checks++; current })
+            runCurrent()
+            assertEquals(4, checks)
+            assertEquals(0, sink.playCalls)
+            assertTrue(sink.writes.isEmpty())
+            assertTrue(sink.closed)
+            assertTrue(handle.closed)
+            assertEquals(PlaybackState.IDLE, controller.snapshot.value.state)
+        } finally { controller.release() }
+    }
+
+    @Test
+    fun queuedConditionalUnloadDoesNotStopReplacementRecording() = runTest {
+        val bytes = ByteArray(444)
+        val entered = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val sinks = mutableListOf<FakeSink>()
+        val controller = StreamingPlaybackController(
+            sourceResolver = object : AudioSourceResolver {
+                override suspend fun resolvePlaybackSource(recordingId: String): PlaybackAudioSource {
+                    if (recordingId == "replacement") { entered.complete(Unit); resume.await() }
+                    return FakeResolver(bytes).resolvePlaybackSource(recordingId)
+                }
+            },
+            sinkFactory = PlaybackAudioSinkFactory { FakeSink().also { sinks.add(it) } },
+            scope = this, ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            controller.load("target")
+            controller.play()
+            val replacement = launch { controller.load("replacement") }
+            entered.await()
+            val deletion = async { controller.unloadIfRecording("target") }
+            runCurrent()
+            assertTrue(!deletion.isCompleted)
+            resume.complete(Unit)
+            replacement.join()
+            assertTrue(!deletion.await())
+            assertEquals("replacement", controller.snapshot.value.recordingId)
+            assertEquals(PlaybackState.READY, controller.snapshot.value.state)
+            assertTrue(sinks[0].closed)
+            assertTrue(!sinks[1].closed)
+            controller.play()
+            assertEquals(1, sinks[1].playCalls)
+        } finally { resume.complete(Unit); controller.release() }
+    }
+
+    @Test
+    fun queuedConditionalUnloadClosesTargetInstalledByEvidenceTransaction() = runTest {
+        val bytes = ByteArray(444)
+        val entered = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val sink = FakeSink()
+        val controller = StreamingPlaybackController(
+            sourceResolver = FakeResolver(bytes), sinkFactory = PlaybackAudioSinkFactory { sink },
+            scope = this, ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            var checks = 0
+            val evidence = async {
+                controller.playVerifiedEvidence(evidenceExpectation(bytes)) {
+                    if (++checks == 3) { entered.complete(Unit); resume.await() }
+                    true
+                }
+            }
+            entered.await()
+            // At this point the target is not yet published in the snapshot.
+            assertTrue(controller.snapshot.value.recordingId != "recording-1")
+            val deletion = async { controller.unloadIfRecording("recording-1") }
+            runCurrent()
+            assertTrue(!deletion.isCompleted)
+            resume.complete(Unit)
+            assertTrue(evidence.await())
+            assertTrue(deletion.await())
+            assertTrue(sink.closed)
+            assertEquals(PlaybackState.IDLE, controller.snapshot.value.state)
+            assertTrue(!controller.unloadIfRecording("recording-1"))
+        } finally { resume.complete(Unit); controller.release() }
+    }
+
     private class FakeResolver(
         private val bytes: ByteArray,
         private val sampleCount: Long = 200L,
@@ -379,6 +480,7 @@ class StreamingPlaybackControllerTest {
 
     private class FakeSink : PlaybackAudioSink {
         var framePosition = 0L
+        var playCalls = 0
         var flushCount = 0
         var totalWrittenBytes = 0
         val writes = mutableListOf<ByteArray>()
@@ -387,7 +489,7 @@ class StreamingPlaybackControllerTest {
 
         override val underrunCount: Int = 0
 
-        override fun play() = Unit
+        override fun play() { playCalls++ }
         override fun pause() = Unit
 
         override fun flush() {

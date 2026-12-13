@@ -177,6 +177,15 @@ class AndroidPlaybackController(
         core.setSpeed(speed)
     }
 
+    /** Keep conditional session unload and focus cleanup inside the existing environment lock. */
+    suspend fun unloadIfRecording(recordingId: String): Boolean = environmentMutex.withLock {
+        if (released) return@withLock false
+        if (!core.unloadIfRecording(recordingId)) return@withLock false
+        focusPolicy.cancelResume()
+        audioFocus.abandon()
+        true
+    }
+
     override suspend fun unload() {
         environmentMutex.withLock {
             if (released) return

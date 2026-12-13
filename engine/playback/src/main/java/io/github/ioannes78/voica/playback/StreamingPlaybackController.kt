@@ -221,6 +221,9 @@ class StreamingPlaybackController(
                 discontinuityGeneration = discontinuity,
             ))
             beforeStart()
+            // The service start request may have crossed a source/focus
+            // invalidation. Recheck within this same transaction, before audio.
+            if (!requireCurrent()) return@withLock false
             currentCoroutineContext().ensureActive()
             sink.play()
             startWriterLocked(current)
@@ -321,6 +324,18 @@ class StreamingPlaybackController(
                 ),
             )
         }
+    }
+
+    /** Delete hooks must compare and unload under the same session lock.
+     * A queued delete must neither miss a newly installed target nor unload
+     * a different recording that won a concurrent load.
+     */
+    suspend fun unloadIfRecording(recordingId: String): Boolean = mutex.withLock {
+        require(recordingId.isNotBlank())
+        if (mutableSnapshot.value.state == PlaybackState.RELEASED ||
+            mutableSnapshot.value.recordingId != recordingId) return@withLock false
+        withContext(NonCancellable) { unloadLocked(nextState = PlaybackState.IDLE) }
+        true
     }
 
     override suspend fun unload() {
