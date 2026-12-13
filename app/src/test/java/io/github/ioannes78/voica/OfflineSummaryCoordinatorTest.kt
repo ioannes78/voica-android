@@ -2,6 +2,9 @@ package io.github.ioannes78.voica
 
 import io.github.ioannes78.voica.ai.AiSummaryResult
 import io.github.ioannes78.voica.ai.EvidenceSourceRef
+import io.github.ioannes78.voica.ai.OfflineQaFailureCode
+import io.github.ioannes78.voica.ai.OfflineQaRequest
+import io.github.ioannes78.voica.ai.OfflineQaSnapshot
 import io.github.ioannes78.voica.ai.OfflineSummaryFailureCode
 import io.github.ioannes78.voica.ai.StructuredTranscriptInput
 import io.github.ioannes78.voica.ai.StructuredTranscriptUnit
@@ -19,6 +22,7 @@ import io.github.ioannes78.voica.localllm.LocalLlmGenerationResult
 import io.github.ioannes78.voica.localllm.LocalLlmModelIdentity
 import io.github.ioannes78.voica.localllm.LocalLlmRuntimeConfig
 import io.github.ioannes78.voica.localllm.LocalLlmRuntimeException
+import io.github.ioannes78.voica.localllm.LocalLlmRuntimeState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineDispatcher
@@ -26,6 +30,8 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -787,6 +793,137 @@ class OfflineSummaryCoordinatorTest {
             assertEquals(null, admission.current())
         } finally {
             appScope.cancel()
+        }
+    }
+
+    // G08: deliberately return IDLE from the product state reader even while
+    // the other product is inside generation/cleanup. This is fault modeling
+    // of stale state publication, not reproduction of the native mutex race.
+    private fun qaGeneration(): LocalLlmGenerationResult {
+        val identity = modelIdentity()
+        val backend = LocalLlmBackendResolution(
+            LocalLlmBackendPolicy.CPU, LocalLlmBackend.CPU, "G08_FAKE_CPU",
+        )
+        return LocalLlmGenerationResult(
+            """{"schemaVersion":2,"status":"ANSWERED","reason":"NONE","claims":[{"text":"第一版计划周五发布。","evidenceIds":["S00001"]}]}""",
+            identity, backend, LocalLlmDiagnostics(
+                runtimeVersion = LiteRtLmRuntimeContract.RUNTIME_VERSION,
+                modelIdentity = identity,
+                backendResolution = backend,
+            ),
+        )
+    }
+
+    @Test fun sharedProductLeaseRejectsQaEvenIfRuntimeStateIsFalselyIdle() = runBlocking {
+        val scope = appScope()
+        val admission = OfflineAiTaskAdmission()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val snapshot = OfflineQaSnapshot.from(input())
+        val request = OfflineQaRequest(snapshot.source, "第一版计划")
+        var summaryCalls = 0
+        var qaReads = 0
+        var qaCalls = 0
+        val summary = coordinator(scope, FakePersistence(), taskAdmission = admission,
+            generateLocal = { _, _ ->
+                summaryCalls++
+                entered.complete(Unit)
+                release.await()
+                generation(validJson())
+            })
+        val qa = OfflineQaCoordinator(
+            admission = admission,
+            requireCurrent = { qaReads++; snapshot },
+            verifyModel = { modelIdentity() },
+            generate = { _, _ -> qaCalls++; qaGeneration() },
+            runtimeState = { LocalLlmRuntimeState.IDLE },
+            criticalTaskReason = { null },
+        )
+        try {
+            assertTrue(summary.start(RECORDING_ID) is OfflineSummaryStartOutcome.Started)
+            withTimeout(5000) { entered.await() }
+            val owner = checkNotNull(admission.current())
+            assertEquals(OfflineAiTaskAdmission.Kind.SUMMARY, owner.kind)
+            repeat(3) {
+                assertEquals(OfflineQaOutcome.Failed(OfflineQaFailureCode.RUNTIME_BUSY), qa.ask(request))
+                assertTrue(admission.current() === owner)
+            }
+            assertEquals(0, qaReads)
+            assertEquals(0, qaCalls)
+            release.complete(Unit)
+            assertEquals(OfflineSummaryRunPhase.COMPLETED, awaitTerminal(summary).phase)
+            withTimeout(5000) { while (admission.current() != null) kotlinx.coroutines.yield() }
+            assertTrue(qa.ask(request) is OfflineQaOutcome.Answer)
+            assertEquals(1, qaCalls)
+            assertEquals(1, summaryCalls)
+            assertEquals(null, admission.current())
+        } finally {
+            release.complete(Unit)
+            scope.cancel()
+        }
+    }
+
+    @Test fun sharedProductLeaseBlocksSummaryThroughQaCancellationCleanup() = runBlocking {
+        val scope = appScope()
+        val admission = OfflineAiTaskAdmission()
+        val entered = CompletableDeferred<Unit>()
+        val cleaning = CompletableDeferred<Unit>()
+        val finishCleanup = CompletableDeferred<Unit>()
+        val snapshot = OfflineQaSnapshot.from(input())
+        val request = OfflineQaRequest(snapshot.source, "第一版计划")
+        val persistence = FakePersistence()
+        var resolves = 0
+        var summaryCalls = 0
+        val summary = coordinator(scope, persistence, taskAdmission = admission,
+            resolveInput = { resolves++; input() },
+            generateLocal = { _, _ -> summaryCalls++; generation(validJson()) })
+        val qa = OfflineQaCoordinator(
+            admission = admission,
+            requireCurrent = { snapshot },
+            verifyModel = { modelIdentity() },
+            generate = { _, _ ->
+                try {
+                    entered.complete(Unit)
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) {
+                        cleaning.complete(Unit)
+                        finishCleanup.await()
+                    }
+                }
+            },
+            runtimeState = { LocalLlmRuntimeState.IDLE },
+            criticalTaskReason = { null },
+        )
+        val job = launch { qa.ask(request) }
+        try {
+            withTimeout(5000) { entered.await() }
+            val owner = checkNotNull(admission.current())
+            assertEquals(OfflineAiTaskAdmission.Kind.QA, owner.kind)
+            job.cancel()
+            withTimeout(5000) { cleaning.await() }
+            for (outcome in listOf(summary.start(RECORDING_ID), summary.resume(RECORDING_ID, "saved"))) {
+                assertTrue(outcome is OfflineSummaryStartOutcome.Rejected)
+                assertEquals(OfflineSummaryFailureCode.RUNTIME_BUSY,
+                    (outcome as OfflineSummaryStartOutcome.Rejected).code)
+            }
+            assertTrue(admission.current() === owner)
+            assertEquals(0, resolves)
+            assertEquals(0, summaryCalls)
+            assertTrue(persistence.transitions.isEmpty())
+            finishCleanup.complete(Unit)
+            withTimeout(5000) { job.join() }
+            assertTrue(job.isCancelled)
+            assertEquals(null, admission.current())
+            assertTrue(summary.start(RECORDING_ID) is OfflineSummaryStartOutcome.Started)
+            assertEquals(OfflineSummaryRunPhase.COMPLETED, awaitTerminal(summary).phase)
+            withTimeout(5000) { while (admission.current() != null) kotlinx.coroutines.yield() }
+            assertEquals(1, summaryCalls)
+            assertEquals(1, resolves)
+        } finally {
+            finishCleanup.complete(Unit)
+            job.cancelAndJoin()
+            scope.cancel()
         }
     }
 }
