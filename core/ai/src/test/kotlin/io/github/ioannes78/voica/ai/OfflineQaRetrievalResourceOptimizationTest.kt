@@ -251,4 +251,58 @@ class OfflineQaRetrievalResourceOptimizationTest {
             )
         }
     }
+
+    @Test fun optionalCandidateResourceDiagnostics() {
+        val helper = OfflineQaRankingCompetitionTest()
+        val packer = OfflineQaContextPacker()
+        val modes = linkedMapOf(
+            "baseline" to OfflineQaRetrieval(),
+            "rare_han" to OfflineQaRetrieval(OfflineQaRetrievalConfig(rareHanBackoff = true)),
+            "both" to OfflineQaRetrieval(OfflineQaRetrievalConfig(rareHanBackoff = true, intentReranking = true)),
+        )
+        for (size in listOf(100, 1000, 10000)) {
+            for (scenario in listOf("spare", "saturated")) {
+                val texts = List(size) { i ->
+                    when {
+                        i == 0 -> "苗圃灌溉计划待确认"
+                        i == 2 -> "苗圃灌溉安排在周三"
+                        i == size - 1 -> "苗木圃地灌水溉渠记录"
+                        scenario == "saturated" -> "苗圃灌溉记录编号" + i
+                        else -> "办公区域桌椅清点记录编号" + i
+                    }
+                }
+                val snapshot = helper.snapshot("r6e-$scenario-$size", texts)
+                val q = OfflineQaRequest(snapshot.source, "苗圃灌溉什么时候")
+                val original = modes.getValue("baseline").retrieve(q, snapshot)
+                val rare = modes.getValue("rare_han").retrieve(q, snapshot)
+                val both = modes.getValue("both").retrieve(q, snapshot)
+                val baseRefs = original.candidates.map { it.anchor.ref }
+                val rareRefs = rare.candidates.map { it.anchor.ref }
+                assertEquals(baseRefs, rareRefs.take(baseRefs.size))
+                assertEquals(rare.allowedRefs, both.allowedRefs)
+                if (scenario == "spare") {
+                    val added = snapshot.evidence.last().anchor.ref
+                    assertTrue(added !in original.allowedRefs)
+                    assertTrue(added in rare.allowedRefs)
+                } else assertEquals(12, baseRefs.size)
+                for ((mode, retrieval) in modes) {
+                    val expected = retrieval.retrieve(q, snapshot).candidates.map { it.anchor.ref }
+                    var sink: List<String> = emptyList()
+                    val measured = measure { sink = retrieval.retrieve(q, snapshot).candidates.map { it.anchor.ref } }
+                    assertEquals(expected, sink)
+                    assertTrue(expected.size <= 12)
+                    val result = retrieval.retrieve(q, snapshot)
+                    val packed = packer.pack(snapshot, result)
+                    assertTrue(packed is OfflineQaPackingResult.Ready)
+                    val ready = packed as OfflineQaPackingResult.Ready
+                    assertTrue(result.allowedRefs.containsAll(ready.context.allowedRefs))
+                    println("QA_R6_SCALE units=$size scenario=$scenario mode=$mode samples=5 " +
+                        "medianMs=" + "%.3f".format(Locale.ROOT, measured.medianMs) +
+                        " allocatedMedianBytes=" + (measured.medianAllocatedBytes?.toString() ?: "NA") +
+                        " candidates=" + expected.size + " packed=" + ready.context.allowedRefs.size)
+                }
+            }
+        }
+        // Host JVM diagnostics only, not a physical-device timing or peak memory gate.
+    }
 }

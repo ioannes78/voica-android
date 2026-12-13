@@ -5,6 +5,8 @@ data class OfflineQaRetrievalConfig(
     val neighborRadius: Int = 1,
     // R6C candidate: explicit opt-in for evaluation, not enabled by the app.
     val rareHanBackoff: Boolean = false,
+    // R6D2 candidate: explicit opt-in; default retrieval order stays unchanged.
+    val intentReranking: Boolean = false,
 ) {
     init {
         require(topK in 1..12)
@@ -83,7 +85,11 @@ class OfflineQaRetrieval(private val config: OfflineQaRetrievalConfig = OfflineQ
             OfflineQaRareHanBackoff.append(request.question, projected, selected, config.topK,
                 text = { it.direct.text }, ref = { it.evidence.anchor.ref })
         }
-        return OfflineQaContext(request, snapshot, selected.toList())
+        val refs = selected.toList()
+        val ordered = if (config.intentReranking && followUp == OfflineQaFollowUp.Standalone) {
+            OfflineQaIntentReranker.reorder(request.question, snapshot, refs)
+        } else refs
+        return OfflineQaContext(request, snapshot, ordered)
     }
 
     private fun insertTopK(seeds: MutableList<Scored>, candidate: Scored) {

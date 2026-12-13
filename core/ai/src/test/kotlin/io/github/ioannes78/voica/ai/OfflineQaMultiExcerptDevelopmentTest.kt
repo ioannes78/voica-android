@@ -623,4 +623,59 @@ class OfflineQaMultiExcerptDevelopmentTest {
         assertFalse(hasIntentCue(topic, Intent.DATE, "停车场安排在五月十二日"))
         assertFalse(hasIntentCue(topic, Intent.DATE, "展览安排在五月十二日，日期待确认"))
     }
+
+    @Test fun implementedIntentRerankerMatchesProbeOnDevelopment() {
+        val baseline = OfflineQaRetrieval(OfflineQaRetrievalConfig(rareHanBackoff = true))
+        val enabled = OfflineQaRetrieval(OfflineQaRetrievalConfig(rareHanBackoff = true, intentReranking = true))
+        for ((dataset, cases) in broaderDevelopment()) {
+            var reordered = 0
+            var top1Gained = 0
+            var top1Lost = 0
+            var packedLost = 0
+            for (c in cases) {
+                val base = baseline.retrieve(c.request, c.snapshot)
+                val expected = rerank(c, base.candidates.map { it.anchor.ref }, RankProbe.CUE_BUMP_4)
+                val result = enabled.retrieve(c.request, c.snapshot)
+                val refs = result.candidates.map { it.anchor.ref }
+                assertEquals(c.id, expected, refs)
+                assertEquals(c.id, base.allowedRefs, result.allowedRefs)
+                assertEquals(c.id, refs, enabled.retrieve(c.request, c.snapshot).candidates.map { it.anchor.ref })
+                result.candidates.forEach { assertEquals(c.id, c.snapshot.resolve(it.anchor.ref), it) }
+                if (base.candidates != result.candidates) reordered++
+                if (base.candidates.firstOrNull()?.anchor?.ref !in c.gold && refs.firstOrNull() in c.gold) top1Gained++
+                if (base.candidates.firstOrNull()?.anchor?.ref in c.gold && refs.firstOrNull() !in c.gold) top1Lost++
+                val before = packer.pack(c.snapshot, base)
+                val after = packer.pack(c.snapshot, result)
+                assertTrue(c.id, after != OfflineQaPackingResult.BudgetExceeded)
+                val beforeRefs = (before as? OfflineQaPackingResult.Ready)?.context?.allowedRefs.orEmpty()
+                val afterRefs = (after as? OfflineQaPackingResult.Ready)?.context?.allowedRefs.orEmpty()
+                packedLost += c.gold.count { it in beforeRefs && it !in afterRefs }
+            }
+            assertEquals(0, top1Lost)
+            assertEquals(0, packedLost)
+            println("QA_R6_RANK dataset=$dataset probe=IMPLEMENTED_CUE_BUMP_4 cases=" + cases.size +
+                " exactOrder=true reordered=$reordered top1Gained=$top1Gained top1Lost=$top1Lost packedLost=$packedLost")
+        }
+    }
+
+    @Test fun intentCandidatePreservesResolvedHistoryScopeAndDefault() {
+        val helper = OfflineQaRetrievalTest()
+        val s = helper.snapshot("苗圃灌溉计划待确认", "苗圃灌溉安排在周三",
+            "苗圃灌溉安排在周四", "仓库搬迁安排在周五")
+        val h = helper.history(s, OfflineQaClaim("苗圃灌溉", listOf("S00001")))
+        val baseline = OfflineQaRetrieval(OfflineQaRetrievalConfig(rareHanBackoff = true))
+        val enabled = OfflineQaRetrieval(OfflineQaRetrievalConfig(rareHanBackoff = true, intentReranking = true))
+        for (query in listOf("那项什么时候完成", "第一项什么时候安排", "第五项什么时候安排")) {
+            val q = OfflineQaRequest(s.source, query)
+            assertEquals(query, baseline.retrieve(q, s, h).candidates, enabled.retrieve(q, s, h).candidates)
+            assertEquals(query, baseline.retrieve(q, s).candidates, enabled.retrieve(q, s).candidates)
+        }
+        val scoped = OfflineQaRequest(s.source, "苗圃灌溉什么时候安排", speakerId = "a",
+            sampleRange = OfflineQaSampleRange(0, 300))
+        assertEquals(setOf("S00001", "S00003"), enabled.retrieve(scoped, s).allowedRefs)
+        assertEquals("S00003", enabled.retrieve(scoped, s).candidates.first().anchor.ref)
+        val q = OfflineQaRequest(s.source, "苗圃灌溉什么时候安排")
+        assertEquals(OfflineQaRetrieval().retrieve(q, s).candidates,
+            OfflineQaRetrieval(OfflineQaRetrievalConfig(intentReranking = false)).retrieve(q, s).candidates)
+    }
 }
