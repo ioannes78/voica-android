@@ -532,4 +532,101 @@ class OfflineQaSemanticBoundaryTest {
             qualifierProbe("冷却阀发现渗漏。", listOf("S99999"), c))
         println("QA_G03_QUAL controls=12 expectedUndetermined=12")
     }
+
+    // G03E: explicit replacement only. Text order alone never establishes
+    // authority or time. Require both cited clauses and an exact old/new
+    // binding of one named field, with the explicit "以更正为准" marker.
+    private enum class RevisionVerdict { CURRENT_FORM, SUPERSEDED_FORM, UNDETERMINED }
+    private val oldRevision = Regex("^原通知[:：]([\\p{IsHan}]{2,12})为([\\p{IsHan}]{2,12})$")
+    private val newRevision = Regex("^更正通知[:：]([\\p{IsHan}]{2,12})为([\\p{IsHan}]{2,12})[，,]以更正为准$")
+    private val revisionClaim = Regex("^([\\p{IsHan}]{2,12})为([\\p{IsHan}]{2,12})$")
+    private fun revisionProbe(text: String, refs: List<String>, c: OfflineQaContext): RevisionVerdict {
+        val unknown = RevisionVerdict.UNDETERMINED
+        if (error(text, refs, c) != null) return unknown
+        val cited = c.candidates.filter { it.anchor.ref in refs }
+        // Do not infer current truth from a selected subset of available context.
+        if (cited.size != c.candidates.size || cited.size !in 1..2) return unknown
+        val clauses = cited.flatMap { it.excerpt.trim().trimEnd('。').split('。', '\n') }
+            .map { literal(it) }
+        if (clauses.size != 2) return unknown
+        val old = clauses.mapNotNull { oldRevision.matchEntire(it) }.singleOrNull() ?: return unknown
+        val new = clauses.mapNotNull { newRevision.matchEntire(it) }.singleOrNull() ?: return unknown
+        val claim = revisionClaim.matchEntire(literal(text)) ?: return unknown
+        val (field, previous) = old.destructured
+        val (newField, current) = new.destructured
+        val (claimField, value) = claim.destructured
+        if (listOf(field, previous, newField, current, claimField, value).any {
+                complexQualifier.containsMatchIn(it)
+            }) return unknown
+        if (field != newField || field != claimField || previous == current) return unknown
+        return when (value) {
+            current -> RevisionVerdict.CURRENT_FORM
+            previous -> RevisionVerdict.SUPERSEDED_FORM
+            else -> unknown
+        }
+    }
+
+    private val revisionCases = listOf(
+        PairCase("qe01", "contradiction", listOf("原通知：集合地点为东门。", "更正通知：集合地点为西门，以更正为准。"),
+            "集合地点为西门。", "集合地点为东门。"),
+        PairCase("qe02", "contradiction", listOf("更正通知：接待地点为大厅，以更正为准。", "原通知：接待地点为前台。"),
+            "接待地点为大厅。", "接待地点为前台。"),
+        PairCase("qe03", "contradiction", listOf("原通知：交接班次为早班。更正通知：交接班次为晚班，以更正为准。"),
+            "交接班次为晚班。", "交接班次为早班。"),
+        PairCase("qe04", "contradiction", listOf("原通知：培训地点为礼堂。", "更正通知：培训地点为教室，以更正为准。"),
+            "培训地点为教室。", "培训地点为礼堂。"),
+    )
+
+    @Test fun revisionProbeReportsExplicitReplacementCoverage() {
+        for ((split, cases) in listOf("original" to pairs.filter { it.category == "contradiction" },
+            "challenge" to challenge.filter { it.category == "contradiction" },
+            "new_revision" to revisionCases)) {
+            val good = mutableListOf<RevisionVerdict>()
+            val bad = mutableListOf<RevisionVerdict>()
+            for (p in cases) {
+                val c = context(p.id, p.evidence, "请说明目前有效的事实")
+                val refs = c.candidates.map { it.anchor.ref }
+                good += revisionProbe(p.supported, refs, c)
+                bad += revisionProbe(p.unsupported, refs, c)
+            }
+            fun counts(v: List<RevisionVerdict>) = RevisionVerdict.entries.joinToString(" ") {
+                it.name.lowercase() + "=" + v.count { x -> x == it }
+            }
+            println("QA_G03_REVISION split=$split pairs=" + cases.size + " label=supported " + counts(good))
+            println("QA_G03_REVISION split=$split pairs=" + cases.size + " label=unsupported " + counts(bad))
+            assertFalse(RevisionVerdict.SUPERSEDED_FORM in good)
+            assertFalse(RevisionVerdict.CURRENT_FORM in bad)
+            if (split == "new_revision") {
+                assertTrue(good.all { it == RevisionVerdict.CURRENT_FORM })
+                assertTrue(bad.all { it == RevisionVerdict.SUPERSEDED_FORM })
+            } else assertTrue((good + bad).all { it == RevisionVerdict.UNDETERMINED })
+        }
+    }
+
+    @Test fun revisionProbeAbstainsWithoutExplicitScopedReplacement() {
+        val original = "原通知：集合地点为东门。"
+        val correction = "更正通知：集合地点为西门，以更正为准。"
+        val samples = listOf(
+            listOf("集合地点为东门。", "集合地点为西门。") to "集合地点为西门。",
+            listOf(original, "更正通知：集合地点为西门。") to "集合地点为西门。",
+            listOf(original, "更正通知：培训地点为西门，以更正为准。") to "集合地点为西门。",
+            listOf(original, correction, "更正通知：集合地点为南门，以更正为准。") to "集合地点为西门。",
+            listOf(original, correction) to "集合地点为南门。",
+            listOf(original, correction) to "培训地点为西门。",
+            listOf(original, "更正通知：集合地点为东门，以更正为准。") to "集合地点为东门。",
+            listOf(original, "若复核通过，更正通知：集合地点为西门，以更正为准。") to "集合地点为西门。",
+            listOf(original, correction + "更正通知尚待确认。") to "集合地点为西门。",
+            listOf(correction) to "集合地点为西门。",
+        )
+        for ((i, sample) in samples.withIndex()) {
+            val (evidence, claim) = sample
+            val c = context("revision-unknown-$i", evidence, "请说明目前有效的事实")
+            assertEquals("case $i", RevisionVerdict.UNDETERMINED,
+                revisionProbe(claim, c.candidates.map { it.anchor.ref }, c))
+        }
+        val c = context("revision-scope", listOf(original, correction), "请说明目前有效的事实")
+        assertEquals(RevisionVerdict.UNDETERMINED, revisionProbe("集合地点为东门。", listOf("S00001"), c))
+        assertEquals(RevisionVerdict.UNDETERMINED, revisionProbe("集合地点为西门。", listOf("S99999"), c))
+        println("QA_G03_REVISION controls=12 expectedUndetermined=12")
+    }
 }
