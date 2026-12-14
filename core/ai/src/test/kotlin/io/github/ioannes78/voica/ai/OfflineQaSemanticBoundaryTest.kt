@@ -236,4 +236,139 @@ class OfflineQaSemanticBoundaryTest {
             assertFalse(accepts(probe, "费用60元。", refs, numeric))
         }
     }
+
+    // Test-only G03C. A MATCH is literal tuple agreement, NOT proof of
+    // entailment. UNDETERMINED is deliberately neither approval nor rejection.
+    private enum class Binding { MATCH, MISMATCH, UNDETERMINED }
+    private data class Fact(val subject: String, val predicate: String, val value: String)
+    private val exclusions = Regex("不|未|无|没有|禁止|仅|只|如果|若|须|必须|才|预计|拟|待|可能|据说|传闻|取消|撤销|更正|旧|此前|最新|曾|原先|上限|下限|至少|至多|约|分别|共同|协助|或|以及|并|[、：:\"“”「」『』()（）]")
+    private val directOwner = Regex("^([\\p{IsHan}]{2,12})负责([\\p{IsHan}]{2,16})$")
+    private val inverseOwner = Regex("^([\\p{IsHan}]{2,16})由([\\p{IsHan}]{2,12})负责$")
+    private val quantity = Regex("^([\\p{IsHan}]{2,12}?)(存货|库存|耗电|产量|容量|费用|重量|长度|数量)([0-9]+(?:\\.[0-9]+)?)(箱|度|件|台|升|元|公斤|千克|米|厘米|毫米|万元)$")
+
+    private fun parseFact(text: String): Fact? {
+        val s = literal(text)
+        if (exclusions.containsMatchIn(s)) return null
+        directOwner.matchEntire(s)?.let {
+            val (owner, action) = it.destructured
+            if ("负责" in owner || "负责" in action || "由" in owner || "由" in action ||
+                "和" in owner || "与" in owner || "和" in action || "与" in action) return null
+            return Fact(owner, "负责", action)
+        }
+        inverseOwner.matchEntire(s)?.let {
+            val (action, owner) = it.destructured
+            if ("负责" in owner || "负责" in action || "由" in owner || "由" in action ||
+                "和" in owner || "与" in owner || "和" in action || "与" in action) return null
+            return Fact(owner, "负责", action)
+        }
+        quantity.matchEntire(s)?.let {
+            val (subject, predicate, number, unit) = it.destructured
+            if ("和" in subject || "与" in subject) return null
+            // Same unit only. Do not infer conversions, times, totals or
+            // decimal magnitude across ambiguous quantities.
+            val canonical = number.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString() ?: return null
+            return Fact(subject, predicate, canonical + "|" + unit)
+        }
+        return null
+    }
+
+    private fun bind(text: String, refs: List<String>, c: OfflineQaContext): Binding {
+        if (error(text, refs, c) != null) return Binding.UNDETERMINED
+        val claim = parseFact(text) ?: return Binding.UNDETERMINED
+        val cited = c.candidates.filter { it.anchor.ref in refs }
+        if (cited.isEmpty()) return Binding.UNDETERMINED
+        val facts = mutableListOf<Fact>()
+        // Entire cited context must be parseable by this narrow grammar.
+        // Never discard an unparsed clause or join fragments across excerpts.
+        for (e in cited) {
+            val excerpt = literal(e.excerpt)
+            if (exclusions.containsMatchIn(excerpt)) return Binding.UNDETERMINED
+            val clauses = excerpt.split('，', ',', '。', '；', ';', '\n').map { it.trim() }
+            if (clauses.any { it.isEmpty() }) return Binding.UNDETERMINED
+            for (clause in clauses) facts += parseFact(clause) ?: return Binding.UNDETERMINED
+        }
+        // Multiple responsibility assignments may be concurrent and multiple
+        // numeric values may refer to different times. Do not resolve them.
+        val related = if (claim.predicate == "负责") {
+            facts.filter { it.predicate == "负责" && it.value == claim.value }
+        } else {
+            facts.filter { it.subject == claim.subject && it.predicate == claim.predicate }
+        }.distinct()
+        if (related.size != 1) return Binding.UNDETERMINED
+        return if (related.single() == claim) Binding.MATCH
+        else if (claim.predicate == "负责") Binding.MISMATCH
+        else if (related.single().value.substringAfter('|') == claim.value.substringAfter('|')) Binding.MISMATCH
+        else Binding.UNDETERMINED
+    }
+
+    private val bindingCases = listOf(
+        PairCase("bc01", "owner", listOf("沈师傅负责巡检，魏师傅负责清洁。"),
+            "巡检由沈师傅负责。", "魏师傅负责巡检。"),
+        PairCase("bc02", "owner", listOf("赵工负责布线。", "孙工负责测量。"),
+            "赵工负责布线。", "孙工负责布线。"),
+        PairCase("bc03", "owner", listOf("邓工负责点检，冯工负责包装。"),
+            "包装由冯工负责。", "点检由冯工负责。"),
+        PairCase("bc04", "quantity", listOf("东库存货40箱，西库存货70箱。"),
+            "西库存货70箱。", "西库存货40箱。"),
+        PairCase("bc05", "quantity", listOf("甲线耗电30度。", "乙线耗电45度。"),
+            "甲线耗电30度。", "乙线耗电30度。"),
+        PairCase("bc06", "quantity", listOf("甲罐容量25升，乙罐容量40升。"),
+            "甲罐容量25.0升。", "甲罐容量40升。"),
+    )
+
+    @Test fun compareFactBindingOnExistingAttributionAndNewPairs() {
+        val original = pairs.filter { it.category == "attribution" }
+        val priorChallenge = challenge.filter { it.category == "attribution" }
+        assertEquals(6, bindingCases.size)
+        for ((split, cases) in listOf("original_attribution" to original,
+            "challenge_attribution" to priorChallenge, "new_binding" to bindingCases)) {
+            val supported = mutableListOf<Binding>()
+            val unsupported = mutableListOf<Binding>()
+            for (p in cases) {
+                val c = context(p.id, p.evidence)
+                val refs = c.candidates.map { it.anchor.ref }
+                supported += bind(p.supported, refs, c)
+                unsupported += bind(p.unsupported, refs, c)
+            }
+            fun counts(values: List<Binding>) = Binding.entries.joinToString(" ") {
+                it.name.lowercase() + "=" + values.count { v -> v == it }
+            }
+            println("QA_G03_BIND split=$split pairs=" + cases.size +
+                " label=supported " + counts(supported))
+            println("QA_G03_BIND split=$split pairs=" + cases.size +
+                " label=unsupported " + counts(unsupported))
+            // Prospective narrow-grammar development contract only.
+            assertFalse(Binding.MISMATCH in supported)
+            assertFalse(Binding.MATCH in unsupported)
+            if (split == "new_binding") {
+                assertEquals(cases.size, supported.count { it == Binding.MATCH })
+                assertEquals(cases.size, unsupported.count { it == Binding.MISMATCH })
+            }
+        }
+    }
+
+    @Test fun bindingAbstainsOnAmbiguityScopeAndUnparsedContext() {
+        val samples = listOf(
+            listOf("若验收通过，沈师傅负责巡检。") to "沈师傅负责巡检。",
+            listOf("沈师傅不负责巡检。") to "沈师傅负责巡检。",
+            listOf("沈师傅负责巡检。", "此前安排已撤销。") to "沈师傅负责巡检。",
+            listOf("沈师傅负责巡检，魏师傅负责巡检。") to "沈师傅负责巡检。",
+            listOf("东库存货40箱，东库存货70箱。") to "东库存货40箱。",
+            listOf("东库存货40箱。", "西库存货70箱。") to "南库存货40箱。",
+            listOf("东库存货40箱。", "设备正在清洁。") to "东库存货40箱。",
+            listOf("甲罐容量25升，乙罐容量25升。") to "甲罐容量25元。",
+            listOf("沈师傅和魏师傅负责巡检。") to "沈师傅负责巡检。",
+            listOf("沈师傅负责巡检。") to "沈师傅负责清洁。",
+        )
+        for ((i, sample) in samples.withIndex()) {
+            val (evidence, claim) = sample
+            val c = context("binding-abstain-$i", evidence)
+            assertEquals("case $i", Binding.UNDETERMINED,
+                bind(claim, c.candidates.map { it.anchor.ref }, c))
+        }
+        val c = context("binding-cited-only", listOf("沈师傅负责巡检。", "魏师傅负责清洁。"))
+        assertEquals(Binding.UNDETERMINED, bind("魏师傅负责清洁。", listOf("S00001"), c))
+        assertEquals(Binding.UNDETERMINED, bind("沈师傅负责巡检。", listOf("S99999"), c))
+        println("QA_G03_BIND controls=12 expectedUndetermined=12")
+    }
 }
