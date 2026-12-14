@@ -640,4 +640,116 @@ class OfflineQaSemanticBoundaryTest {
         assertEquals(RevisionVerdict.UNDETERMINED, revisionProbe("集合地点为西门。", listOf("S99999"), c))
         println("QA_G03_REVISION controls=14 expectedUndetermined=14")
     }
+
+    // G03F: explicitly named same-metric comparison of two complete
+    // cited excerpts. No arithmetic totals, unit conversion, or temporal
+    // alignment inference. A result describes parsed quantities only.
+    private enum class RelationVerdict { MATCH, DIRECTION_MISMATCH, UNDETERMINED }
+    private val comparison = Regex("^([\\p{IsHan}]{2,12}?)(存货|库存|耗电|产量|容量|费用|重量|长度|数量)(大于|小于|等于)([\\p{IsHan}]{2,12}?)(存货|库存|耗电|产量|容量|费用|重量|长度|数量)$")
+
+    private fun relationProbe(text: String, refs: List<String>, c: OfflineQaContext): RelationVerdict {
+        val unknown = RelationVerdict.UNDETERMINED
+        if (error(text, refs, c) != null) return unknown
+        val claim = literal(text)
+        if (complexQualifier.containsMatchIn(claim) || exclusions.containsMatchIn(claim)) return unknown
+        val (left, metric, direction, right, rightMetric) =
+            comparison.matchEntire(claim)?.destructured ?: return unknown
+        if (left == right || metric != rightMetric) return unknown
+        val cited = c.candidates.filter { it.anchor.ref in refs }
+        if (cited.size != 2 || cited.size != c.candidates.size) return unknown
+        val facts = cited.map {
+            val excerpt = literal(it.excerpt)
+            if (complexQualifier.containsMatchIn(excerpt)) return unknown
+            parseFact(excerpt) ?: return unknown
+        }
+        if (facts.any { it.predicate != metric }) return unknown
+        val a = facts.singleOrNull { it.subject == left } ?: return unknown
+        val b = facts.singleOrNull { it.subject == right } ?: return unknown
+        val unit = a.value.substringAfter('|', "")
+        if (unit.isEmpty() || unit != b.value.substringAfter('|', "")) return unknown
+        val av = a.value.substringBefore('|').toBigDecimalOrNull() ?: return unknown
+        val bv = b.value.substringBefore('|').toBigDecimalOrNull() ?: return unknown
+        val cmp = av.compareTo(bv)
+        val matches = when (direction) {
+            "大于" -> cmp > 0
+            "小于" -> cmp < 0
+            "等于" -> cmp == 0
+            else -> return unknown
+        }
+        return if (matches) RelationVerdict.MATCH else RelationVerdict.DIRECTION_MISMATCH
+    }
+
+    private val relationCases = listOf(
+        PairCase("qf01", "comparison", listOf("东区容量50升。", "西区容量80升。"),
+            "西区容量大于东区容量。", "东区容量大于西区容量。"),
+        PairCase("qf02", "comparison", listOf("北库存货70箱。", "南库存货40箱。"),
+            "南库存货小于北库存货。", "南库存货大于北库存货。"),
+        PairCase("qf03", "comparison", listOf("乙线产量30件。", "甲线产量30件。"),
+            "甲线产量等于乙线产量。", "甲线产量大于乙线产量。"),
+        PairCase("qf04", "comparison", listOf("甲罐容量25.5升。", "乙罐容量25.05升。"),
+            "甲罐容量大于乙罐容量。", "甲罐容量等于乙罐容量。"),
+        PairCase("qf05", "comparison", listOf("甲组费用90元。", "乙组费用120元。"),
+            "甲组费用小于乙组费用。", "甲组费用等于乙组费用。"),
+        PairCase("qf06", "comparison", listOf("甲件重量2.00公斤。", "乙件重量2公斤。"),
+            "乙件重量等于甲件重量。", "乙件重量小于甲件重量。"),
+    )
+
+    @Test fun crossExcerptComparisonReportsBoundedCoverage() {
+        for ((split, cases) in listOf("original" to pairs.filter { it.category == "relation" },
+            "challenge" to challenge.filter { it.category == "relation" },
+            "new_relation" to relationCases)) {
+            val good = mutableListOf<RelationVerdict>()
+            val bad = mutableListOf<RelationVerdict>()
+            for (p in cases) {
+                val c = context(p.id, p.evidence)
+                val refs = c.candidates.map { it.anchor.ref }
+                val g = relationProbe(p.supported, refs, c)
+                val b = relationProbe(p.unsupported, refs, c)
+                good += g
+                bad += b
+                if (split == "new_relation") {
+                    assertEquals("case ${p.id} supported codec=${error(p.supported, refs, c)}", RelationVerdict.MATCH, g)
+                    assertEquals("case ${p.id} unsupported codec=${error(p.unsupported, refs, c)}", RelationVerdict.DIRECTION_MISMATCH, b)
+                }
+            }
+            fun counts(v: List<RelationVerdict>) = RelationVerdict.entries.joinToString(" ") {
+                it.name.lowercase() + "=" + v.count { x -> x == it }
+            }
+            println("QA_G03_RELATION split=$split pairs=" + cases.size + " label=supported " + counts(good))
+            println("QA_G03_RELATION split=$split pairs=" + cases.size + " label=unsupported " + counts(bad))
+            assertFalse(RelationVerdict.DIRECTION_MISMATCH in good)
+            assertFalse(RelationVerdict.MATCH in bad)
+            if (split != "new_relation") assertTrue((good + bad).all { it == RelationVerdict.UNDETERMINED })
+        }
+    }
+
+    @Test fun crossExcerptComparisonAbstainsOnUnmatchedScopeAndAmbiguity() {
+        val a = "东区容量50升。"
+        val b = "西区容量80升。"
+        val claim = "西区容量大于东区容量。"
+        val samples = listOf(
+            listOf(a, "西区容量80毫升。") to claim,
+            listOf(a, "西区重量80公斤。") to claim,
+            listOf(a, b, "西区容量40升。") to claim,
+            listOf(a, "预计西区容量80升。") to claim,
+            listOf(a, "西区容量上限80升。") to claim,
+            listOf(a, "昨日西区容量80升。") to claim,
+            listOf(a, b) to "南区容量大于东区容量。",
+            listOf(a, b) to "东区容量等于东区容量。",
+            listOf(a + b) to claim,
+            listOf(a, b) to "西区容量大于东区重量。",
+            listOf(a, b) to "西区容量比东区容量大。",
+            listOf(a, b) to "西区容量与东区容量合计130升。",
+        )
+        for ((i, sample) in samples.withIndex()) {
+            val (evidence, text) = sample
+            val c = context("relation-unknown-$i", evidence)
+            assertEquals("case $i", RelationVerdict.UNDETERMINED,
+                relationProbe(text, c.candidates.map { it.anchor.ref }, c))
+        }
+        val c = context("relation-scope", listOf(a, b))
+        assertEquals(RelationVerdict.UNDETERMINED, relationProbe(claim, listOf("S00001"), c))
+        assertEquals(RelationVerdict.UNDETERMINED, relationProbe(claim, listOf("S99999"), c))
+        println("QA_G03_RELATION controls=14 expectedUndetermined=14")
+    }
 }
