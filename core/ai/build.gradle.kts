@@ -40,6 +40,8 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
                     listOf("QA_R6 ", "QA_R6_CASE ", "QA_R6_PROBE ", "QA_R6_PLACEMENT ", "QA_R6_RANK ")
                 "io.github.ioannes78.voica.ai.OfflineQaR6AcceptanceTest" ->
                     listOf("QA_R6_GATE ", "QA_R6_GATE_DELTA ", "QA_R6_GATE_DECISION ")
+                "io.github.ioannes78.voica.ai.OfflineQaSemanticBoundaryTest" ->
+                    listOf("QA_G03 ")
                 else -> emptyList()
             }
             event.message.lineSequence()
