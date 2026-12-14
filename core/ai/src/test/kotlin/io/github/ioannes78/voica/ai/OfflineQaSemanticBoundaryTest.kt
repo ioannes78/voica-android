@@ -371,4 +371,165 @@ class OfflineQaSemanticBoundaryTest {
         assertEquals(Binding.UNDETERMINED, bind("沈师傅负责巡检。", listOf("S99999"), c))
         println("QA_G03_BIND controls=12 expectedUndetermined=12")
     }
+
+    // G03D: test-only, bounded qualifier-preservation diagnostic. A risk
+    // indicates a literal qualifier loss, not general semantic contradiction.
+    private enum class QualifierVerdict { PRESERVED, POLARITY_CONFLICT, QUALIFIER_LOSS_RISK, UNDETERMINED }
+    private data class Qualified(val kind: String, val body: String, val qualifier: String)
+    private val observation = Regex("^([\\p{IsHan}]{2,14}?)(没有发现|未发现|发现)([\\p{IsHan}]{2,12})$")
+    private val completion = Regex("^([\\p{IsHan}]{2,14}?)(尚未|未|已经|已)(通过验收|完成调试|完成检查|完成校验|修复)$")
+    private val permission = Regex("^(禁止|不允许|允许)([\\p{IsHan}]{2,20})$")
+    private val necessary = Regex("^只有([\\p{IsHan}]{2,20})后才(允许|可)([\\p{IsHan}]{2,16})$")
+    private val conditional = Regex("^(?:如果|若)([\\p{IsHan}]{2,20})[，,](?:就|则)([\\p{IsHan}]{2,20})$")
+    private val forecast = Regex("^预计([\\p{IsHan}]{2,24})$")
+    private val simpleBody = Regex("^[\\p{IsHan}]{2,30}$")
+    private val complexQualifier = Regex("不|未|无|没有|禁止|仅|只|如果|若|须|必须|才|预计|拟|待|可能|据说|传闻|取消|撤销|更正|旧|此前|最新|曾|原先|分别|共同|或|以及|并|和|与|但是|然而|除非|否则|之前|之后|期间|[、：:\"“”「」『』()（）]")
+
+    private fun qualified(text: String): Qualified? {
+        val s = literal(text)
+        fun clean(vararg parts: String) = parts.all {
+            simpleBody.matches(it) && !complexQualifier.containsMatchIn(it)
+        }
+        observation.matchEntire(s)?.let {
+            val (subject, marker, target) = it.destructured
+            if (!clean(subject, target)) return null
+            return Qualified("polarity", subject + "发现" + target,
+                if (marker == "发现") "positive" else "negative")
+        }
+        completion.matchEntire(s)?.let {
+            val (subject, marker, action) = it.destructured
+            if (!clean(subject, action)) return null
+            return Qualified("polarity", subject + action,
+                if (marker == "已" || marker == "已经") "positive" else "negative")
+        }
+        necessary.matchEntire(s)?.let {
+            val (condition, _, action) = it.destructured
+            if (!clean(condition, action)) return null
+            return Qualified("necessary", "允许" + action, condition)
+        }
+        conditional.matchEntire(s)?.let {
+            val (condition, action) = it.destructured
+            if (!clean(condition, action)) return null
+            return Qualified("conditional", action, condition)
+        }
+        permission.matchEntire(s)?.let {
+            val (marker, action) = it.destructured
+            if (!clean(action)) return null
+            return Qualified("polarity", "允许" + action,
+                if (marker == "允许") "positive" else "negative")
+        }
+        forecast.matchEntire(s)?.let {
+            val action = it.groupValues[1]
+            if (!clean(action)) return null
+            return Qualified("forecast", action, "预计")
+        }
+        return null
+    }
+
+    private fun qualifierProbe(text: String, refs: List<String>, c: OfflineQaContext): QualifierVerdict {
+        val unknown = QualifierVerdict.UNDETERMINED
+        if (error(text, refs, c) != null) return unknown
+        val cited = c.candidates.filter { it.anchor.ref in refs }
+        // Deliberately require one entire cited excerpt, not an isolated
+        // fragment from a compound sentence or a selected conflicting source.
+        if (cited.size != 1) return unknown
+        val source = literal(cited.single().excerpt)
+        val claim = literal(text)
+        val evidence = qualified(source) ?: return unknown
+        val candidate = qualified(claim)
+        if (candidate == evidence) return QualifierVerdict.PRESERVED
+        if (evidence.kind == "polarity" && candidate?.kind == "polarity" &&
+            evidence.body == candidate.body && evidence.qualifier != candidate.qualifier) {
+            return QualifierVerdict.POLARITY_CONFLICT
+        }
+        if (evidence.kind in setOf("necessary", "conditional", "forecast") &&
+            claim == evidence.body) return QualifierVerdict.QUALIFIER_LOSS_RISK
+        return unknown
+    }
+
+    private val qualifierCases = listOf(
+        PairCase("qd01", "polarity", listOf("冷却阀未发现渗漏。"),
+            "冷却阀没有发现渗漏。", "冷却阀发现渗漏。"),
+        PairCase("qd02", "polarity", listOf("样机尚未完成调试。"),
+            "样机未完成调试。", "样机已经完成调试。"),
+        PairCase("qd03", "polarity", listOf("禁止开启侧门。"),
+            "不允许开启侧门。", "允许开启侧门。"),
+        PairCase("qd04", "condition", listOf("只有审核通过后才允许入库。"),
+            "只有审核通过后才可入库。", "允许入库。"),
+        PairCase("qd05", "condition", listOf("如果水位恢复，就安排试车。"),
+            "若水位恢复，则安排试车。", "安排试车。"),
+        PairCase("qd06", "modality", listOf("预计周末提交图纸。"),
+            "预计周末提交图纸。", "周末提交图纸。"),
+        PairCase("qd07", "modality", listOf("预计明天完成测量。"),
+            "预计明天完成测量。", "明天完成测量。"),
+        PairCase("qd08", "contradiction", listOf("样机已经完成调试。", "样机尚未完成调试。"),
+            "样机尚未完成调试。", "样机已经完成调试。"),
+        PairCase("qd09", "contradiction", listOf("安排试车。上述安排已撤销。"),
+            "上述安排已撤销。", "安排试车。"),
+    )
+
+    @Test fun qualifierProbeReportsBoundedCoverageAcrossDevelopmentSplits() {
+        val categories = setOf("polarity", "condition", "modality", "contradiction")
+        assertEquals(9, qualifierCases.size)
+        for ((split, cases) in listOf("original" to pairs.filter { it.category in categories },
+            "challenge" to challenge.filter { it.category in categories }, "new_qualifier" to qualifierCases)) {
+            for ((category, group) in cases.groupBy { it.category }) {
+                val good = mutableListOf<QualifierVerdict>()
+                val bad = mutableListOf<QualifierVerdict>()
+                for (p in group) {
+                    val c = context(p.id, p.evidence)
+                    val refs = c.candidates.map { it.anchor.ref }
+                    good += qualifierProbe(p.supported, refs, c)
+                    bad += qualifierProbe(p.unsupported, refs, c)
+                }
+                fun counts(values: List<QualifierVerdict>) = QualifierVerdict.entries.joinToString(" ") {
+                    it.name.lowercase() + "=" + values.count { v -> v == it }
+                }
+                println("QA_G03_QUAL split=$split category=$category pairs=" + group.size +
+                    " label=supported " + counts(good))
+                println("QA_G03_QUAL split=$split category=$category pairs=" + group.size +
+                    " label=unsupported " + counts(bad))
+                assertFalse(QualifierVerdict.POLARITY_CONFLICT in good)
+                assertFalse(QualifierVerdict.QUALIFIER_LOSS_RISK in good)
+                assertFalse(QualifierVerdict.PRESERVED in bad)
+                if (split == "new_qualifier") {
+                    if (category == "contradiction") {
+                        assertTrue((good + bad).all { it == QualifierVerdict.UNDETERMINED })
+                    } else {
+                        assertTrue(good.all { it == QualifierVerdict.PRESERVED })
+                        val expected = if (category == "polarity") QualifierVerdict.POLARITY_CONFLICT
+                            else QualifierVerdict.QUALIFIER_LOSS_RISK
+                        assertTrue(bad.all { it == expected })
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun qualifierProbeDoesNotResolveConflictsOrUnmatchedScope() {
+        val samples = listOf(
+            listOf("冷却阀未发现渗漏。", "冷却阀发现渗漏。") to "冷却阀发现渗漏。",
+            listOf("冷却阀未发现渗漏。") to "进水阀发现渗漏。",
+            listOf("冷却阀未发现渗漏。") to "冷却阀发现裂纹。",
+            listOf("若复核通过，冷却阀未发现渗漏。") to "冷却阀发现渗漏。",
+            listOf("冷却阀未发现渗漏。但是记录待复核。") to "冷却阀发现渗漏。",
+            listOf("预计周末提交图纸。") to "明天提交图纸。",
+            listOf("如果水位恢复，就安排试车。") to "若气温回升，则安排试车。",
+            listOf("禁止在检修期间合闸。") to "允许在检修期间合闸。",
+            listOf("设备已修复只是传闻。") to "设备已修复。",
+            listOf("样机尚未完成调试。") to "样机完成检查。",
+        )
+        for ((i, sample) in samples.withIndex()) {
+            val (evidence, claim) = sample
+            val c = context("qualifier-unknown-$i", evidence)
+            assertEquals("case $i", QualifierVerdict.UNDETERMINED,
+                qualifierProbe(claim, c.candidates.map { it.anchor.ref }, c))
+        }
+        val c = context("qualifier-scope", listOf("冷却阀未发现渗漏。", "进水阀未发现渗漏。"))
+        assertEquals(QualifierVerdict.UNDETERMINED,
+            qualifierProbe("进水阀发现渗漏。", listOf("S00001"), c))
+        assertEquals(QualifierVerdict.UNDETERMINED,
+            qualifierProbe("冷却阀发现渗漏。", listOf("S99999"), c))
+        println("QA_G03_QUAL controls=12 expectedUndetermined=12")
+    }
 }
