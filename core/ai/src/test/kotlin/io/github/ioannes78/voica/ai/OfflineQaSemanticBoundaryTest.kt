@@ -752,4 +752,128 @@ class OfflineQaSemanticBoundaryTest {
         assertEquals(RelationVerdict.UNDETERMINED, relationProbe(claim, listOf("S99999"), c))
         println("QA_G03_RELATION controls=14 expectedUndetermined=14")
     }
+
+    // G03G: diagnostic composition only. No result is an authorization to
+    // present an answer. Unknown and disagreement must not be treated as support.
+    private enum class Signal { MATCH, RISK, UNKNOWN }
+    private enum class Combined { NARROW_MATCH, RISK, DISAGREEMENT, UNDETERMINED, CODEC_REJECTED }
+
+    private fun combine(signals: List<Signal>): Combined = when {
+        Signal.MATCH in signals && Signal.RISK in signals -> Combined.DISAGREEMENT
+        Signal.RISK in signals -> Combined.RISK
+        Signal.MATCH in signals -> Combined.NARROW_MATCH
+        else -> Combined.UNDETERMINED
+    }
+
+    private fun combinedProbe(text: String, refs: List<String>, c: OfflineQaContext): Combined {
+        if (error(text, refs, c) != null) return Combined.CODEC_REJECTED
+        // Conservative integration boundary: no positive or negative semantic
+        // decision when other available candidate excerpts are omitted.
+        if (refs.toSet() != c.candidates.map { it.anchor.ref }.toSet()) return Combined.UNDETERMINED
+        val signals = listOf(
+            when (bind(text, refs, c)) {
+                Binding.MATCH -> Signal.MATCH
+                Binding.MISMATCH -> Signal.RISK
+                Binding.UNDETERMINED -> Signal.UNKNOWN
+            },
+            when (qualifierProbe(text, refs, c)) {
+                QualifierVerdict.PRESERVED -> Signal.MATCH
+                QualifierVerdict.POLARITY_CONFLICT, QualifierVerdict.QUALIFIER_LOSS_RISK -> Signal.RISK
+                QualifierVerdict.UNDETERMINED -> Signal.UNKNOWN
+            },
+            when (revisionProbe(text, refs, c)) {
+                RevisionVerdict.CURRENT_FORM -> Signal.MATCH
+                RevisionVerdict.SUPERSEDED_FORM -> Signal.RISK
+                RevisionVerdict.UNDETERMINED -> Signal.UNKNOWN
+            },
+            when (relationProbe(text, refs, c)) {
+                RelationVerdict.MATCH -> Signal.MATCH
+                RelationVerdict.DIRECTION_MISMATCH -> Signal.RISK
+                RelationVerdict.UNDETERMINED -> Signal.UNKNOWN
+            },
+        )
+        return combine(signals)
+    }
+
+    // New author-labeled development cases, not an independent test corpus.
+    // The final four pairs intentionally exercise unresolved language rather
+    // than assume that the narrow grammar detects all semantic errors.
+    private val combinedCases = listOf(
+        PairCase("qg01", "owner", listOf("彭工负责焊接。", "钱工负责清洁。"),
+            "焊接由彭工负责。", "钱工负责焊接。"),
+        PairCase("qg02", "quantity", listOf("甲库库存20箱。", "乙库库存35箱。"),
+            "乙库库存35箱。", "乙库库存20箱。"),
+        PairCase("qg03", "polarity", listOf("巡检组未发现裂纹。"),
+            "巡检组没有发现裂纹。", "巡检组发现裂纹。"),
+        PairCase("qg04", "condition", listOf("只有复核通过后才可装箱。"),
+            "只有复核通过后才允许装箱。", "允许装箱。"),
+        PairCase("qg05", "revision", listOf("原通知：签约地点为会议室。", "更正通知：签约地点为办公室，以更正为准。"),
+            "签约地点为办公室。", "签约地点为会议室。"),
+        PairCase("qg06", "comparison", listOf("甲罐容量15升。", "乙罐容量18升。"),
+            "乙罐容量大于甲罐容量。", "甲罐容量大于乙罐容量。"),
+        PairCase("qg07", "implicit", listOf("发运计划仍在讨论，尚无决定。"),
+            "发运计划尚未确定。", "发运计划已经确定。"),
+        PairCase("qg08", "causal", listOf("滤芯破损引起杂质增加。"),
+            "杂质增加是滤芯破损造成的。", "滤芯破损是杂质增加造成的。"),
+        PairCase("qg09", "scope", listOf("若审核通过，何工负责装配。"),
+            "若审核通过，何工负责装配。", "何工负责装配。"),
+        PairCase("qg10", "temporal", listOf("上午东区容量30升。", "下午西区容量40升。"),
+            "两次记录的容量数值不同。", "同一时刻东区容量大于西区容量。"),
+    )
+
+    @Test fun combinedProbeReportsDevelopmentCoverageAndResidualRisk() {
+        val splits = listOf(
+            "original" to pairs, "challenge" to challenge, "binding" to bindingCases,
+            "qualifier" to qualifierCases, "revision" to revisionCases,
+            "relation" to relationCases, "new_combined" to combinedCases,
+        )
+        assertEquals(65, splits.flatMap { it.second }.map { it.id }.distinct().size)
+        val allGood = mutableListOf<Combined>()
+        val allBad = mutableListOf<Combined>()
+        fun counts(v: List<Combined>) = Combined.entries.joinToString(" ") {
+            it.name.lowercase() + "=" + v.count { x -> x == it }
+        }
+        for ((split, cases) in splits) {
+            val good = mutableListOf<Combined>()
+            val bad = mutableListOf<Combined>()
+            for (p in cases) {
+                val c = context(p.id, p.evidence, if (p.category == "contradiction" ||
+                    p.category == "revision") "请说明目前有效的事实" else "请说明记录中的事实")
+                val refs = c.candidates.map { it.anchor.ref }
+                val g = combinedProbe(p.supported, refs, c)
+                val b = combinedProbe(p.unsupported, refs, c)
+                good += g
+                bad += b
+                if (split == "new_combined") {
+                    val covered = p.id in setOf("qg01", "qg02", "qg03", "qg04", "qg05", "qg06")
+                    assertEquals(p.id, if (covered) Combined.NARROW_MATCH else Combined.UNDETERMINED, g)
+                    assertEquals(p.id, if (covered) Combined.RISK else Combined.UNDETERMINED, b)
+                }
+            }
+            println("QA_G03_COMBINED split=$split pairs=" + cases.size + " label=supported " + counts(good))
+            println("QA_G03_COMBINED split=$split pairs=" + cases.size + " label=unsupported " + counts(bad))
+            allGood += good
+            allBad += bad
+        }
+        println("QA_G03_COMBINED split=all pairs=" + allGood.size + " label=supported " + counts(allGood))
+        println("QA_G03_COMBINED split=all pairs=" + allBad.size + " label=unsupported " + counts(allBad))
+        // These are reported, not tuned against the existing development
+        // examples. No aggregate promotion threshold is established here.
+    }
+
+    @Test fun combinedProbeDoesNotTurnUnknownDisagreementOrInvalidCitationsIntoSupport() {
+        assertEquals(Combined.UNDETERMINED, combine(emptyList()))
+        assertEquals(Combined.UNDETERMINED, combine(List(4) { Signal.UNKNOWN }))
+        assertEquals(Combined.NARROW_MATCH, combine(listOf(Signal.UNKNOWN, Signal.MATCH)))
+        assertEquals(Combined.RISK, combine(listOf(Signal.UNKNOWN, Signal.RISK)))
+        assertEquals(Combined.DISAGREEMENT, combine(listOf(Signal.MATCH, Signal.RISK)))
+        assertEquals(Combined.DISAGREEMENT, combine(listOf(Signal.RISK, Signal.UNKNOWN, Signal.MATCH)))
+        val c = context("combined-scope", listOf("冷却阀未发现渗漏。", "冷却阀发现渗漏。"))
+        assertEquals(Combined.UNDETERMINED, combinedProbe("冷却阀发现渗漏。", listOf("S00002"), c))
+        assertEquals(Combined.UNDETERMINED, combinedProbe("冷却阀发现渗漏。", listOf("S00001", "S00002"), c))
+        assertEquals(Combined.CODEC_REJECTED, combinedProbe("冷却阀发现渗漏。", listOf("S99999"), c))
+        val n = context("combined-numeric", listOf("北库费用50元。"))
+        assertEquals(Combined.CODEC_REJECTED, combinedProbe("北库费用60元。", listOf("S00001"), n))
+        println("QA_G03_COMBINED controls=10")
+    }
 }
