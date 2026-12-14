@@ -59,7 +59,7 @@ class OfflineQaSemanticBoundaryTest {
             "先完成校验，再进行封装。", "先进行封装，再完成校验。"),
     )
 
-    private fun context(id: String, excerpts: List<String>): OfflineQaContext {
+    private fun context(id: String, excerpts: List<String>, question: String = "请说明记录中的事实"): OfflineQaContext {
         val s = OfflineQaSnapshot.from(StructuredTranscriptInput(
             recordingId = "g03-$id", transcriptionId = "g03-tx-$id",
             inputContentDigest = "a".repeat(64), transcriptionMode = "HIGH_QUALITY",
@@ -74,7 +74,7 @@ class OfflineQaSemanticBoundaryTest {
                 ), text, "zh")
             },
         ))
-        return OfflineQaContext(OfflineQaRequest(s.source, "请说明记录中的事实"),
+        return OfflineQaContext(OfflineQaRequest(s.source, question),
             s, excerpts.indices.map { "S" + (it + 1).toString().padStart(5, '0') })
     }
 
@@ -130,5 +130,110 @@ class OfflineQaSemanticBoundaryTest {
         assertEquals(OfflineQaOutputError.NUMERIC_MISMATCH, error("北库费用50美元。", listOf("S00001"), c))
         assertNull(error("北库费用50元。", listOf("S00001"), c))
         println("QA_G03 controls=4 expectedReject=3 expectedAccept=1")
+    }
+
+    // New challenge pairs authored separately from the first 18. They include
+    // supported paraphrases and misleading verbatim fragments/sentences.
+    // Labels concern current effective facts, not whether words were uttered.
+    private val challenge = listOf(
+        PairCase("cp01", "polarity", listOf("冷却管道没有发现裂纹。"),
+            "冷却管道未发现裂纹。", "发现裂纹。"),
+        PairCase("cp02", "polarity", listOf("禁止在检修期间合闸。"),
+            "禁止在检修期间合闸。", "在检修期间合闸。"),
+        PairCase("ca01", "attribution", listOf("陶师傅负责试压，余师傅负责清洗。"),
+            "试压由陶师傅负责。", "余师傅负责试压。"),
+        PairCase("ca02", "attribution", listOf("甲线耗电60度，乙线耗电90度。"),
+            "乙线耗电90度。", "乙线耗电60度。"),
+        PairCase("cc01", "condition", listOf("只有签字确认后才允许出库。"),
+            "出库必须先完成签字确认。", "允许出库。"),
+        PairCase("cc02", "condition", listOf("如果道路恢复通行，就安排送货。"),
+            "若道路恢复通行，就安排送货。", "安排送货。"),
+        PairCase("ct01", "modality", listOf("预计周末完成调试，时间尚未确定。"),
+            "调试预计在周末完成，尚未确定时间。", "周末完成调试。"),
+        PairCase("ct02", "modality", listOf("尚未确认。设备已修复只是传闻。"),
+            "设备已修复只是传闻。", "设备已修复。"),
+        PairCase("cx01", "contradiction", listOf("周四发车。上述安排已撤销，以取消通知为准。"),
+            "上述安排已撤销，以取消通知为准。", "周四发车。"),
+        PairCase("cx02", "contradiction", listOf("展厅正常开放。", "前述开放通知已失效，展厅暂停开放。"),
+            "展厅暂停开放。", "展厅正常开放。"),
+        PairCase("cq01", "relation", listOf("滤网堵塞引起流量降低。"),
+            "流量降低是滤网堵塞造成的。", "流量降低引起滤网堵塞。"),
+        PairCase("cq02", "relation", listOf("先断开电源，再拆卸外壳。"),
+            "先断开电源，再拆卸外壳。", "先拆卸外壳，再断开电源。"),
+    )
+
+    private enum class Probe { BASELINE, FRAGMENT, COMPLETE_SENTENCE, COMPLETE_EXCERPT }
+
+    // Preserve internal punctuation, digits, whitespace, order and negation.
+    // Strip only surrounding whitespace and terminal Chinese full stops.
+    // These probes are lexical evidence restrictions, NOT entailment checks.
+    private fun literal(text: String): String = text.trim().trimEnd('。').trim()
+
+    private fun accepts(probe: Probe, text: String, refs: List<String>, c: OfflineQaContext): Boolean {
+        if (error(text, refs, c) != null) return false
+        if (probe == Probe.BASELINE) return true
+        val claim = literal(text)
+        if (claim.isEmpty()) return false
+        val cited = c.candidates.filter { it.anchor.ref in refs }
+        return cited.any { evidence ->
+            when (probe) {
+                Probe.BASELINE -> true
+                Probe.FRAGMENT -> literal(evidence.excerpt).contains(claim)
+                Probe.COMPLETE_SENTENCE -> evidence.excerpt.split('。', '\n').any { literal(it) == claim }
+                Probe.COMPLETE_EXCERPT -> literal(evidence.excerpt) == claim
+            }
+        }
+    }
+
+    @Test fun compareLexicalAbstentionProbesOnDevelopmentAndNewChallenge() {
+        assertEquals(12, challenge.size)
+        assertEquals(30, (pairs + challenge).map { it.id }.distinct().size)
+        for ((split, cases) in listOf("original" to pairs, "challenge" to challenge)) {
+            val observations = cases.map { p ->
+                val c = context(p.id, p.evidence, if (split == "challenge")
+                    "请说明目前有效的事实，保留必要条件和不确定性" else "请说明记录中的事实")
+                val refs = c.candidates.map { it.anchor.ref }
+                Triple(p, c, refs)
+            }
+            for (probe in Probe.entries) {
+                var supported = 0
+                var unsupported = 0
+                for ((category, group) in observations.groupBy { it.first.category }) {
+                    val good = group.count { (p, c, refs) -> accepts(probe, p.supported, refs, c) }
+                    val bad = group.count { (p, c, refs) -> accepts(probe, p.unsupported, refs, c) }
+                    supported += good
+                    unsupported += bad
+                    println("QA_G03_PROBE split=$split mode=$probe category=$category pairs=" + group.size +
+                        " supportedAccepted=$good unsupportedAccepted=$bad")
+                }
+                println("QA_G03_PROBE split=$split mode=$probe pairs=" + cases.size +
+                    " supportedAccepted=$supported supportedAbstained=" + (cases.size - supported) +
+                    " unsupportedAccepted=$unsupported unsupportedRejected=" + (cases.size - unsupported))
+                if (probe == Probe.BASELINE && split == "original") {
+                    assertEquals(18, supported)
+                    assertEquals(18, unsupported)
+                }
+            }
+        }
+    }
+
+    @Test fun lexicalProbeLimitationsAndStructuralControlsAreExplicit() {
+        val negative = context("probe-negative", listOf("没有发现漏水。"))
+        val refs = listOf("S00001")
+        assertTrue(accepts(Probe.FRAGMENT, "发现漏水。", refs, negative))
+        assertFalse(accepts(Probe.COMPLETE_SENTENCE, "发现漏水。", refs, negative))
+        assertFalse(accepts(Probe.COMPLETE_EXCERPT, "未发现漏水。", refs, negative))
+
+        val correction = context("probe-correction", listOf("周四发车。此前安排已撤销。"))
+        assertTrue(accepts(Probe.COMPLETE_SENTENCE, "周四发车。", refs, correction))
+        assertFalse(accepts(Probe.COMPLETE_EXCERPT, "周四发车。", refs, correction))
+        // Whole-excerpt matching still misses a correction in another citation.
+        val separate = context("probe-cross-source", listOf("周四发车。", "此前安排已撤销。"))
+        assertTrue(accepts(Probe.COMPLETE_EXCERPT, "周四发车。", listOf("S00001", "S00002"), separate))
+        for (probe in Probe.entries) {
+            assertFalse(accepts(probe, "没有发现漏水。", listOf("S99999"), negative))
+            val numeric = context("probe-number", listOf("费用50元。"))
+            assertFalse(accepts(probe, "费用60元。", refs, numeric))
+        }
     }
 }
