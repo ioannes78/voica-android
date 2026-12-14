@@ -555,10 +555,11 @@ class OfflineQaSemanticBoundaryTest {
         val (field, previous) = old.destructured
         val (newField, current) = new.destructured
         val (claimField, value) = claim.destructured
-        if (listOf(field, previous, newField, current, claimField, value).any {
-                complexQualifier.containsMatchIn(it)
-            }) return unknown
         if (field != newField || field != claimField || previous == current) return unknown
+        // 接待地点 is a complete field name, not the pending marker 待.
+        // Do not relax the shared qualifier exclusion or permit 待 in values.
+        if (field != "接待地点" && complexQualifier.containsMatchIn(field)) return unknown
+        if (listOf(previous, current, value).any { complexQualifier.containsMatchIn(it) }) return unknown
         return when (value) {
             current -> RevisionVerdict.CURRENT_FORM
             previous -> RevisionVerdict.SUPERSEDED_FORM
@@ -586,8 +587,16 @@ class OfflineQaSemanticBoundaryTest {
             for (p in cases) {
                 val c = context(p.id, p.evidence, "请说明目前有效的事实")
                 val refs = c.candidates.map { it.anchor.ref }
-                good += revisionProbe(p.supported, refs, c)
-                bad += revisionProbe(p.unsupported, refs, c)
+                val supportedVerdict = revisionProbe(p.supported, refs, c)
+                val unsupportedVerdict = revisionProbe(p.unsupported, refs, c)
+                good += supportedVerdict
+                bad += unsupportedVerdict
+                if (split == "new_revision") {
+                    assertEquals("case ${p.id} supported codec=${error(p.supported, refs, c)}",
+                        RevisionVerdict.CURRENT_FORM, supportedVerdict)
+                    assertEquals("case ${p.id} unsupported codec=${error(p.unsupported, refs, c)}",
+                        RevisionVerdict.SUPERSEDED_FORM, unsupportedVerdict)
+                }
             }
             fun counts(v: List<RevisionVerdict>) = RevisionVerdict.entries.joinToString(" ") {
                 it.name.lowercase() + "=" + v.count { x -> x == it }
@@ -617,6 +626,8 @@ class OfflineQaSemanticBoundaryTest {
             listOf(original, "若复核通过，更正通知：集合地点为西门，以更正为准。") to "集合地点为西门。",
             listOf(original, correction + "更正通知尚待确认。") to "集合地点为西门。",
             listOf(correction) to "集合地点为西门。",
+            listOf("原通知：待确认地点为东门。", "更正通知：待确认地点为西门，以更正为准。") to "待确认地点为西门。",
+            listOf(original, "更正通知：集合地点为待确认，以更正为准。") to "集合地点为待确认。",
         )
         for ((i, sample) in samples.withIndex()) {
             val (evidence, claim) = sample
@@ -627,6 +638,6 @@ class OfflineQaSemanticBoundaryTest {
         val c = context("revision-scope", listOf(original, correction), "请说明目前有效的事实")
         assertEquals(RevisionVerdict.UNDETERMINED, revisionProbe("集合地点为东门。", listOf("S00001"), c))
         assertEquals(RevisionVerdict.UNDETERMINED, revisionProbe("集合地点为西门。", listOf("S99999"), c))
-        println("QA_G03_REVISION controls=12 expectedUndetermined=12")
+        println("QA_G03_REVISION controls=14 expectedUndetermined=14")
     }
 }
