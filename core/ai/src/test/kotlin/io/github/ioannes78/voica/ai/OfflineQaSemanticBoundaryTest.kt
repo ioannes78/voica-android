@@ -796,8 +796,8 @@ class OfflineQaSemanticBoundaryTest {
     }
 
     // New author-labeled development cases, not an independent test corpus.
-    // The final four pairs intentionally exercise unresolved language rather
-    // than assume that the narrow grammar detects all semantic errors.
+    // The final four pairs exercise unresolved language and the boundary
+    // between valid semantic inference and the conservative numeric codec.
     private val combinedCases = listOf(
         PairCase("qg01", "owner", listOf("彭工负责焊接。", "钱工负责清洁。"),
             "焊接由彭工负责。", "钱工负责焊接。"),
@@ -846,8 +846,20 @@ class OfflineQaSemanticBoundaryTest {
                 bad += b
                 if (split == "new_combined") {
                     val covered = p.id in setOf("qg01", "qg02", "qg03", "qg04", "qg05", "qg06")
-                    assertEquals(p.id, if (covered) Combined.NARROW_MATCH else Combined.UNDETERMINED, g)
-                    assertEquals(p.id, if (covered) Combined.RISK else Combined.UNDETERMINED, b)
+                    // qg10's supported count is inferable from the two records,
+                    // but not literally present as a cited numeric token. The
+                    // production codec must still reject it under its contract.
+                    val expectedGood = when {
+                        covered -> Combined.NARROW_MATCH
+                        p.id == "qg10" -> Combined.CODEC_REJECTED
+                        else -> Combined.UNDETERMINED
+                    }
+                    if (p.id == "qg10") {
+                        assertEquals(OfflineQaOutputError.NUMERIC_MISMATCH, error(p.supported, refs, c))
+                    }
+                    assertEquals("case ${p.id} supported codec=${error(p.supported, refs, c)}", expectedGood, g)
+                    assertEquals("case ${p.id} unsupported codec=${error(p.unsupported, refs, c)}",
+                        if (covered) Combined.RISK else Combined.UNDETERMINED, b)
                 }
             }
             println("QA_G03_COMBINED split=$split pairs=" + cases.size + " label=supported " + counts(good))
@@ -874,6 +886,15 @@ class OfflineQaSemanticBoundaryTest {
         assertEquals(Combined.CODEC_REJECTED, combinedProbe("冷却阀发现渗漏。", listOf("S99999"), c))
         val n = context("combined-numeric", listOf("北库费用50元。"))
         assertEquals(Combined.CODEC_REJECTED, combinedProbe("北库费用60元。", listOf("S00001"), n))
-        println("QA_G03_COMBINED controls=10")
+        val temporal = context("combined-derived-count", listOf("上午东区容量30升。", "下午西区容量40升。"))
+        val temporalRefs = temporal.candidates.map { it.anchor.ref }
+        assertEquals(OfflineQaOutputError.NUMERIC_MISMATCH,
+            error("两次记录的容量数值不同。", temporalRefs, temporal))
+        assertEquals(Combined.CODEC_REJECTED,
+            combinedProbe("两次记录的容量数值不同。", temporalRefs, temporal))
+        assertNull(error("记录中的容量数值不同。", temporalRefs, temporal))
+        assertEquals(Combined.UNDETERMINED,
+            combinedProbe("记录中的容量数值不同。", temporalRefs, temporal))
+        println("QA_G03_COMBINED controls=14")
     }
 }
