@@ -65,6 +65,7 @@ jobs:
           python3 -m unittest discover -s ci -p test_stage17_p2m4b_lab_preflight.py
           python3 -m unittest discover -s ci -p test_stage17_p2m4b_lab_correlate.py
           python3 -m unittest discover -s ci -p test_stage17_p2m4b_external_ledger_contract.py
+          python3 -m unittest discover -s ci -p test_stage17_coreqa_manifest.py
           grep -Fq 'PRODUCTION_MODEL_CHANNEL_COMMIT' app/src/main/java/io/github/ioannes78/voica/AppModelManager.kt
           grep -Fq 'PRODUCTION_MANIFEST_VERSION = 10' app/src/main/java/io/github/ioannes78/voica/AppModelManager.kt
           if grep -Fq 'voica-model-channel/main/manifests/production.json' app/src/main/java/io/github/ioannes78/voica/AppModelManager.kt; then
@@ -413,5 +414,127 @@ jobs:
           path: |
             app/build/outputs/apk/m4bLab/app-m4bLab.apk
             app/build/outputs/apk/m4bLab/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  coreqa-apk:
+    name: CoreQA Read-only APK Gate
+    # CQ4 explicit title edge only; never publish on synchronize.
+    if: >-
+      ${{
+        github.event_name == 'pull_request' &&
+        github.event.action == 'edited' &&
+        github.event.changes.title.from != null &&
+        startsWith(github.event.pull_request.title, '[COREQA-APK]')
+      }}
+    concurrency:
+      group: android-ci-coreqa-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VOICA_BUILD_GIT_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+    steps:
+      - name: Checkout exact PR source
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Cheap repository contracts and version identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ci/verify-room-schemas.sh
+          bash ci/verify-funasr-r2-runtime-source.sh
+          bash ci/verify-stage17-offline-summary-boundary.sh
+          python3 ci/verify-stage17-p2e-anr-static-boundary.py
+          python3 ci/verify-stage17-p2m4b-safe-fixture.py
+          python3 -m unittest discover -s ci -p test_stage17_p2m4b_lab_preflight.py
+          python3 -m unittest discover -s ci -p test_stage17_p2m4b_lab_correlate.py
+          python3 -m unittest discover -s ci -p test_stage17_p2m4b_external_ledger_contract.py
+          version_code="$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n1)"
+          release_version="$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -n1)"
+          test -n "$version_code"
+          test -n "$release_version"
+          echo "VOICA_VERSION_CODE=$version_code" >> "$GITHUB_ENV"
+          echo "VOICA_RELEASE_VERSION=$release_version" >> "$GITHUB_ENV"
+          echo "VOICA_COREQA_VERSION=1.1.0-core-qa" >> "$GITHUB_ENV"
+          python3 -m unittest discover -s ci -p test_stage17_coreqa_manifest.py
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Install Android build and native toolchains
+        shell: bash
+        run: |
+          sdkmanager \
+            "platforms;android-37.1" \
+            "build-tools;36.0.0" \
+            "ndk;28.2.13676358" \
+            "cmake;3.22.1"
+
+      - name: Setup Gradle 9.6
+        uses: gradle/actions/setup-gradle@v5.0.2
+        with:
+          gradle-version: "9.6.0"
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
+
+      - name: Restore pinned Opus 1.6.1 source
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/voica-deps/opus-1.6.1.tar.gz
+          key: voica-opus-${{ runner.os }}-1.6.1-6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
+
+      - name: Prefetch and verify Opus 1.6.1 source
+        shell: bash
+        run: bash ci/prepare-opus-source.sh
+
+      - name: Build CoreQA read-only preflight and policy tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle \
+            :app:assembleCoreQa \
+            --configuration-cache \
+            --stacktrace
+
+      - name: CoreQA variant JVM policy tests
+        shell: bash
+        run: gradle :app:testCoreQaUnitTest --tests '*CoreQaPolicyTest' --configuration-cache --stacktrace
+
+      - name: Verify CoreQA APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="app/build/outputs/apk/coreQa/app-coreQa.apk"
+          bash ci/verify-r8-outputs.sh coreQa
+          bash ci/verify-release-artifact.sh \
+            "$apk" \
+            io.github.ioannes78.voica.coreqa \
+            "$VOICA_VERSION_CODE" \
+            "$VOICA_COREQA_VERSION" \
+            qa
+          bash ci/verify-release-security.sh "$apk"
+          bash ci/verify-sherpa-package.sh apk "$apk"
+          python3 ci/verify-stage17-coreqa-apk.py "$apk"
+          sha256sum "$apk" > app/build/outputs/apk/coreQa/SHA256SUMS.txt
+
+      - name: Upload only CoreQA preflight APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: WENZHI-CoreQA-preflight-${{ github.event.pull_request.head.sha }}
+          path: |
+            app/build/outputs/apk/coreQa/app-coreQa.apk
+            app/build/outputs/apk/coreQa/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 1

@@ -12,6 +12,7 @@ import io.github.ioannes78.voica.model.HttpsModelCatalogTextSource
 import io.github.ioannes78.voica.model.ModelCatalog
 import io.github.ioannes78.voica.model.ModelCatalogCodec
 import io.github.ioannes78.voica.model.ModelCatalogProvider
+import io.github.ioannes78.voica.model.ModelCatalogTextSource
 import io.github.ioannes78.voica.model.ModelEnvironment
 import io.github.ioannes78.voica.model.ModelManager
 import io.github.ioannes78.voica.model.ModelStorage
@@ -53,7 +54,7 @@ object VoicaModelChannel {
         )
 
     private fun isCandidateModelChannelAllowed(application: Application): Boolean =
-        isDebuggable(application)
+        !CoreQaPolicy.isCoreQa(application.packageName) && isDebuggable(application)
 
     fun configuredDebugManifestUrl(application: Application): String? {
         if (!isCandidateModelChannelAllowed(application)) return null
@@ -87,7 +88,8 @@ object VoicaModelChannel {
     }
 
     fun resolveManifestUrl(application: Application): String =
-        configuredDebugManifestUrl(application)
+        if (CoreQaPolicy.isCoreQa(application.packageName)) STAGE17_P1_CANDIDATE_MANIFEST_URL
+        else configuredDebugManifestUrl(application)
             ?: defaultCandidateManifestUrl(
                 candidateChannelAllowed = isCandidateModelChannelAllowed(application),
                 buildConfiguredUrl =
@@ -203,16 +205,23 @@ fun createVoicaModelManager(
     val resolvedManifestUrl = VoicaModelChannel.resolveManifestUrl(application)
     val productionManifestPinned =
         resolvedManifestUrl == VoicaModelChannel.PRODUCTION_MANIFEST_URL
-    val allowedModelIds = allowedModelIdsForManifest(productionManifestPinned)
+    val coreQa = CoreQaPolicy.isCoreQa(application.packageName)
+    val allowedModelIds = if (coreQa) PRODUCT_MODEL_IDS + STAGE17_GEMMA_4_E2B_CANDIDATE_ID
+        else allowedModelIdsForManifest(productionManifestPinned)
+    val remoteText = HttpsModelCatalogTextSource(resolvedManifestUrl)
     val decodedRemoteCatalogProvider =
         DecodingModelCatalogProvider(
-            HttpsModelCatalogTextSource(resolvedManifestUrl),
+            if (coreQa) ModelCatalogTextSource { force ->
+                CoreQaPolicy.requirePinnedManifestText(remoteText.load(force))
+            } else remoteText,
         )
     val productCatalogProvider =
         ModelCatalogProvider { force ->
             val decoded = decodedRemoteCatalogProvider.load(force)
             val catalog =
-                if (productionManifestPinned) {
+                if (coreQa) {
+                    CoreQaPolicy.requirePinnedGemma(decoded)
+                } else if (productionManifestPinned) {
                     VoicaModelChannel.requirePinnedProductionCatalog(decoded)
                 } else {
                     decoded

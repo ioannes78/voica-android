@@ -451,7 +451,7 @@ class LocalAudioExportCoordinator(
                 put(MediaStore.Downloads.MIME_TYPE, source.mimeType)
                 put(
                     MediaStore.Downloads.RELATIVE_PATH,
-                    Environment.DIRECTORY_DOWNLOADS + "/WENZHI/",
+                    Environment.DIRECTORY_DOWNLOADS + "/" + CoreQaPolicy.exportDirectory(appContext.packageName) + "/",
                 )
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
@@ -496,7 +496,7 @@ class LocalAudioExportCoordinator(
     private fun loadExistingDownloadNames(): MutableSet<String> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return mutableSetOf()
         val names = linkedSetOf<String>()
-        val relativePath = Environment.DIRECTORY_DOWNLOADS + "/WENZHI/"
+        val relativePath = Environment.DIRECTORY_DOWNLOADS + "/" + CoreQaPolicy.exportDirectory(appContext.packageName) + "/"
         runCatching {
             resolver.query(
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI,

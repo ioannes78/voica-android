@@ -131,6 +131,15 @@ android {
             )
             productionSigningConfig?.let { signingConfig = it }
         }
+        create("coreQa") {
+            // CQ1–CQ4 only: independent, non-debuggable preflight package. Product execution
+            // remains unavailable until separately reviewed CQ6 authorization and a new build.
+            initWith(getByName("release"))
+            applicationIdSuffix = ".coreqa"
+            signingConfig = signingConfigs.getByName("qa")
+            buildConfigField("boolean", "ALLOW_CANDIDATE_MODEL_CHANNEL", "false")
+            matchingFallbacks += listOf("release")
+        }
         create("releaseQa") {
             // Production-like, minified/shrunk candidate signed only with the public QA identity.
             // Same QA application ID allows an in-place upgrade from earlier Stage 14 QA builds.
@@ -171,6 +180,9 @@ android {
 // Production, debug, qa and releaseQa keep their existing native libraries and
 // arm64-v8a filter. This does not validate any native model runtime.
 androidComponents {
+    onVariants(selector().withBuildType("coreQa")) { variant ->
+        variant.outputs.forEach { it.versionName.set("1.1.0-core-qa") }
+    }
     onVariants(selector().withBuildType("m4bLab")) { variant ->
         variant.packaging.jniLibs.excludes.add("**/*.so")
     }

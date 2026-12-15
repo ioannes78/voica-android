@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ $# -ne 2 ]]; then
-    echo "Usage: $0 <release|releaseQa> <apk>" >&2
+    echo "Usage: $0 <release|releaseQa|coreQa> <apk>" >&2
     exit 2
 fi
 
@@ -12,7 +12,7 @@ mapping_dir="app/build/outputs/mapping/${variant}"
 configuration="${mapping_dir}/configuration.txt"
 
 case "$variant" in
-    release|releaseQa) ;;
+    release|releaseQa|coreQa) ;;
     *)
         echo "Unsupported variant: $variant" >&2
         exit 2

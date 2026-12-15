@@ -1,0 +1,47 @@
+package io.github.ioannes78.voica
+
+import io.github.ioannes78.voica.localllm.LiteRtLmRuntimeContract
+import io.github.ioannes78.voica.model.ModelCatalog
+import io.github.ioannes78.voica.model.ModelKind
+import java.security.MessageDigest
+
+/**
+ * Exact package-specific contracts for the proposed independent core-product QA.
+ * CQ1–CQ4 are preflight-only; none of these constants grants native execution.
+ */
+internal object CoreQaPolicy {
+    const val PACKAGE = "io.github.ioannes78.voica.coreqa"
+    const val MANIFEST_SHA256 = "58c6399afdc9898482d040abb585f74d8437b4a5eaaaf6728d471c212318614a"
+    const val GEMMA_SHA256 = "ab7838cdfc8f77e54d8ca45eadceb20452d9f01e4bfade03e5dce27911b27e42"
+    const val GEMMA_BYTES = 2_583_085_056L
+    const val GEMMA_REVISION = "7fa1d78473894f7e736a21d920c3aa80f950c0db"
+
+    fun isCoreQa(applicationId: String): Boolean = applicationId == PACKAGE
+
+    fun exportDirectory(applicationId: String): String =
+        if (isCoreQa(applicationId)) "WENZHI-CoreQA" else "WENZHI"
+
+    fun requirePinnedManifestText(text: String): String {
+        val actual = MessageDigest.getInstance("SHA-256")
+            .digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        require(actual == MANIFEST_SHA256) { "CoreQA model manifest pin mismatch" }
+        return text
+    }
+
+    fun requirePinnedGemma(catalog: ModelCatalog): ModelCatalog {
+        val model = catalog.models.filter { it.kind == ModelKind.LOCAL_LLM }.single()
+        require(model.modelId == STAGE17_GEMMA_4_E2B_CANDIDATE_ID &&
+            model.version == GEMMA_REVISION && model.revision == 1L &&
+            model.runtimeId == LiteRtLmRuntimeContract.RUNTIME_ID &&
+            model.packageSha256 == GEMMA_SHA256 &&
+            model.downloadSizeBytes == GEMMA_BYTES &&
+            model.installedSizeBytes == GEMMA_BYTES) { "CoreQA Gemma identity mismatch" }
+        val file = model.files.single()
+        require(file.relativePath == "gemma-4-E2B-it.litertlm" &&
+            file.sizeBytes == GEMMA_BYTES && file.sha256 == GEMMA_SHA256) {
+            "CoreQA Gemma file mismatch"
+        }
+        return catalog
+    }
+}
