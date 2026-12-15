@@ -897,4 +897,97 @@ class OfflineQaSemanticBoundaryTest {
             combinedProbe("记录中的容量数值不同。", temporalRefs, temporal))
         println("QA_G03_COMBINED controls=14")
     }
+
+    // G03H: compare hypothetical review policies on the unchanged authored
+    // development corpus. "Unflagged" is NOT verified or approved for display.
+    private enum class ReviewPolicy { CODEC_ONLY, EXPLICIT_RISK, REVIEW_UNKNOWN }
+    private enum class ReviewOutcome { UNFLAGGED, SEMANTIC_REVIEW, CODEC_REJECTED }
+
+    private fun review(policy: ReviewPolicy, verdict: Combined): ReviewOutcome {
+        if (verdict == Combined.CODEC_REJECTED) return ReviewOutcome.CODEC_REJECTED
+        if (policy == ReviewPolicy.CODEC_ONLY) return ReviewOutcome.UNFLAGGED
+        if (verdict == Combined.RISK || verdict == Combined.DISAGREEMENT ||
+            (policy == ReviewPolicy.REVIEW_UNKNOWN && verdict == Combined.UNDETERMINED)) {
+            return ReviewOutcome.SEMANTIC_REVIEW
+        }
+        return ReviewOutcome.UNFLAGGED
+    }
+
+    @Test fun reviewPolicyTruthTablePreservesCodecAndDisagreementBoundaries() {
+        val expected = mapOf(
+            ReviewPolicy.CODEC_ONLY to listOf(ReviewOutcome.UNFLAGGED, ReviewOutcome.UNFLAGGED,
+                ReviewOutcome.UNFLAGGED, ReviewOutcome.UNFLAGGED, ReviewOutcome.CODEC_REJECTED),
+            ReviewPolicy.EXPLICIT_RISK to listOf(ReviewOutcome.UNFLAGGED, ReviewOutcome.SEMANTIC_REVIEW,
+                ReviewOutcome.SEMANTIC_REVIEW, ReviewOutcome.UNFLAGGED, ReviewOutcome.CODEC_REJECTED),
+            ReviewPolicy.REVIEW_UNKNOWN to listOf(ReviewOutcome.UNFLAGGED, ReviewOutcome.SEMANTIC_REVIEW,
+                ReviewOutcome.SEMANTIC_REVIEW, ReviewOutcome.SEMANTIC_REVIEW, ReviewOutcome.CODEC_REJECTED),
+        )
+        val verdicts = listOf(Combined.NARROW_MATCH, Combined.RISK, Combined.DISAGREEMENT,
+            Combined.UNDETERMINED, Combined.CODEC_REJECTED)
+        assertEquals(Combined.entries.toSet(), verdicts.toSet())
+        assertEquals(ReviewPolicy.entries.toSet(), expected.keys)
+        for ((policy, outcomes) in expected) {
+            assertEquals(policy.name, outcomes, verdicts.map { review(policy, it) })
+        }
+        println("QA_G03_POLICY controls=15")
+    }
+
+    @Test fun compareHypotheticalReviewPoliciesOnUnchangedDevelopmentPairs() {
+        val splits = listOf(
+            "original" to pairs, "challenge" to challenge, "binding" to bindingCases,
+            "qualifier" to qualifierCases, "revision" to revisionCases,
+            "relation" to relationCases, "new_combined" to combinedCases,
+        )
+        val observed = splits.map { (split, cases) ->
+            split to cases.map { p ->
+                val c = context(p.id, p.evidence, if (p.category == "contradiction" ||
+                    p.category == "revision") "请说明目前有效的事实" else "请说明记录中的事实")
+                val refs = c.candidates.map { it.anchor.ref }
+                combinedProbe(p.supported, refs, c) to combinedProbe(p.unsupported, refs, c)
+            }
+        }
+        assertEquals(65, observed.sumOf { it.second.size })
+        for ((split, results) in observed + listOf("all" to observed.flatMap { it.second })) {
+            val good = results.map { it.first }
+            val bad = results.map { it.second }
+            for ((label, values) in listOf("supported" to good, "unsupported" to bad)) {
+                println("QA_G03_POLICY_VERDICTS split=$split label=$label total=" + values.size +
+                    " " + Combined.entries.joinToString(" ") { v ->
+                        v.name.lowercase() + "=" + values.count { it == v }
+                    })
+            }
+            for (policy in ReviewPolicy.entries) {
+                val supported = good.map { review(policy, it) }
+                val unsupported = bad.map { review(policy, it) }
+                val goodFree = supported.count { it == ReviewOutcome.UNFLAGGED }
+                val goodReview = supported.count { it == ReviewOutcome.SEMANTIC_REVIEW }
+                val goodCodec = supported.count { it == ReviewOutcome.CODEC_REJECTED }
+                val badFree = unsupported.count { it == ReviewOutcome.UNFLAGGED }
+                val badReview = unsupported.count { it == ReviewOutcome.SEMANTIC_REVIEW }
+                val badCodec = unsupported.count { it == ReviewOutcome.CODEC_REJECTED }
+                assertEquals(results.size, goodFree + goodReview + goodCodec)
+                assertEquals(results.size, badFree + badReview + badCodec)
+                assertEquals(good.count { it == Combined.CODEC_REJECTED }, goodCodec)
+                assertEquals(bad.count { it == Combined.CODEC_REJECTED }, badCodec)
+                println("QA_G03_POLICY split=$split mode=$policy pairs=" + results.size +
+                    " supportedUnflagged=$goodFree supportedReview=$goodReview supportedCodecRejected=$goodCodec" +
+                    " supportedNonAcceptance=" + (goodReview + goodCodec) +
+                    " unsupportedUnflagged=$badFree unsupportedReview=$badReview unsupportedCodecRejected=$badCodec" +
+                    " unsupportedFlagged=" + (badReview + badCodec))
+            }
+            // Monotonic containment: adding a review condition cannot unflag
+            // a previously flagged result, irrespective of its truth label.
+            for (v in good + bad) {
+                if (review(ReviewPolicy.CODEC_ONLY, v) != ReviewOutcome.UNFLAGGED) {
+                    assertTrue(review(ReviewPolicy.EXPLICIT_RISK, v) != ReviewOutcome.UNFLAGGED)
+                }
+                if (review(ReviewPolicy.EXPLICIT_RISK, v) != ReviewOutcome.UNFLAGGED) {
+                    assertTrue(review(ReviewPolicy.REVIEW_UNKNOWN, v) != ReviewOutcome.UNFLAGGED)
+                }
+            }
+        }
+        // No quality threshold or selected policy: this is a trade-off
+        // comparison on development data, not independent acceptance.
+        println("QA_G03_POLICY_DECISION productionEligible=false policySelected=false independentEvidence=false")
+    }
 }
