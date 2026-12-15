@@ -118,9 +118,22 @@ jobs:
         shell: bash
         run: bash ci/prepare-opus-source.sh
 
+      - name: Verify exact public CoreQA model manifest metadata (not model weights)
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest="$RUNNER_TEMP/coreqa-pinned-manifest.json"
+          curl --fail --location --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 1048576 \
+            'https://github.com/ioannes78/voica-model-channel/releases/download/candidate-stage17-gemma-p1-r1/production.json' \
+            --output "$manifest"
+          test "$(wc -c < "$manifest")" = 29589
+          echo "58c6399afdc9898482d040abb585f74d8437b4a5eaaaf6728d471c212318614a  $manifest" | sha256sum --check
+
       - name: Unit tests and debug compile gate
         shell: bash
         env:
+          WENZHI_COREQA_PINNED_MANIFEST: ${{ runner.temp }}/coreqa-pinned-manifest.json
+          WENZHI_COREQA_REQUIRE_PINNED_MANIFEST: "1"
           WENZHI_QA_SYNTHETIC_E2E_DIR: ${{ runner.temp }}/wenzhi-qa-external-smoke
           WENZHI_QA_REQUIRE_SYNTHETIC_E2E: "1"
         run: |

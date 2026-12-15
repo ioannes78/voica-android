@@ -72,6 +72,7 @@ class ExportDestinationStore(context: Context) {
         treeUri: Uri,
         label: String = resolveTreeLabel(treeUri),
     ) {
+        check(CoreQaPolicy.allowsCustomExport(appContext.packageName)) { CoreQaPolicy.CUSTOM_EXPORT_DENIED }
         preferences.edit()
             .putString(KEY_TREE_URI, treeUri.toString())
             .putString(KEY_TREE_LABEL, label.ifBlank { CUSTOM_FALLBACK_LABEL })
@@ -124,6 +125,9 @@ class ExportDestinationStore(context: Context) {
     }
 
     private fun readDestination(): ExportDestinationSnapshot {
+        if (!CoreQaPolicy.allowsCustomExport(appContext.packageName)) {
+            return ExportDestinationSnapshot(null, DEFAULT_DISPLAY_LABEL)
+        }
         val uri =
             preferences.getString(KEY_TREE_URI, null)
                 ?.takeIf { it.isNotBlank() }

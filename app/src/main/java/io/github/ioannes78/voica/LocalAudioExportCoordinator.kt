@@ -143,6 +143,11 @@ class LocalAudioExportCoordinator(
         treeUri: Uri,
         variant: AudioExportVariant = AudioExportVariant.CANONICAL_WAV,
     ): LocalAudioBatchExportResult {
+        if (!CoreQaPolicy.allowsCustomExport(appContext.packageName)) {
+            val result = LocalAudioBatchExportResult(recordingIds.distinct().map(::customExportDenied))
+            publishBatchFeedback(result, ExportDestinationStore.DEFAULT_SHORT_LABEL)
+            return result
+        }
         val locationLabel = destinationStore.resolveTreeLabel(treeUri)
         val result =
             withContext(ioDispatcher) {
@@ -235,6 +240,9 @@ class LocalAudioExportCoordinator(
         destinationUri: Uri,
         variant: AudioExportVariant = AudioExportVariant.CANONICAL_WAV,
     ): LocalAudioExportItemResult {
+        if (!CoreQaPolicy.allowsCustomExport(appContext.packageName)) {
+            return customExportDenied(recordingId).also(::publishItemFeedback)
+        }
         val result =
             withContext(ioDispatcher) {
                 val source =
@@ -271,6 +279,15 @@ class LocalAudioExportCoordinator(
         publishItemFeedback(result)
         return result
     }
+
+    private fun customExportDenied(recordingId: String): LocalAudioExportItemResult =
+        LocalAudioExportItemResult(
+            recordingId = recordingId,
+            exported = false,
+            displayName = null,
+            error = CoreQaPolicy.CUSTOM_EXPORT_DENIED,
+            locationLabel = ExportDestinationStore.DEFAULT_SHORT_LABEL,
+        )
 
     suspend fun prepareShare(
         recordingId: String,

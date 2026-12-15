@@ -21,6 +21,12 @@ internal object CoreQaPolicy {
     fun exportDirectory(applicationId: String): String =
         if (isCoreQa(applicationId)) "WENZHI-CoreQA" else "WENZHI"
 
+    // CQ6 must not perform automatic network checks/installs or write arbitrary SAF targets.
+    // Exact package only; existing product, historical QA and lab behavior stays unchanged.
+    fun allowsAutomaticModelUpdates(applicationId: String): Boolean = !isCoreQa(applicationId)
+    fun allowsCustomExport(applicationId: String): Boolean = !isCoreQa(applicationId)
+    const val CUSTOM_EXPORT_DENIED = "CoreQA 仅允许导出到独立默认下载目录"
+
     fun requirePinnedManifestText(text: String): String {
         val actual = MessageDigest.getInstance("SHA-256")
             .digest(text.toByteArray(Charsets.UTF_8))
@@ -34,6 +40,10 @@ internal object CoreQaPolicy {
         require(model.modelId == STAGE17_GEMMA_4_E2B_CANDIDATE_ID &&
             model.version == GEMMA_REVISION && model.revision == 1L &&
             model.runtimeId == LiteRtLmRuntimeContract.RUNTIME_ID &&
+            model.runtimeVersionMin == "0.18.0" && model.runtimeVersionMax == "0.18.0" &&
+            model.sourceType == io.github.ioannes78.voica.model.ModelSourceType.MANAGED_DOWNLOAD &&
+            model.packageFormat == io.github.ioannes78.voica.model.ModelPackageFormat.SINGLE_FILE &&
+            model.abis == setOf("arm64-v8a") && !model.autoUpdateEligible &&
             model.packageSha256 == GEMMA_SHA256 &&
             model.downloadSizeBytes == GEMMA_BYTES &&
             model.installedSizeBytes == GEMMA_BYTES) { "CoreQA Gemma identity mismatch" }

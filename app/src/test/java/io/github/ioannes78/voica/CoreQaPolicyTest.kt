@@ -1,5 +1,7 @@
 package io.github.ioannes78.voica
 
+import java.io.File
+import io.github.ioannes78.voica.model.ModelCatalogCodec
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -25,6 +27,45 @@ class CoreQaPolicyTest {
         assertFalse(Stage17P2M4BContract.IPC_ADMISSION_ENABLED)
         assertFalse(Stage17P2M4BContract.FAULT_INJECTION_ENABLED)
         assertFalse(Stage17P2LMockContract.NATIVE_EXECUTION_ENABLED)
+    }
+
+    @Test fun coreQaDeniesAutomaticUpdatesAndArbitraryExportOnlyForExactPackage() {
+        assertFalse(CoreQaPolicy.allowsAutomaticModelUpdates(CoreQaPolicy.PACKAGE))
+        assertFalse(CoreQaPolicy.allowsCustomExport(CoreQaPolicy.PACKAGE))
+        for (id in listOf("io.github.ioannes78.voica", "io.github.ioannes78.voica.qa",
+            "io.github.ioannes78.voica.m4blab", "example.coreqa", "${CoreQaPolicy.PACKAGE}.other")) {
+            assertTrue(CoreQaPolicy.allowsAutomaticModelUpdates(id))
+            assertTrue(CoreQaPolicy.allowsCustomExport(id))
+        }
+    }
+
+    @Test fun exactPublishedManifestPositivePath() {
+        val file = System.getenv("WENZHI_COREQA_PINNED_MANIFEST")
+        if (System.getenv("WENZHI_COREQA_REQUIRE_PINNED_MANIFEST") == "1") {
+            assertNotNull("CI must supply the exact published manifest", file)
+        }
+        if (file == null) return
+        val source = File(file).readText(Charsets.UTF_8)
+        val catalog = ModelCatalogCodec.decode(CoreQaPolicy.requirePinnedManifestText(source))
+        assertSame(catalog, CoreQaPolicy.requirePinnedGemma(catalog))
+        val gemma = requireNotNull(catalog.model(STAGE17_GEMMA_4_E2B_CANDIDATE_ID))
+        for (mutation in listOf(
+            gemma.copy(revision = 2),
+            gemma.copy(runtimeVersionMax = "0.19.0"),
+            gemma.copy(autoUpdateEligible = true),
+            gemma.copy(packageSha256 = "a".repeat(64)),
+            gemma.copy(files = gemma.files.map { it.copy(sha256 = "b".repeat(64)) }),
+        )) {
+            try {
+                CoreQaPolicy.requirePinnedGemma(catalog.copy(models = catalog.models.map {
+                    if (it.modelId == gemma.modelId) mutation else it
+                }))
+                fail("Mutated Gemma descriptor accepted")
+            } catch (_: IllegalArgumentException) {
+                // identity must be exact
+            }
+        }
+        println("COREQA_PINNED_MANIFEST actualPublishedAsset=true identityValidated=true mutationsRejected=5")
     }
 
     @Test fun manifestTamperFailsBeforeDecode() {

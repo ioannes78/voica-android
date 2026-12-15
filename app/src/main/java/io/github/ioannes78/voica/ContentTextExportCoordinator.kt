@@ -194,6 +194,9 @@ class ContentTextExportCoordinator(
         format: TextExportFormat,
         treeUri: Uri,
     ): TextExportResult {
+        if (!CoreQaPolicy.allowsCustomExport(appContext.packageName)) {
+            return customExportDenied(document, format)
+        }
         val locationLabel = destinationStore.resolveTreeLabel(treeUri)
         val result =
             withContext(ioDispatcher) {
@@ -250,6 +253,9 @@ class ContentTextExportCoordinator(
         format: TextExportFormat,
         destinationUri: Uri,
     ): TextExportResult {
+        if (!CoreQaPolicy.allowsCustomExport(appContext.packageName)) {
+            return customExportDenied(document, format)
+        }
         val result =
             withContext(ioDispatcher) {
                 val displayName = safeBaseName(document.baseName) + format.extension
@@ -275,6 +281,15 @@ class ContentTextExportCoordinator(
         publishFeedback(result, format)
         return result
     }
+
+    private fun customExportDenied(document: TextContentDocument, format: TextExportFormat): TextExportResult =
+        TextExportResult(
+            exported = false,
+            displayName = safeBaseName(document.baseName) + format.extension,
+            error = CoreQaPolicy.CUSTOM_EXPORT_DENIED,
+            mimeType = format.mimeType,
+            locationLabel = ExportDestinationStore.DEFAULT_SHORT_LABEL,
+        ).also { publishFeedback(it, format) }
 
     private fun publishFeedback(
         result: TextExportResult,

@@ -26,12 +26,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import io.github.ioannes78.voica.CoreQaPolicy
 import io.github.ioannes78.voica.ExportDestinationSnapshot
 import io.github.ioannes78.voica.ExportDestinationStore
 
 @Composable
 fun ExportSettingsCard() {
     val context = LocalContext.current
+    val customExportAllowed = CoreQaPolicy.allowsCustomExport(context.packageName)
     val store = remember(context) { ExportDestinationStore(context) }
     val destination by store.destination.collectAsState()
     val displayLocation = remember(destination.treeUri, destination.label) {
@@ -40,7 +42,7 @@ fun ExportSettingsCard() {
 
     val folderLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-            if (uri != null) {
+            if (uri != null && customExportAllowed) {
                 val flags =
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or
                         Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -71,14 +73,14 @@ fun ExportSettingsCard() {
             HorizontalDivider()
             ListItem(
                 headlineContent = { Text("保存位置") },
-                supportingContent = { Text(displayLocation) },
+                supportingContent = { Text(if (customExportAllowed) displayLocation else CoreQaPolicy.CUSTOM_EXPORT_DENIED) },
                 leadingContent = {
                     Icon(Icons.Outlined.FolderOpen, contentDescription = null)
                 },
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .clickable { folderLauncher.launch(destination.treeUri) },
+                        .clickable(enabled = customExportAllowed) { folderLauncher.launch(destination.treeUri) },
             )
             HorizontalDivider()
             ListItem(
