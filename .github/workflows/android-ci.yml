@@ -508,9 +508,16 @@ jobs:
             --configuration-cache \
             --stacktrace
 
-      - name: CoreQA variant JVM policy tests
+      # These tests are pure package-policy tests; AGP only creates the debug host test
+      # task in this project. Actual CoreQA variant isolation is verified from its APK.
+      - name: CoreQA shared JVM policy and legacy brand contract tests
         shell: bash
-        run: gradle :app:testCoreQaUnitTest --tests '*CoreQaPolicyTest' --configuration-cache --stacktrace
+        run: |
+          set -euo pipefail
+          gradle :app:testDebugUnitTest \
+            --tests '*CoreQaPolicyTest' \
+            --tests '*Stage16XWenzhiBrandResourceContractTest' \
+            --configuration-cache --stacktrace
 
       - name: Verify CoreQA APK
         shell: bash
