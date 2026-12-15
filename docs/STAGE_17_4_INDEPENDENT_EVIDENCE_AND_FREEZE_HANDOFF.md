@@ -1,0 +1,57 @@
+# Stage 17.4 — independent evidence and physical Freeze readiness handoff
+
+Status: PREPARATION ONLY / APPROVAL REQUIRED / NO-GO. This handoff neither imports data nor authorizes an APK or device experiment.
+
+## Verified baseline
+
+Audited source: 2b64fbedf522a12610fdc2bae8f470bb18687097. PR37 draft/unmerged, main 28ec9a837c5b0debac8e6d32ab99e0cf8d80be12. Android PR CI 49555625279 / Fast PR Gate 152581268806 SUCCESS (BUILD SUCCESSFUL in 30s); quality 49555625339 SUCCESS; safe observation 49555625246 SUCCESS; production 49555625316 SKIPPED. G03H aggregates and all15 policy controls reproduced. Fixed holdout baseline .8529/.8387, R6 .8824/.8710; candidateEligible=false, defaultPromoted=false. G03 diagnostic package complete, semantic validity gap remains open.
+
+## A. External retrieval data: approval packet, not approval
+
+Reuse the existing offline importer and host evaluator; do not create another corpus pipeline. See tools/offline-qa-eval/README.md, CMRC2018_LICENSE_EVIDENCE.md, sources.lock.json and import_cmrc2018.py. Repository records upstream CC BY-SA 4.0 declaration, pinned commit c0eb1b6ba219847457e6af3180da722bbeb656af, LICENCE blob 3b7b82d0da2db857eda1a798dbd908ea136f07b5. These are existing engineering evidence, not newly verified legal clearance.
+
+Proposed first file for review (not approved): squad-style-data/cmrc2018_train.json, Git blob cd56f7d38f6f4a6f92df2616479bbf134a37bebf, 7408757 bytes. One pinned input per run. Reviewer must check underlying content rights, attribution, ShareAlike obligations, local-only evaluation purpose, and redistribution restrictions. An authorized reviewer must calculate SHA-256 of exact local input and approve that exact hash. No corpus download/import performed by this handoff.
+
+Actual importer requires --license-review JSON with approved boolean true, sha256 matching exact input, nonempty reviewer, license, evidenceUrl, and matching pinned Git blob/size. The following is deliberately non-authorizing:
+
+```json
+{
+  "approved": false,
+  "sha256": "",
+  "reviewer": "",
+  "license": "CC-BY-SA-4.0",
+  "evidenceUrl": "https://ymcui.com/cmrc2018/"
+}
+```
+
+Do not flip approved without actual human review. Keep input, review, generated outputs and excerpts outside repository/APK/CI. After approval only, use local commands from repository root:
+
+```sh
+python3 tools/offline-qa-eval/import_cmrc2018.py "$INPUT" "$NEW_OUTPUT_DIR" --license-review "$REVIEW_JSON" --per-split 200
+WENZHI_QA_CORPUS_DIR="$NEW_OUTPUT_DIR" WENZHI_QA_CORPUS_SPLIT=development ./gradlew :core:ai:test --tests '*OfflineQaExternalCorpusTest'
+```
+
+Output directory must not exist. This proposed sample size follows importer default, not a quality threshold. Record input SHA, pinned blob, importer SHA, seed, manifest hashes and aggregate rejected/coverable/retrieved/packed counts. Review duplicate/near-duplicate risk before evaluating. Do not run holdout until candidate and protocol locked; do not combine independent split runs. Public reading-comprehension data is not a blind meeting-transcript test, and artificial anchors are not playable audio citations. Do not replace the existing fixed gate or claim it passes from new data. Existing fixed holdout is not a tuning source.
+
+## B. Independent recording QA and claim labels (separate corpus, proposal)
+
+Prefer consented, rights-cleared Chinese recording/transcript material held locally, with meeting, interview, study and daily task contexts. Independent annotator(s) establish answerability, required supporting evidence spans, alternative valid answers, scoped claims and ambiguous/insufficient cases without seeing candidate results. Group by recording/session and near-duplicate content before development/evaluation split. Keep the evaluation labels inaccessible to algorithm tuning; freeze manifest and candidate before opening evaluation. No synthetic author-labeled G03 case counts as independent evidence. Use consent, minimization and de-identification; never upload private recording or transcript to repository or CI without express approval.
+
+Proposed annotation fields: opaque recording/group id, transcript revision digest, question, answerability, gold evidence refs/spans, supported/unsupported/ambiguous claim label, reason category, adjudication status, source/consent reference, split. For real audio, additionally record verified canonical asset/profile identity and sample range; don't fake playable ranges. Ambiguous cases reported separately rather than forced into binary truth. No collection, annotation, dataset size approval or real model execution claimed.
+
+Existing V2 acceptance targets remain: candidate recall >=90%, supported claims >=95%, correct insufficient refusal >=95%; legal citations/canonical mapping 100% on fixtures; zero cross-recording/stale refs or critical numeric fixture errors. P7B fixed micro/macro >=.90 unchanged. Before real evaluation define denominators, handling of ambiguity and refusal, metric units and device performance/seek thresholds; no invented new release gate. G03H EXPLICIT_RISK remains research candidate only.
+
+## C. Stage 17.3 core-product physical Freeze (separate from deferred M4B1)
+
+Source: STAGE_17_3_LONG_TRANSCRIPT_INTELLIGENCE_AUTOMATED_GATE.md section7/8, plus P2-M4B1_DEFERRAL_HANDOFF.md. The October QA APK artifact expired per recorded retention; do not pass its old digest as a new installable build. Latest diagnostic workflow success is not a fresh authorized core-product QA APK or physical Freeze.
+
+Before scheduling: select explicit approved core-product QA scope, compatible physical ARM64 device, exact source/QA variant/signer/model identity, and authorized fresh APK gate. Confirm current safety/backend restrictions from exact source before any run; do not rely on historical AUTO settings alone. No GPU/JNI or fault injection, process-kill experiment or poison reset under this document. Historical process-restart checklist item requires a separately reviewed safe procedure; if unavailable record BLOCKED, not PASS. Optional isolated M4B1 remains DEFERRED / NOT CLOSED / B1-4 NO-GO under explicit prior decision, not a prerequisite to reactivate automatically. Keep admission/fault switches false, trustedEnrollment=false; no clearing old .qa data.
+
+Core checklist (all currently NOT VERIFIED by this handoff): Direct sanity; Long route/progress; serial checkpoint; explicit Resume; safe approved restart procedure/no automatic inference; Cancel; Current/Candidate/History; Revision/export; Evidence playback; Offline (preinstalled model); resource observation. Record each case with exact APK/source digest, model revision, device/OS/RAM, action/result, evidence artifact, PASS/FAIL/BLOCKED, operator and date. Stop on failure or unsafe condition, preserve evidence, no workaround of runtime locks. Freeze requires actual reviewed physical results and exact-source gates, not simulated or cloud-only results.
+
+## D. Decision needed
+
+1. Approve review of the pinned CMRC file for local host evaluation (not redistribution), identify authorized reviewer/actual hash-bound review; or choose consented first-party material instead. Separate independent recording annotation still needed for end-to-end QA.
+2. Approve preparation of a scoped fresh core-product Stage 17.3 QA APK and identify physical device availability, without reactivating optional M4B1 or changing frozen runtime.
+
+Until these prerequisites are satisfied, no real corpus import, real model/device test, production promotion, formal P7C–P9 entry or merge. No repeat R6/G03 tuning. This document is an actionable approval request, not a release decision.
