@@ -140,6 +140,15 @@ android {
             buildConfigField("boolean", "ALLOW_CANDIDATE_MODEL_CHANNEL", "false")
             matchingFallbacks += listOf("release")
         }
+        create("coreQaProduct") {
+            // R3 compile-only local library candidate; same isolated identity, never old .qa.
+            // No physical installation authorization and no native/model admission.
+            initWith(getByName("release"))
+            applicationIdSuffix = ".coreqa"
+            signingConfig = signingConfigs.getByName("qa")
+            buildConfigField("boolean", "ALLOW_CANDIDATE_MODEL_CHANNEL", "false")
+            matchingFallbacks += listOf("release")
+        }
         create("releaseQa") {
             // Production-like, minified/shrunk candidate signed only with the public QA identity.
             // Same QA application ID allows an in-place upgrade from earlier Stage 14 QA builds.
@@ -182,6 +191,12 @@ android {
 androidComponents {
     onVariants(selector().withBuildType("coreQa")) { variant ->
         variant.outputs.forEach { it.versionName.set("1.1.0-core-qa") }
+    }
+    onVariants(selector().withBuildType("coreQaProduct")) { variant ->
+        variant.outputs.forEach {
+            it.versionCode.set(93)
+            it.versionName.set("1.1.0-core-qa-library-r3")
+        }
     }
     onVariants(selector().withBuildType("m4bLab")) { variant ->
         variant.packaging.jniLibs.excludes.add("**/*.so")

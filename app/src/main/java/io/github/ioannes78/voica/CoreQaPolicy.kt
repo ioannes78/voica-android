@@ -36,6 +36,20 @@ internal object CoreQaPolicy {
     fun allowsOfflineQa(applicationId: String): Boolean = !isCoreQa(applicationId)
     const val EXECUTION_DENIED = "CoreQA 尚未获得真机执行授权"
 
+    // R3 library only: bounded PCM WAV from a user-selected local Android provider.
+    // Provider identity is not proof of file provenance; operator must use fresh fixtures.
+    const val LIBRARY_MAX_IMPORT_BYTES = 64L * 1024 * 1024
+    fun allowsImportProvider(applicationId: String, scheme: String?, authority: String?): Boolean =
+        !isCoreQa(applicationId) || (scheme == "content" && authority in setOf(
+            "com.android.externalstorage.documents",
+            "com.android.providers.downloads.documents",
+            "com.android.providers.media.documents",
+        ))
+    fun allowsImportContainer(applicationId: String, isWav: Boolean): Boolean =
+        !isCoreQa(applicationId) || isWav
+    fun allowsImportSize(applicationId: String, bytes: Long): Boolean =
+        !isCoreQa(applicationId) || bytes in 0..LIBRARY_MAX_IMPORT_BYTES
+
     fun requirePinnedManifestText(text: String): String {
         val actual = MessageDigest.getInstance("SHA-256")
             .digest(text.toByteArray(Charsets.UTF_8))

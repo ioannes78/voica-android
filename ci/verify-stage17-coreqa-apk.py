@@ -10,12 +10,15 @@ NS = "{http://schemas.android.com/apk/res/android}"
 def val(node, key, default=None):
     return node.get(NS + key, default)
 
-def check_manifest(root):
+def check_manifest(root, mode="preflight"):
+    assert mode in ("preflight", "library")
+    application = "CoreQaPreflightApplication" if mode == "preflight" else "CoreQaLibraryApplication"
+    launcher = "CoreQaPreflightActivity" if mode == "preflight" else "CoreQaLibraryActivity"
     assert root.get("package") == PKG
     assert val(root, "sharedUserId") is None
     app = root.find("application")
     assert app is not None
-    assert val(app, "name") == "io.github.ioannes78.voica.CoreQaPreflightApplication"
+    assert val(app, "name") == "io.github.ioannes78.voica." + application
     assert val(app, "allowBackup") == "false"
     assert val(app, "usesCleartextTraffic") == "false"
     assert val(app, "debuggable", "false") == "false"
@@ -35,22 +38,23 @@ def check_manifest(root):
                 assert val(node, "authorities") == PKG + ".fileprovider", name
             continue
         active.append((node.tag, name))
-        assert node.tag == "activity" and name == "io.github.ioannes78.voica.CoreQaPreflightActivity", name
+        assert node.tag == "activity" and name == "io.github.ioannes78.voica." + launcher, name
         assert val(node, "exported") == "true"
         assert val(node, "process") is None
         assert any(val(a, "name") == "android.intent.action.MAIN" for a in node.findall("intent-filter/action"))
         assert any(val(a, "name") == "android.intent.category.LAUNCHER" for a in node.findall("intent-filter/category"))
-    assert active == [("activity", "io.github.ioannes78.voica.CoreQaPreflightActivity")], active
+    assert active == [("activity", "io.github.ioannes78.voica." + launcher)], active
 
 def main():
     apk = sys.argv[1]
     xml = subprocess.check_output(["apkanalyzer", "manifest", "print", apk])
-    check_manifest(ET.fromstring(xml))
+    mode = sys.argv[2] if len(sys.argv) > 2 else "preflight"
+    check_manifest(ET.fromstring(xml), mode)
     with zipfile.ZipFile(apk) as z:
         assert z.testzip() is None
         abis = {name.split("/")[1] for name in z.namelist()
                 if name.startswith("lib/") and name.endswith(".so")}
         assert abis == {"arm64-v8a"}, abis
-    print("CORE_QA_PREFLIGHT_GATE PASS: one read-only launcher; no jobs, native execution entry or dangerous permissions")
+    print(f"CORE_QA_{mode.upper()}_GATE PASS: one scoped launcher; no jobs or dangerous permissions")
 if __name__ == "__main__":
     main()

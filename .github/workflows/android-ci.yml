@@ -160,8 +160,20 @@ jobs:
             :engine:local-llm:assembleDebug \
             :app:testDebugUnitTest \
             :app:assembleM4bLab \
+            :app:assembleCoreQaProduct \
             --configuration-cache \
             --stacktrace
+
+      - name: Verify CoreQA R3 local library candidate without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="app/build/outputs/apk/coreQaProduct/app-coreQaProduct.apk"
+          bash ci/verify-release-artifact.sh "$apk" io.github.ioannes78.voica.coreqa 93 1.1.0-core-qa-library-r3 qa
+          bash ci/verify-release-security.sh "$apk"
+          python3 ci/verify-stage17-coreqa-apk.py "$apk" library
+          test -s app/build/outputs/mapping/coreQaProduct/mapping.txt
+          echo "COREQA_LIBRARY_R3 compile_and_manifest_only=true publish=false deviceExecution=false"
 
       - name: Require actual CoreQA pinned-manifest positive-path test evidence
         shell: bash

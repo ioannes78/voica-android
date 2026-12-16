@@ -52,6 +52,22 @@ class CoreQaPolicyTest {
         }
     }
 
+    @Test fun localLibraryCandidateRejectsNonlocalAndNonWavAndOversizeBeforeNativePaths() {
+        val id = CoreQaPolicy.PACKAGE
+        assertTrue(CoreQaPolicy.allowsImportProvider(id, "content", "com.android.externalstorage.documents"))
+        assertTrue(CoreQaPolicy.allowsImportProvider(id, "content", "com.android.providers.downloads.documents"))
+        assertFalse(CoreQaPolicy.allowsImportProvider(id, "content", "com.google.android.apps.docs.storage"))
+        assertFalse(CoreQaPolicy.allowsImportProvider(id, "file", null))
+        assertFalse(CoreQaPolicy.allowsImportProvider(id, "content", "io.github.ioannes78.voica.qa.fileprovider"))
+        assertTrue(CoreQaPolicy.allowsImportContainer(id, true))
+        assertFalse(CoreQaPolicy.allowsImportContainer(id, false))
+        assertTrue(CoreQaPolicy.allowsImportSize(id, CoreQaPolicy.LIBRARY_MAX_IMPORT_BYTES))
+        assertFalse(CoreQaPolicy.allowsImportSize(id, CoreQaPolicy.LIBRARY_MAX_IMPORT_BYTES + 1))
+        assertTrue(CoreQaPolicy.allowsImportProvider("io.github.ioannes78.voica.qa", "content", "other"))
+        assertTrue(CoreQaPolicy.allowsImportContainer("io.github.ioannes78.voica", false))
+        assertTrue(CoreQaPolicy.allowsImportSize("io.github.ioannes78.voica", Long.MAX_VALUE))
+    }
+
     @Test fun exactPublishedManifestPositivePath() {
         val file = System.getenv("WENZHI_COREQA_PINNED_MANIFEST")
         if (System.getenv("WENZHI_COREQA_REQUIRE_PINNED_MANIFEST") == "1") {

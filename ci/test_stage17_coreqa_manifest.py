@@ -18,6 +18,15 @@ class TestManifestGate(unittest.TestCase):
     def test_accepts_only_preflight(self):
         gate.check_manifest(ET.fromstring(BASE))
 
+    def test_library_candidate_has_separate_exact_mode(self):
+        library = BASE.replace("CoreQaPreflightApplication", "CoreQaLibraryApplication").replace(
+            "CoreQaPreflightActivity", "CoreQaLibraryActivity")
+        gate.check_manifest(ET.fromstring(library), "library")
+        with self.assertRaises(AssertionError):
+            gate.check_manifest(ET.fromstring(library))
+        with self.assertRaises(AssertionError):
+            gate.check_manifest(ET.fromstring(BASE), "library")
+
     def test_rejects_mutations(self):
         bad = [
             BASE.replace("CoreQaPreflightApplication", "VoicaApplication"),
