@@ -27,6 +27,15 @@ internal object CoreQaPolicy {
     fun allowsCustomExport(applicationId: String): Boolean = !isCoreQa(applicationId)
     const val CUSTOM_EXPORT_DENIED = "CoreQA 仅允许导出到独立默认下载目录"
 
+    // CQ6 prerequisite build: deny before touching native owners or model state.
+    // A later reviewed product build needs an explicit new admission contract.
+    // Do not derive execution authorization from package presence, a clean journal,
+    // a preference, a successful preflight, or a debug intent.
+    fun allowsNativeModelValidation(applicationId: String): Boolean = !isCoreQa(applicationId)
+    fun allowsLocalLlmExecution(applicationId: String): Boolean = !isCoreQa(applicationId)
+    fun allowsOfflineQa(applicationId: String): Boolean = !isCoreQa(applicationId)
+    const val EXECUTION_DENIED = "CoreQA 尚未获得真机执行授权"
+
     fun requirePinnedManifestText(text: String): String {
         val actual = MessageDigest.getInstance("SHA-256")
             .digest(text.toByteArray(Charsets.UTF_8))

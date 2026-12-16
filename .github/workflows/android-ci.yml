@@ -134,6 +134,7 @@ jobs:
         env:
           WENZHI_COREQA_PINNED_MANIFEST: ${{ runner.temp }}/coreqa-pinned-manifest.json
           WENZHI_COREQA_REQUIRE_PINNED_MANIFEST: "1"
+          WENZHI_COREQA_PINNED_MANIFEST_SHA256: "58c6399afdc9898482d040abb585f74d8437b4a5eaaaf6728d471c212318614a"
           WENZHI_QA_SYNTHETIC_E2E_DIR: ${{ runner.temp }}/wenzhi-qa-external-smoke
           WENZHI_QA_REQUIRE_SYNTHETIC_E2E: "1"
         run: |
@@ -161,6 +162,23 @@ jobs:
             :app:assembleM4bLab \
             --configuration-cache \
             --stacktrace
+
+      - name: Require actual CoreQA pinned-manifest positive-path test evidence
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          p = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaPolicyTest.xml")
+          root = ET.parse(p).getroot()
+          cases = [c for c in root.findall(".//testcase") if c.get("name") == "exactPublishedManifestPositivePath"]
+          assert len(cases) == 1, "CoreQA manifest positive-path test missing"
+          assert all(cases[0].find(k) is None for k in ("skipped", "failure", "error"))
+          output = " ".join(e.text or "" for e in root.findall(".//system-out"))
+          marker = "COREQA_PINNED_MANIFEST actualPublishedAsset=true identityValidated=true mutationsRejected=5"
+          assert marker in output, "CoreQA manifest positive-path evidence missing"
+          print(marker)
+          PY
 
       - name: Diagnose first Robolectric unit-test failure without bypassing tests
         if: failure()

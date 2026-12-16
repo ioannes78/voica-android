@@ -214,6 +214,11 @@ tasks.register("verifyProductionSigningConfiguration") {
 // outside Gradle's dependency cache. Maven Central rate limits shared CI IPs
 // with HTTP 429. Use the same Google-hosted Central mirror preferred upstream.
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    // A CI-only positive-path test must not reuse a cache entry from an ordinary
+    // local run without the pinned public manifest. The content itself is checked
+    // by the workflow and Kotlin codec, and its required/optional mode is an input.
+    inputs.property("coreQaPinnedManifestRequired", providers.environmentVariable("WENZHI_COREQA_REQUIRE_PINNED_MANIFEST").orElse("0"))
+    inputs.property("coreQaPinnedManifestIdentity", providers.environmentVariable("WENZHI_COREQA_PINNED_MANIFEST_SHA256").orElse("absent"))
     systemProperty(
         "robolectric.dependency.repo.url",
         "https://maven-central.storage-download.googleapis.com/maven2",

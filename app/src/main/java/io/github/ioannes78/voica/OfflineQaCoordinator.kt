@@ -26,11 +26,13 @@ internal class OfflineQaCoordinator(
     private val criticalTaskReason: () -> String?,
     private val retrieval: OfflineQaRetrieval = OfflineQaRetrieval(),
     private val packer: OfflineQaContextPacker = OfflineQaContextPacker(),
+    private val executionAllowed: () -> Boolean = { true },
 ) {
     suspend fun ask(
         request: OfflineQaRequest,
         history: List<OfflineQaHistoryTurn> = emptyList(),
     ): OfflineQaOutcome {
+        if (!executionAllowed()) return OfflineQaOutcome.Failed(OfflineQaFailureCode.RESOURCE_BLOCKED)
         val lease = admission.tryAcquire(OfflineAiTaskAdmission.Kind.QA, request.source.recordingId)
             ?: return OfflineQaOutcome.Failed(OfflineQaFailureCode.RUNTIME_BUSY)
         try {
@@ -193,5 +195,6 @@ internal fun createOfflineQaCoordinator(
         generate = { prompt, config -> runtime.generate(prompt, config) },
         runtimeState = { runtime.state.value },
         criticalTaskReason = { container.offlineSummaryCriticalTaskReason() },
+        executionAllowed = { CoreQaPolicy.allowsOfflineQa(context.applicationContext.packageName) },
     )
 }

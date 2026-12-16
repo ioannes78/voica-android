@@ -53,6 +53,9 @@ internal class AndroidIsolatedModelCandidateValidator(
         descriptor: ModelDescriptor,
         installedDirectory: File,
     ) {
+        check(CoreQaPolicy.allowsNativeModelValidation(application.packageName)) {
+            CoreQaPolicy.EXECUTION_DENIED
+        }
         validationMutex.withLock {
             require(installedDirectory.isDirectory) {
                 "STATIC_VALIDATION_FAILED · 模型安装目录不存在"
@@ -182,7 +185,8 @@ class IsolatedModelValidationService : Service() {
     private val binder = Binder()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    override fun onBind(intent: Intent?): IBinder {
+    override fun onBind(intent: Intent?): IBinder? {
+        if (!CoreQaPolicy.allowsNativeModelValidation(packageName)) return null
         val request = ValidationRequest.fromIntent(intent)
         scope.launch {
             validate(request)

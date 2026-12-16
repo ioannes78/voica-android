@@ -38,6 +38,7 @@ class AppLocalLlmRuntime internal constructor(
     private val resourceProbe: AndroidLocalLlmResourceProbe =
         AndroidLocalLlmResourceProbe(context.applicationContext),
 ) {
+    private val applicationId = context.applicationContext.packageName
     private val executionController = LocalLlmExecutionController(coordinator)
 
     val state: StateFlow<LocalLlmRuntimeState> = coordinator.state
@@ -48,6 +49,13 @@ class AppLocalLlmRuntime internal constructor(
         config: LocalLlmRuntimeConfig = LocalLlmRuntimeConfig(),
         resourceDecisionOverride: LocalLlmResourceDecision? = null,
     ): LocalLlmGenerationResult {
+        if (!CoreQaPolicy.allowsLocalLlmExecution(applicationId)) {
+            throw modelFailure(
+                code = LocalLlmFailureCode.BACKEND_UNSUPPORTED,
+                message = CoreQaPolicy.EXECUTION_DENIED,
+                policy = config.backendPolicy,
+            )
+        }
         require(prompt.isNotBlank()) { "prompt must not be blank" }
 
         // Stage 17.2 R4 final safety containment.

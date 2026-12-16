@@ -39,6 +39,19 @@ class CoreQaPolicyTest {
         }
     }
 
+    @Test fun prerequisiteBuildDeniesAllCoreQaNativeAndQaEntryPolicies() {
+        val id = CoreQaPolicy.PACKAGE
+        assertFalse(CoreQaPolicy.allowsNativeModelValidation(id))
+        assertFalse(CoreQaPolicy.allowsLocalLlmExecution(id))
+        assertFalse(CoreQaPolicy.allowsOfflineQa(id))
+        for (other in listOf("io.github.ioannes78.voica", "io.github.ioannes78.voica.qa",
+            "io.github.ioannes78.voica.m4blab", "example.coreqa", "$id.other")) {
+            assertTrue(CoreQaPolicy.allowsNativeModelValidation(other))
+            assertTrue(CoreQaPolicy.allowsLocalLlmExecution(other))
+            assertTrue(CoreQaPolicy.allowsOfflineQa(other))
+        }
+    }
+
     @Test fun exactPublishedManifestPositivePath() {
         val file = System.getenv("WENZHI_COREQA_PINNED_MANIFEST")
         if (System.getenv("WENZHI_COREQA_REQUIRE_PINNED_MANIFEST") == "1") {

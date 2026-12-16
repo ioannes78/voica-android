@@ -39,6 +39,20 @@ class OfflineQaCoordinatorTest {
         verify: suspend () -> LocalLlmModelIdentity = { model },
     ) = OfflineQaCoordinator(gate, read, verify, generate, state, critical)
 
+    @Test fun blockedCoreQaDoesNotAcquireLeaseReadSourceResolveModelOrGenerate() = runBlocking {
+        val c = OfflineQaCoordinator(
+            admission = gate,
+            requireCurrent = { error("must not read source") },
+            verifyModel = { error("must not resolve model") },
+            generate = { _, _ -> error("must not generate") },
+            runtimeState = { error("must not read runtime") },
+            criticalTaskReason = { error("must not inspect tasks") },
+            executionAllowed = { CoreQaPolicy.allowsOfflineQa(CoreQaPolicy.PACKAGE) },
+        )
+        assertEquals(OfflineQaOutcome.Failed(OfflineQaFailureCode.RESOURCE_BLOCKED), c.ask(request))
+        assertNull(gate.current())
+    }
+
     @Test fun successUsesScopedSchemaAndRevalidatesBeforeAndAfterGeneration() = runBlocking {
         var reads = 0
         val c = coordinator(read = { reads++; source }, generate = { _, config ->
