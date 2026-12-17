@@ -43,7 +43,9 @@ jobs:
       group: android-ci-fast-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # R3 adds a third app compilation. Keep the gate complete, but serialize the
+    # heavy Kotlin variants instead of competing for one compiler daemon heap.
+    timeout-minutes: 30
     env:
       # Keep fast validation build identity stable so commit churn does not invalidate
       # Gradle Configuration Cache. QA/production artifacts receive the real source SHA.
@@ -159,10 +161,32 @@ jobs:
             :engine:local-llm:testDebugUnitTest \
             :engine:local-llm:assembleDebug \
             :app:testDebugUnitTest \
-            :app:assembleM4bLab \
-            :app:assembleCoreQaProduct \
+            --no-parallel --max-workers=1 \
+            -Pkotlin.daemon.jvmargs=-Xmx3072m \
             --configuration-cache \
             --stacktrace
+
+      # Separate Gradle invocations, each with only one app variant. No test or
+      # compiler optimization is disabled. All three must pass in sequence.
+      - name: Compile existing isolated M4B Lab variant (no execution)
+        shell: bash
+        run: |
+          set -euo pipefail
+          free -m
+          gradle :app:assembleM4bLab \
+            --no-parallel --max-workers=1 \
+            -Pkotlin.daemon.jvmargs=-Xmx3072m \
+            --configuration-cache --stacktrace
+
+      - name: Compile CoreQA R3 library candidate (no execution)
+        shell: bash
+        run: |
+          set -euo pipefail
+          free -m
+          gradle :app:assembleCoreQaProduct \
+            --no-parallel --max-workers=1 \
+            -Pkotlin.daemon.jvmargs=-Xmx3072m \
+            --configuration-cache --stacktrace
 
       - name: Verify CoreQA R3 local library candidate without publishing
         shell: bash
