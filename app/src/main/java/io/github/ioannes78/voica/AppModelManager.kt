@@ -188,6 +188,9 @@ fun createVoicaModelManager(
     application: Application,
     useRegistry: ModelUseRegistry,
 ): ModelManager {
+    check(CoreQaPolicy.allowsFullModelManager(application.packageName)) {
+        "CoreQA full model-manager startup is not admitted"
+    }
     val bundledCatalogText =
         application.assets.open(VoicaModelChannel.BOOTSTRAP_CATALOG_ASSET)
             .bufferedReader(Charsets.UTF_8)

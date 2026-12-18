@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Fail closed on any unexpected CQ1–CQ4 merged manifest execution surface."""
+import hashlib
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
 PKG = "io.github.ioannes78.voica.coreqa"
+CATALOG_ASSET = "assets/coreqa-pinned-model-catalog.json"
+CATALOG_BYTES = 29589
+CATALOG_SHA256 = "58c6399afdc9898482d040abb585f74d8437b4a5eaaaf6728d471c212318614a"
 NS = "{http://schemas.android.com/apk/res/android}"
 def val(node, key, default=None):
     return node.get(NS + key, default)
@@ -45,6 +49,19 @@ def check_manifest(root, mode="preflight"):
         assert any(val(a, "name") == "android.intent.category.LAUNCHER" for a in node.findall("intent-filter/category"))
     assert active == [("activity", "io.github.ioannes78.voica." + launcher)], active
 
+def check_catalog_asset(archive, mode):
+    entries = [entry for entry in archive.infolist() if entry.filename == CATALOG_ASSET]
+    if mode == "preflight":
+        assert not entries, "Read-only preflight must not contain product catalog asset"
+        return
+    assert mode == "library"
+    assert len(entries) == 1, "CoreQA product requires exactly one pinned catalog asset"
+    entry = entries[0]
+    assert entry.file_size == CATALOG_BYTES, "CoreQA catalog asset length mismatch"
+    raw = archive.read(entry)
+    assert len(raw) == CATALOG_BYTES, "CoreQA catalog asset read length mismatch"
+    assert hashlib.sha256(raw).hexdigest() == CATALOG_SHA256, "CoreQA catalog asset SHA mismatch"
+
 def main():
     apk = sys.argv[1]
     xml = subprocess.check_output(["apkanalyzer", "manifest", "print", apk])
@@ -55,6 +72,9 @@ def main():
         abis = {name.split("/")[1] for name in z.namelist()
                 if name.startswith("lib/") and name.endswith(".so")}
         assert abis == {"arm64-v8a"}, abis
+        check_catalog_asset(z, mode)
+        if mode == "library":
+            print(f"CORE_QA_PINNED_CATALOG_ASSET PASS bytes={CATALOG_BYTES} sha256={CATALOG_SHA256}")
     print(f"CORE_QA_{mode.upper()}_GATE PASS: one scoped launcher; no jobs or dangerous permissions")
 if __name__ == "__main__":
     main()

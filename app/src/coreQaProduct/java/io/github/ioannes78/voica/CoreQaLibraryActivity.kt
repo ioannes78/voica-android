@@ -38,7 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 
-/** R4 uses the real Room/library stack, without creating the full product AppContainer. */
+/** R5 uses the real Room/library stack, without creating the full product AppContainer. */
 class CoreQaLibraryApplication : Application() {
     internal val library by lazy {
         check(CoreQaPolicy.isCoreQa(packageName))
@@ -104,6 +104,7 @@ class CoreQaLibraryActivity : ComponentActivity() {
     private lateinit var library: CoreQaLibraryContainer
     private val foregroundOwner = Any()
     private var selectedId by mutableStateOf<String?>(null)
+    private var catalogVisible by mutableStateOf(false)
 
     private fun selectRecording(id: String?) {
         library.playback.select(foregroundOwner, id)
@@ -128,13 +129,15 @@ class CoreQaLibraryActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("selectedRecordingId", selectedId)
+        outState.putBoolean("catalogVisible", catalogVisible)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         check(CoreQaPolicy.isCoreQa(packageName))
         library = (application as CoreQaLibraryApplication).library
-        selectedId = savedInstanceState?.getString("selectedRecordingId")
+        catalogVisible = savedInstanceState?.getBoolean("catalogVisible") == true
+        selectedId = if (catalogVisible) null else savedInstanceState?.getString("selectedRecordingId")
         setContent {
             VoicaTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -142,17 +145,24 @@ class CoreQaLibraryActivity : ComponentActivity() {
                     val recordings by library.repository.recordings.collectAsState(initial = emptyList())
                     val snapshot by library.playback.snapshot.collectAsState()
                     val selected = recordings.firstOrNull { it.id == selectedId }
-                    BackHandler(enabled = selectedId != null) { selectRecording(null) }
+                    BackHandler(enabled = selectedId != null || catalogVisible) {
+                        if (catalogVisible) catalogVisible = false else selectRecording(null)
+                    }
                     val contentModifier = Modifier.fillMaxSize().padding(top = 12.dp)
-                    Column(modifier = if (selectedId != null) {
+                    Column(modifier = if (selectedId != null || catalogVisible) {
                         contentModifier.verticalScroll(rememberScrollState())
                     } else contentModifier) {
                         Text("闻知 CoreQA · 本地录音库", style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.padding(horizontal = 16.dp))
-                        Text("R4 · 本地 WAV 与前台播放；模型、转写及总结尚未开放",
+                        Text("R5 · 本地 WAV、前台播放与只读模型目录",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                        if (selectedId != null) {
+                        if (catalogVisible) {
+                            Button(onClick = { catalogVisible = false }, modifier = Modifier.padding(16.dp)) {
+                                Text("返回录音库")
+                            }
+                            CoreQaPinnedModelCatalogPanel()
+                        } else if (selectedId != null) {
                             Button(onClick = { selectRecording(null) }, modifier = Modifier.padding(16.dp)) {
                                 Text("返回录音库")
                             }
@@ -185,6 +195,12 @@ class CoreQaLibraryActivity : ComponentActivity() {
                                 }
                             }
                         } else {
+                            Button(onClick = {
+                                selectRecording(null)
+                                catalogVisible = true
+                            }, modifier = Modifier.padding(horizontal = 16.dp)) {
+                                Text("离线模型目录")
+                            }
                             RecordingLibraryRoute(
                                 padding = PaddingValues(0.dp), viewModel = vm,
                                 onOpenRecording = { selectRecording(it) },

@@ -1,6 +1,7 @@
 package io.github.ioannes78.voica
 
 import java.io.File
+import java.io.ByteArrayInputStream
 import io.github.ioannes78.voica.model.ModelCatalogCodec
 import org.junit.Assert.*
 import org.junit.Test
@@ -41,11 +42,13 @@ class CoreQaPolicyTest {
 
     @Test fun prerequisiteBuildDeniesAllCoreQaNativeAndQaEntryPolicies() {
         val id = CoreQaPolicy.PACKAGE
+        assertFalse(CoreQaPolicy.allowsFullModelManager(id))
         assertFalse(CoreQaPolicy.allowsNativeModelValidation(id))
         assertFalse(CoreQaPolicy.allowsLocalLlmExecution(id))
         assertFalse(CoreQaPolicy.allowsOfflineQa(id))
         for (other in listOf("io.github.ioannes78.voica", "io.github.ioannes78.voica.qa",
             "io.github.ioannes78.voica.m4blab", "example.coreqa", "$id.other")) {
+            assertTrue(CoreQaPolicy.allowsFullModelManager(other))
             assertTrue(CoreQaPolicy.allowsNativeModelValidation(other))
             assertTrue(CoreQaPolicy.allowsLocalLlmExecution(other))
             assertTrue(CoreQaPolicy.allowsOfflineQa(other))
@@ -94,6 +97,20 @@ class CoreQaPolicyTest {
         val catalog = ModelCatalogCodec.decode(CoreQaPolicy.requirePinnedManifestText(source))
         assertSame(catalog, CoreQaPolicy.requirePinnedGemma(catalog))
         val gemma = requireNotNull(catalog.model(STAGE17_GEMMA_4_E2B_CANDIDATE_ID))
+        val projected = CoreQaPinnedModelCatalog.read(File(file).inputStream())
+        assertEquals(gemma.modelId, projected.modelId)
+        assertEquals(CoreQaPolicy.GEMMA_REVISION, projected.revision)
+        assertEquals("0.18.0", projected.runtimeVersion)
+        assertEquals("gemma-4-E2B-it.litertlm", projected.fileName)
+        assertEquals(CoreQaPolicy.GEMMA_BYTES, projected.bytes)
+        assertEquals(CoreQaPolicy.GEMMA_SHA256, projected.sha256)
+        // A one-byte same-size mutation is rejected by the runtime asset reader.
+        val corrupted = File(file).readBytes()
+        corrupted[0] = (corrupted[0].toInt() xor 1).toByte()
+        assertThrows(IllegalArgumentException::class.java) {
+            CoreQaPinnedModelCatalog.read(ByteArrayInputStream(corrupted))
+        }
+        println("COREQA_OFFLINE_CATALOG_READER realPinnedAsset=true displayOnly=true sameSizeTamperRejected=true")
         for (mutation in listOf(
             gemma.copy(revision = 2),
             gemma.copy(runtimeVersionMax = "0.19.0"),
@@ -111,6 +128,20 @@ class CoreQaPolicyTest {
             }
         }
         println("COREQA_PINNED_MANIFEST actualPublishedAsset=true identityValidated=true mutationsRejected=5")
+    }
+
+    @Test fun offlineCatalogReaderRejectsTruncatedOversizedAndBadDigestAndClosesStream() {
+        for (length in listOf(0, CoreQaPinnedModelCatalog.MANIFEST_BYTES - 1,
+            CoreQaPinnedModelCatalog.MANIFEST_BYTES, CoreQaPinnedModelCatalog.MANIFEST_BYTES + 1)) {
+            var closed = false
+            val stream = object : ByteArrayInputStream(ByteArray(length)) {
+                override fun close() { closed = true; super.close() }
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                CoreQaPinnedModelCatalog.read(stream)
+            }
+            assertTrue("catalog stream must close", closed)
+        }
     }
 
     @Test fun manifestTamperFailsBeforeDecode() {

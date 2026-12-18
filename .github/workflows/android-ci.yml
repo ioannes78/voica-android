@@ -178,26 +178,34 @@ jobs:
             -Pkotlin.daemon.jvmargs=-Xmx3072m \
             --configuration-cache --stacktrace
 
-      - name: Compile CoreQA R4 library/playback candidate (no execution)
+      - name: Compile CoreQA R5 catalog/library/playback candidate (no execution)
         shell: bash
         run: |
           set -euo pipefail
           free -m
+          # Package the exact already-verified release metadata, not model weights.
+          # Only this variant receives the asset; no source-control or preflight copy.
+          asset="app/src/coreQaProduct/assets/coreqa-pinned-model-catalog.json"
+          test ! -e "$asset"
+          install -D -m 0644 "$RUNNER_TEMP/coreqa-pinned-manifest.json" "$asset"
+          trap 'rm -f "$asset"' EXIT
+          test "$(wc -c < "$asset")" = 29589
+          echo "58c6399afdc9898482d040abb585f74d8437b4a5eaaaf6728d471c212318614a  $asset" | sha256sum --check
           gradle :app:assembleCoreQaProduct \
             --no-parallel --max-workers=1 \
             -Pkotlin.daemon.jvmargs=-Xmx3072m \
             --configuration-cache --stacktrace
 
-      - name: Verify CoreQA R4 local library/playback candidate without publishing
+      - name: Verify CoreQA R5 local catalog/library/playback candidate without publishing
         shell: bash
         run: |
           set -euo pipefail
           apk="app/build/outputs/apk/coreQaProduct/app-coreQaProduct.apk"
-          bash ci/verify-release-artifact.sh "$apk" io.github.ioannes78.voica.coreqa 94 1.1.0-core-qa-playback-r4 qa
+          bash ci/verify-release-artifact.sh "$apk" io.github.ioannes78.voica.coreqa 95 1.1.0-core-qa-catalog-r5 qa
           bash ci/verify-release-security.sh "$apk"
           python3 ci/verify-stage17-coreqa-apk.py "$apk" library
           test -s app/build/outputs/mapping/coreQaProduct/mapping.txt
-          echo "COREQA_PLAYBACK_R4 compile_and_manifest_only=true publish=false deviceExecution=false"
+          echo "COREQA_CATALOG_R5 compile_and_manifest_only=true publish=false deviceExecution=false"
 
       - name: Require actual CoreQA pinned-manifest positive-path test evidence
         shell: bash
@@ -214,6 +222,9 @@ jobs:
           marker = "COREQA_PINNED_MANIFEST actualPublishedAsset=true identityValidated=true mutationsRejected=5"
           assert marker in output, "CoreQA manifest positive-path evidence missing"
           print(marker)
+          reader = "COREQA_OFFLINE_CATALOG_READER realPinnedAsset=true displayOnly=true sameSizeTamperRejected=true"
+          assert reader in output, "CoreQA offline catalog reader positive-path evidence missing"
+          print(reader)
           PY
 
       - name: Diagnose first Robolectric unit-test failure without bypassing tests

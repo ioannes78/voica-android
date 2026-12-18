@@ -31,6 +31,9 @@ internal object CoreQaPolicy {
     // A later reviewed product build needs an explicit new admission contract.
     // Do not derive execution authorization from package presence, a clean journal,
     // a preference, a successful preflight, or a debug intent.
+    // Full manager construction registers durable installers/startup recovery.
+    // CoreQA must use its separate read-only catalog, not that runtime.
+    fun allowsFullModelManager(applicationId: String): Boolean = !isCoreQa(applicationId)
     fun allowsNativeModelValidation(applicationId: String): Boolean = !isCoreQa(applicationId)
     fun allowsLocalLlmExecution(applicationId: String): Boolean = !isCoreQa(applicationId)
     fun allowsOfflineQa(applicationId: String): Boolean = !isCoreQa(applicationId)

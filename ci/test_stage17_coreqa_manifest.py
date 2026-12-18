@@ -1,4 +1,7 @@
 import importlib.util
+import io
+import zipfile
+import warnings
 import pathlib
 import unittest
 import xml.etree.ElementTree as ET
@@ -26,6 +29,25 @@ class TestManifestGate(unittest.TestCase):
             gate.check_manifest(ET.fromstring(library))
         with self.assertRaises(AssertionError):
             gate.check_manifest(ET.fromstring(BASE), "library")
+
+    def test_catalog_gate_rejects_missing_truncated_same_size_tamper_and_duplicates(self):
+        for entries in ([], [b""], [b"x" * gate.CATALOG_BYTES],
+                        [b"x" * gate.CATALOG_BYTES, b"x" * gate.CATALOG_BYTES]):
+            with self.subTest(entries=len(entries)):
+                packed = io.BytesIO()
+                with zipfile.ZipFile(packed, "w") as z:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", UserWarning)
+                        for entry in entries:
+                            z.writestr(gate.CATALOG_ASSET, entry)
+                with zipfile.ZipFile(packed) as z:
+                    with self.assertRaises(AssertionError):
+                        gate.check_catalog_asset(z, "library")
+                    if entries:
+                        with self.assertRaises(AssertionError):
+                            gate.check_catalog_asset(z, "preflight")
+                    else:
+                        gate.check_catalog_asset(z, "preflight")
 
     def test_rejects_mutations(self):
         bad = [
