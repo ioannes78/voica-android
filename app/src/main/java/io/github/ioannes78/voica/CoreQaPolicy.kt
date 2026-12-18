@@ -50,6 +50,11 @@ internal object CoreQaPolicy {
     fun allowsImportSize(applicationId: String, bytes: Long): Boolean =
         !isCoreQa(applicationId) || bytes in 0..LIBRARY_MAX_IMPORT_BYTES
 
+    fun allowsCanonicalSource(role: io.github.ioannes78.voica.database.AudioAssetRole,
+        container: String?, bytes: Long): Boolean =
+        role == io.github.ioannes78.voica.database.AudioAssetRole.IMPORTED_ORIGINAL &&
+            container == "WAV" && bytes in 1..LIBRARY_MAX_IMPORT_BYTES
+
     fun requirePinnedManifestText(text: String): String {
         val actual = MessageDigest.getInstance("SHA-256")
             .digest(text.toByteArray(Charsets.UTF_8))

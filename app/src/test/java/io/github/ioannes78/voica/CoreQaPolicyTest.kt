@@ -68,6 +68,17 @@ class CoreQaPolicyTest {
         assertTrue(CoreQaPolicy.allowsImportSize("io.github.ioannes78.voica", Long.MAX_VALUE))
     }
 
+    @Test fun coreQaCanonicalAdmissionNeverAllowsDeviceOrCompressedSource() {
+        val imported = io.github.ioannes78.voica.database.AudioAssetRole.IMPORTED_ORIGINAL
+        val device = io.github.ioannes78.voica.database.AudioAssetRole.DEVICE_OPUS
+        assertTrue(CoreQaPolicy.allowsCanonicalSource(imported, "WAV", 44L))
+        assertFalse(CoreQaPolicy.allowsCanonicalSource(imported, "RAW_OPUS", 44L))
+        assertFalse(CoreQaPolicy.allowsCanonicalSource(imported, "MP3", 44L))
+        assertFalse(CoreQaPolicy.allowsCanonicalSource(device, "WAV", 44L))
+        assertFalse(CoreQaPolicy.allowsCanonicalSource(imported, "WAV", 0L))
+        assertFalse(CoreQaPolicy.allowsCanonicalSource(imported, "WAV", CoreQaPolicy.LIBRARY_MAX_IMPORT_BYTES + 1L))
+    }
+
     @Test fun exactPublishedManifestPositivePath() {
         val file = System.getenv("WENZHI_COREQA_PINNED_MANIFEST")
         if (System.getenv("WENZHI_COREQA_REQUIRE_PINNED_MANIFEST") == "1") {

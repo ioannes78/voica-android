@@ -33,6 +33,7 @@ class AndroidPlaybackController(
     context: Context,
     sourceResolver: AudioSourceResolver,
     private val scope: CoroutineScope,
+    private val resumeAfterTransientFocusLoss: Boolean = true,
 ) : PlaybackController {
     private val appContext = context.applicationContext
     private val environmentMutex = Mutex()
@@ -41,7 +42,7 @@ class AndroidPlaybackController(
         sinkFactory = AndroidAudioTrackSinkFactory(),
         scope = scope,
     )
-    private val focusPolicy = PlaybackFocusPolicy()
+    private val focusPolicy = PlaybackFocusPolicy(resumeAfterTransientFocusLoss)
     private var released = false
     private val interruptionEpoch = AtomicLong(0L)
 
@@ -93,10 +94,15 @@ class AndroidPlaybackController(
             IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
-        audioFocus.audioManager.registerAudioDeviceCallback(
-            routeCallback,
-            Handler(Looper.getMainLooper()),
-        )
+        try {
+            audioFocus.audioManager.registerAudioDeviceCallback(
+                routeCallback,
+                Handler(Looper.getMainLooper()),
+            )
+        } catch (error: Exception) {
+            runCatching { appContext.unregisterReceiver(noisyReceiver) }
+            throw error
+        }
     }
 
     override suspend fun load(recordingId: String) {
@@ -200,10 +206,17 @@ class AndroidPlaybackController(
             if (released) return
             released = true
             focusPolicy.cancelResume()
-            audioFocus.abandon()
-            runCatching { appContext.unregisterReceiver(noisyReceiver) }
-            audioFocus.audioManager.unregisterAudioDeviceCallback(routeCallback)
-            core.release()
+            try {
+                audioFocus.abandon()
+            } finally {
+                try {
+                    runCatching { appContext.unregisterReceiver(noisyReceiver) }
+                    audioFocus.audioManager.unregisterAudioDeviceCallback(routeCallback)
+                } finally {
+                    // A platform callback cleanup failure must not leave the sink running.
+                    core.release()
+                }
+            }
         }
     }
 
@@ -233,6 +246,7 @@ class AndroidPlaybackController(
                             core.snapshot.value.state == PlaybackState.PLAYING,
                     )
                     core.pause()
+                    if (!resumeAfterTransientFocusLoss) audioFocus.abandon()
                 }
                 FocusChange.LOSS -> {
                     focusPolicy.cancelResume()

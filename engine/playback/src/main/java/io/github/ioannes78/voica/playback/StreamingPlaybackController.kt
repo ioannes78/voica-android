@@ -259,6 +259,7 @@ class StreamingPlaybackController(
 
             val state = mutableSnapshot.value.state
             if (state != PlaybackState.READY && state != PlaybackState.PAUSED) return
+            currentCoroutineContext().ensureActive()
             current.sink.play()
             startWriterLocked(current)
             startPositionObserverLocked(current)
@@ -436,6 +437,7 @@ class StreamingPlaybackController(
 
         when {
             resumeAfterSeek -> {
+                currentCoroutineContext().ensureActive()
                 current.sink.play()
                 startWriterLocked(current)
                 startPositionObserverLocked(current)
