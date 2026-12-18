@@ -207,7 +207,7 @@ jobs:
           test -s app/build/outputs/mapping/coreQaProduct/mapping.txt
           echo "COREQA_CATALOG_R5 compile_and_manifest_only=true publish=false deviceExecution=false"
 
-      - name: Require actual CoreQA pinned-manifest positive-path test evidence
+      - name: Require actual CoreQA pinned-manifest and synthetic quarantine test evidence
         shell: bash
         run: |
           python3 - <<'PY'
@@ -225,6 +225,26 @@ jobs:
           reader = "COREQA_OFFLINE_CATALOG_READER realPinnedAsset=true displayOnly=true sameSizeTamperRejected=true"
           assert reader in output, "CoreQA offline catalog reader positive-path evidence missing"
           print(reader)
+          quarantine = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaModelQuarantineTest.xml")
+          qroot = ET.parse(quarantine).getroot()
+          expected = {
+              "syntheticVerifiedStagingIsNeverInstalledOrTrustedAfterReopen",
+              "truncatedOversizedAndSameSizeTamperedStreamsAreClosedAndRemoved",
+              "zeroProgressAndProviderReadFailureDoNotLeavePartialCandidate",
+              "cancellationAfterCopyAndReentrantDiscardCannotPublishCandidate",
+              "spaceFailureDeniesOpeningSourceAndLateSpaceLossCleansUp",
+              "persistedReadbackTamperFailsEvenWithValidSourceDigest",
+              "unsafeDirectoryAndCandidateLinksDoNotTouchOtherRoot",
+              "abandonedPartialFileRequiresExplicitDiscardWithoutAutomaticRecovery",
+              "productWrapperRequiresExactPackageAndPinnedIdentityBeforeAnySourceOpen",
+          }
+          qcases = {c.get("name"): c for c in qroot.findall(".//testcase")}
+          assert expected <= qcases.keys(), "CoreQA synthetic quarantine test coverage missing"
+          assert all(qcases[name].find(k) is None for name in expected for k in ("skipped", "failure", "error"))
+          qoutput = " ".join(e.text or "" for e in qroot.findall(".//system-out"))
+          qmarker = "COREQA_QUARANTINE_HOST syntheticOnly=true readbackValidated=true activation=false restartUntrusted=true"
+          assert qmarker in qoutput, "CoreQA synthetic quarantine positive-path evidence missing"
+          print(qmarker)
           PY
 
       - name: Diagnose first Robolectric unit-test failure without bypassing tests
