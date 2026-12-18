@@ -207,7 +207,7 @@ jobs:
           test -s app/build/outputs/mapping/coreQaProduct/mapping.txt
           echo "COREQA_LOCK_R8 compile_and_manifest_only=true publish=false deviceExecution=false"
 
-      - name: Require actual CoreQA pinned-manifest, quarantine, foreground and lease test evidence
+      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease and recovery test evidence
         shell: bash
         run: |
           python3 - <<'PY'
@@ -277,6 +277,24 @@ jobs:
           lmarker = "COREQA_QUARANTINE_LEASE_HOST syntheticOnly=true independentJvmContention=true readbackOnly=true activation=false"
           assert lmarker in loutput, "CoreQA independent JVM lease evidence missing"
           print(lmarker)
+          recovery = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaInstallRecoveryAuditTest.xml")
+          rroot = ET.parse(recovery).getroot()
+          rexpected = {
+              "exactPinnedManifestOnlyAndNoExecutionGrant",
+              "explicitAbsenceDoesNotConflateUnknownOrQuarantineReady",
+              "existingJournalRoundTripAndCorruptionCannotBecomeAbsence",
+              "forgedDescriptorAndLegacyBackgroundProtocolFailClosed",
+              "allExistingJournalPhasesRemainReviewOnlyAfterRestart",
+              "promotedCandidateAndAllActivationWindowsCannotAuthorizeRuntime",
+              "actualStorageSyntheticFixtureSeparatesPromotionMarkerPointerAndIntegrity",
+          }
+          rcases = {c.get("name"): c for c in rroot.findall(".//testcase")}
+          assert rexpected <= rcases.keys(), "CoreQA install recovery review test coverage missing"
+          assert all(rcases[name].find(k) is None for name in rexpected for k in ("skipped", "failure", "error"))
+          routput = " ".join(e.text or "" for e in rroot.findall(".//system-out"))
+          rmarker = "COREQA_INSTALL_RECOVERY_HOST actualPinnedMetadata=true syntheticStorageOnly=true journalCorruptionDenied=true realActivation=false nativeExecution=false"
+          assert rmarker in routput, "CoreQA install recovery review evidence missing"
+          print(rmarker)
           PY
 
       - name: Diagnose first Robolectric unit-test failure without bypassing tests

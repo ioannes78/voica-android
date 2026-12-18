@@ -1,6 +1,7 @@
 package io.github.ioannes78.voica
 
 import io.github.ioannes78.voica.model.ModelCatalogCodec
+import io.github.ioannes78.voica.model.ModelDescriptorSnapshot
 import java.io.InputStream
 import java.security.MessageDigest
 
@@ -24,6 +25,20 @@ internal object CoreQaPinnedModelCatalog {
     const val MANIFEST_BYTES = 29_589
 
     fun read(input: InputStream): CoreQaPinnedGemmaMetadata {
+        val gemma = readInstallReviewSnapshot(input).descriptor
+        val file = gemma.files.single()
+        return CoreQaPinnedGemmaMetadata(
+            modelId = gemma.modelId,
+            revision = gemma.version,
+            runtimeVersion = requireNotNull(gemma.runtimeVersionMin),
+            fileName = file.relativePath,
+            bytes = file.sizeBytes,
+            sha256 = requireNotNull(file.sha256),
+        )
+    }
+
+    /** Exact descriptor snapshot for offline host recovery review; never an install or download permit. */
+    fun readInstallReviewSnapshot(input: InputStream): ModelDescriptorSnapshot {
         val raw = input.use { stream ->
             val bytes = ByteArray(MANIFEST_BYTES)
             var offset = 0
@@ -42,14 +57,8 @@ internal object CoreQaPinnedModelCatalog {
             ModelCatalogCodec.decode(CoreQaPolicy.requirePinnedManifestText(raw.toString(Charsets.UTF_8))),
         )
         val gemma = requireNotNull(catalog.model(STAGE17_GEMMA_4_E2B_CANDIDATE_ID))
-        val file = gemma.files.single()
-        return CoreQaPinnedGemmaMetadata(
-            modelId = gemma.modelId,
-            revision = gemma.version,
-            runtimeVersion = requireNotNull(gemma.runtimeVersionMin),
-            fileName = file.relativePath,
-            bytes = file.sizeBytes,
-            sha256 = requireNotNull(file.sha256),
-        )
+        // Snapshot digest retains the existing ModelInstallBackend semantic (models payload digest).
+        // The different exact raw-asset SHA above is an independent provenance requirement.
+        return ModelDescriptorSnapshot(gemma, catalog.manifestDigest)
     }
 }
