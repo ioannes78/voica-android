@@ -106,6 +106,14 @@ internal class CoreQaForegroundPlayback(
         }
     }
 
+    /** Model staging may start only after the foreground library player is fully released. */
+    suspend fun releaseForModelImport(activity: Any): Boolean {
+        if (owner !== activity || selected != null || cleanupFailed) return false
+        return serial.withLock {
+            owner === activity && selected == null && !cleanupFailed && releaseLocked()
+        }
+    }
+
     private fun current(requestEpoch: Long, recordingId: String): Boolean =
         owner != null && epoch == requestEpoch && selected == recordingId && !cleanupFailed
 

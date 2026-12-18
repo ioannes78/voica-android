@@ -178,7 +178,7 @@ jobs:
             -Pkotlin.daemon.jvmargs=-Xmx3072m \
             --configuration-cache --stacktrace
 
-      - name: Compile CoreQA R5 catalog/library/playback candidate (no execution)
+      - name: Compile CoreQA R7 foreground quarantine candidate (no execution)
         shell: bash
         run: |
           set -euo pipefail
@@ -196,18 +196,18 @@ jobs:
             -Pkotlin.daemon.jvmargs=-Xmx3072m \
             --configuration-cache --stacktrace
 
-      - name: Verify CoreQA R5 local catalog/library/playback candidate without publishing
+      - name: Verify CoreQA R7 foreground quarantine candidate without publishing
         shell: bash
         run: |
           set -euo pipefail
           apk="app/build/outputs/apk/coreQaProduct/app-coreQaProduct.apk"
-          bash ci/verify-release-artifact.sh "$apk" io.github.ioannes78.voica.coreqa 95 1.1.0-core-qa-catalog-r5 qa
+          bash ci/verify-release-artifact.sh "$apk" io.github.ioannes78.voica.coreqa 96 1.1.0-core-qa-import-r7 qa
           bash ci/verify-release-security.sh "$apk"
           python3 ci/verify-stage17-coreqa-apk.py "$apk" library
           test -s app/build/outputs/mapping/coreQaProduct/mapping.txt
-          echo "COREQA_CATALOG_R5 compile_and_manifest_only=true publish=false deviceExecution=false"
+          echo "COREQA_IMPORT_R7 compile_and_manifest_only=true publish=false deviceExecution=false"
 
-      - name: Require actual CoreQA pinned-manifest and synthetic quarantine test evidence
+      - name: Require actual CoreQA pinned-manifest, quarantine and foreground test evidence
         shell: bash
         run: |
           python3 - <<'PY'
@@ -245,6 +245,22 @@ jobs:
           qmarker = "COREQA_QUARANTINE_HOST syntheticOnly=true readbackValidated=true activation=false restartUntrusted=true"
           assert qmarker in qoutput, "CoreQA synthetic quarantine positive-path evidence missing"
           print(qmarker)
+          foreground = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaForegroundModelImportTest.xml")
+          froot = ET.parse(foreground).getroot()
+          fexpected = {
+              "explicitAdmissionAndRestartDoesNotTrustReceipt",
+              "leavingWaitsForWorkerAndRejectsLateSuccess",
+              "deniedPlaybackAdmissionNeverOpensSourceAndRequiresRefresh",
+              "lateCancellationRegistrationNotifiesExactlyOnce",
+              "onlyExactCoreQaLocalDocumentAuthoritiesAllowed",
+          }
+          fcases = {c.get("name"): c for c in froot.findall(".//testcase")}
+          assert fexpected <= fcases.keys(), "CoreQA foreground model import test coverage missing"
+          assert all(fcases[name].find(k) is None for name in fexpected for k in ("skipped", "failure", "error"))
+          foutput = " ".join(e.text or "" for e in froot.findall(".//system-out"))
+          fmarker = "COREQA_FOREGROUND_IMPORT_HOST syntheticOnly=true explicitAdmission=true cancellationWait=true activation=false"
+          assert fmarker in foutput, "CoreQA foreground evidence missing"
+          print(fmarker)
           PY
 
       - name: Diagnose first Robolectric unit-test failure without bypassing tests

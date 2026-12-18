@@ -141,7 +141,7 @@ android {
             matchingFallbacks += listOf("release")
         }
         create("coreQaProduct") {
-            // R5 compile-only local library / foreground playback / offline catalog candidate; same isolated identity, never old .qa.
+            // R7 compile-only foreground quarantine candidate; same isolated identity, never old .qa.
             // No physical installation authorization and no native/model admission.
             initWith(getByName("release"))
             applicationIdSuffix = ".coreqa"
@@ -194,8 +194,8 @@ androidComponents {
     }
     onVariants(selector().withBuildType("coreQaProduct")) { variant ->
         variant.outputs.forEach {
-            it.versionCode.set(95)
-            it.versionName.set("1.1.0-core-qa-catalog-r5")
+            it.versionCode.set(96)
+            it.versionName.set("1.1.0-core-qa-import-r7")
         }
     }
     onVariants(selector().withBuildType("m4bLab")) { variant ->

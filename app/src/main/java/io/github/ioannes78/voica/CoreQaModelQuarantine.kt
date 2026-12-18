@@ -23,9 +23,9 @@ internal enum class CoreQaQuarantinePresence {
 internal data class CoreQaQuarantineReceipt(val bytes: Long, val sha256: String)
 
 /**
- * Future CoreQA foreground import foundation. R6 has NO Android/UI caller.
+ * CoreQA data-only quarantine foundation. R7 has a compile-only foreground adapter.
  * The caller must eventually supply the exact package's private noBackupFilesDir
- * after a separately reviewed device admission; no file/provider access here by default.
+ * through the isolated product adapter; device execution still requires separate admission.
  * There is no ModelStorage, promotion, activation, or native validation.
  */
 internal class CoreQaPinnedModelQuarantine(
@@ -73,8 +73,8 @@ internal class CoreQaPinnedModelQuarantine(
  * Data-only implementation with an injectable bounded identity for tiny host
  * fixtures. Product-facing use must go through CoreQaPinnedModelQuarantine.
  * All methods serialize in this process and must be called off the Android main
- * thread; this is NOT a cross-process/device lock. A blocking provider read must
- * eventually be made cancellable by the future Android adapter.
+ * thread; this is NOT a cross-process/device lock. The Android adapter requests cancellation and descriptor closure;
+ * actual provider behavior still needs separate device evidence.
  */
 internal class CoreQaQuarantineWriter(
     private val privateRoot: File,

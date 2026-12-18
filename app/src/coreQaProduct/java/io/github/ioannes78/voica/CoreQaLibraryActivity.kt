@@ -1,9 +1,13 @@
 package io.github.ioannes78.voica
 
+import android.app.Activity
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.rememberScrollState
@@ -46,7 +50,7 @@ class CoreQaLibraryApplication : Application() {
     }
 }
 
-internal class CoreQaLibraryContainer(application: Application) {
+internal class CoreQaLibraryContainer(private val application: Application) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val root = File(application.noBackupFilesDir, "recordings")
     private val database = VoicaDatabase.create(application)
@@ -75,6 +79,16 @@ internal class CoreQaLibraryContainer(application: Application) {
             AndroidPlaybackController(application, sourceResolver, scope, resumeAfterTransientFocusLoss = false)
         },
     )
+    private val modelImportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val modelImport = CoreQaForegroundModelImport(
+        scope = modelImportScope,
+        createBackend = { CoreQaAndroidModelImportBackend(application) },
+        admitStage = { owner ->
+            withContext(Dispatchers.Main.immediate) { playback.releaseForModelImport(owner) }
+        },
+    )
+    fun modelSource(uri: Uri) = CoreQaAndroidLocalModelSource(application, uri, modelImportScope)
+
     // No onImported automatic conversion, no startup recovery, no model/ASR/BLE owner.
     private val importer = LocalAudioImportCoordinator(
         context = application, repository = repository, recordingsRoot = root,
@@ -105,23 +119,93 @@ class CoreQaLibraryActivity : ComponentActivity() {
     private val foregroundOwner = Any()
     private var selectedId by mutableStateOf<String?>(null)
     private var catalogVisible by mutableStateOf(false)
+    private var resumed by mutableStateOf(false)
+    private var chosenUri by mutableStateOf<Uri?>(null)
+    private var pendingPicker = false
+    private val picker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val expected = pendingPicker
+        pendingPicker = false
+        val uri = result.data?.data
+        if (expected && catalogVisible && result.resultCode == Activity.RESULT_OK && uri != null) {
+            if (CoreQaPolicy.allowsModelDocument(packageName, uri.scheme, uri.authority)) {
+                chosenUri = uri
+            } else {
+                Toast.makeText(this, "仅允许受控的本地文档提供者。", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun chooseModel() {
+        if (!resumed || !catalogVisible || pendingPicker ||
+            library.modelImport.state.value.phase != CoreQaModelImportPhase.EMPTY) return
+        chosenUri = null
+        pendingPicker = true
+        try {
+            picker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
+        } catch (_: Exception) {
+            pendingPicker = false
+            Toast.makeText(this, "无法打开本地文件选择器。", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun confirmModel() {
+        if (!resumed || !catalogVisible) return
+        val uri = chosenUri ?: return
+        if (library.modelImport.stage(foregroundOwner, library.modelSource(uri)) != null) {
+            chosenUri = null
+        }
+    }
+
+    private fun openCatalog() {
+        if (!resumed) return
+        selectRecording(null)
+        catalogVisible = true
+        library.modelImport.enter(foregroundOwner)
+    }
+
+    private fun closeCatalog() {
+        if (library.modelImport.state.value.busy) {
+            library.modelImport.cancel(foregroundOwner)
+            return
+        }
+        pendingPicker = false
+        chosenUri = null
+        library.modelImport.leave(foregroundOwner)
+        catalogVisible = false
+    }
 
     private fun selectRecording(id: String?) {
+        if (id != null && (catalogVisible || library.modelImport.state.value.busy)) return
         library.playback.select(foregroundOwner, id)
         selectedId = id
     }
 
     override fun onResume() {
         super.onResume()
+        resumed = true
+        if (library.modelImport.state.value.busy) {
+            catalogVisible = true
+            selectedId = null
+        }
         library.playback.enter(foregroundOwner, selectedId)
+        if (catalogVisible) library.modelImport.enter(foregroundOwner)
     }
 
     override fun onPause() {
+        resumed = false
+        chosenUri = null
+        library.modelImport.leave(foregroundOwner)
         library.playback.leave(foregroundOwner)
         super.onPause()
     }
 
     override fun onDestroy() {
+        library.modelImport.leave(foregroundOwner)
         library.playback.leave(foregroundOwner)
         super.onDestroy()
     }
@@ -144,24 +228,37 @@ class CoreQaLibraryActivity : ComponentActivity() {
                     val vm: RecordingLibraryViewModel = viewModel(factory = library.factory)
                     val recordings by library.repository.recordings.collectAsState(initial = emptyList())
                     val snapshot by library.playback.snapshot.collectAsState()
+                    val importState by library.modelImport.state.collectAsState()
+                    val showCatalog = catalogVisible || importState.busy
                     val selected = recordings.firstOrNull { it.id == selectedId }
-                    BackHandler(enabled = selectedId != null || catalogVisible) {
-                        if (catalogVisible) catalogVisible = false else selectRecording(null)
+                    BackHandler(enabled = selectedId != null || showCatalog) {
+                        if (showCatalog) closeCatalog() else selectRecording(null)
                     }
                     val contentModifier = Modifier.fillMaxSize().padding(top = 12.dp)
-                    Column(modifier = if (selectedId != null || catalogVisible) {
+                    Column(modifier = if (selectedId != null || showCatalog) {
                         contentModifier.verticalScroll(rememberScrollState())
                     } else contentModifier) {
                         Text("闻知 CoreQA · 本地录音库", style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.padding(horizontal = 16.dp))
-                        Text("R5 · 本地 WAV、前台播放与只读模型目录",
+                        Text("R7 · 本地 WAV、前台播放与受控隔离暂存",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                        if (catalogVisible) {
-                            Button(onClick = { catalogVisible = false }, modifier = Modifier.padding(16.dp)) {
+                        if (showCatalog) {
+                            Button(onClick = ::closeCatalog, modifier = Modifier.padding(16.dp),
+                                enabled = !importState.busy) {
                                 Text("返回录音库")
                             }
-                            CoreQaPinnedModelCatalogPanel()
+                            CoreQaPinnedModelCatalogPanel(
+                                importState = importState, hasSelection = chosenUri != null,
+                                foreground = resumed && catalogVisible,
+                                onChoose = ::chooseModel, onConfirm = {
+                                    if (!vm.hasPendingLocalFileOperation()) confirmModel()
+                                    else Toast.makeText(this@CoreQaLibraryActivity, "请先等待录音文件操作结束。", Toast.LENGTH_SHORT).show()
+                                },
+                                onCancel = { library.modelImport.cancel(foregroundOwner) },
+                                onRefresh = { if (resumed) library.modelImport.refresh(foregroundOwner) },
+                                onDiscard = { if (resumed) library.modelImport.discard(foregroundOwner) },
+                            )
                         } else if (selectedId != null) {
                             Button(onClick = { selectRecording(null) }, modifier = Modifier.padding(16.dp)) {
                                 Text("返回录音库")
@@ -196,8 +293,8 @@ class CoreQaLibraryActivity : ComponentActivity() {
                             }
                         } else {
                             Button(onClick = {
-                                selectRecording(null)
-                                catalogVisible = true
+                                if (!vm.hasPendingLocalFileOperation()) openCatalog()
+                                else Toast.makeText(this@CoreQaLibraryActivity, "请先等待录音文件操作结束。", Toast.LENGTH_SHORT).show()
                             }, modifier = Modifier.padding(horizontal = 16.dp)) {
                                 Text("离线模型目录")
                             }

@@ -48,6 +48,14 @@ internal object CoreQaPolicy {
             "com.android.providers.downloads.documents",
             "com.android.providers.media.documents",
         ))
+    // Model selection is stricter than recording import: only exact package and
+    // Android local document authorities; this is not proof of file provenance.
+    fun allowsModelDocument(applicationId: String, scheme: String?, authority: String?): Boolean =
+        isCoreQa(applicationId) && scheme == "content" && authority in setOf(
+            "com.android.externalstorage.documents",
+            "com.android.providers.downloads.documents",
+        )
+
     fun allowsImportContainer(applicationId: String, isWav: Boolean): Boolean =
         !isCoreQa(applicationId) || isWav
     fun allowsImportSize(applicationId: String, bytes: Long): Boolean =
