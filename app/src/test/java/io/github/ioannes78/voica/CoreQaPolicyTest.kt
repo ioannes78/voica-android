@@ -75,6 +75,11 @@ class CoreQaPolicyTest {
         assertFalse(CoreQaPolicy.allowsCanonicalSource(imported, "RAW_OPUS", 44L))
         assertFalse(CoreQaPolicy.allowsCanonicalSource(imported, "MP3", 44L))
         assertFalse(CoreQaPolicy.allowsCanonicalSource(device, "WAV", 44L))
+        assertFalse(CoreQaPolicy.allowsCanonicalSource(io.github.ioannes78.voica.database.AudioAssetRole.DEVICE_WAV, "WAV", 44L))
+        assertFalse(CoreQaPolicy.allowsCanonicalSource("UNKNOWN", "WAV", 44L))
+        assertFalse(CoreQaPolicy.allowsCanonicalSource(imported, null, 44L))
+        assertFalse(CoreQaPolicy.allowsCanonicalSource(imported, "wav", 44L))
+        assertTrue(CoreQaPolicy.allowsCanonicalSource(imported, "WAV", CoreQaPolicy.LIBRARY_MAX_IMPORT_BYTES))
         assertFalse(CoreQaPolicy.allowsCanonicalSource(imported, "WAV", 0L))
         assertFalse(CoreQaPolicy.allowsCanonicalSource(imported, "WAV", CoreQaPolicy.LIBRARY_MAX_IMPORT_BYTES + 1L))
     }

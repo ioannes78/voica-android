@@ -50,8 +50,8 @@ internal object CoreQaPolicy {
     fun allowsImportSize(applicationId: String, bytes: Long): Boolean =
         !isCoreQa(applicationId) || bytes in 0..LIBRARY_MAX_IMPORT_BYTES
 
-    fun allowsCanonicalSource(role: io.github.ioannes78.voica.database.AudioAssetRole,
-        container: String?, bytes: Long): Boolean =
+    // Room stores AudioAssetRole constants as strings, not an enum/object type.
+    fun allowsCanonicalSource(role: String, container: String?, bytes: Long): Boolean =
         role == io.github.ioannes78.voica.database.AudioAssetRole.IMPORTED_ORIGINAL &&
             container == "WAV" && bytes in 1..LIBRARY_MAX_IMPORT_BYTES
 
