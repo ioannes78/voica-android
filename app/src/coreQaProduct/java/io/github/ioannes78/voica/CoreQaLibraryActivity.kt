@@ -240,7 +240,7 @@ class CoreQaLibraryActivity : ComponentActivity() {
                     } else contentModifier) {
                         Text("闻知 CoreQA · 本地录音库", style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.padding(horizontal = 16.dp))
-                        Text("R7 · 本地 WAV、前台播放与受控隔离暂存",
+                        Text("R8 · 本地 WAV、前台播放与受控隔离暂存",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                         if (showCatalog) {

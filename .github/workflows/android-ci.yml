@@ -178,7 +178,7 @@ jobs:
             -Pkotlin.daemon.jvmargs=-Xmx3072m \
             --configuration-cache --stacktrace
 
-      - name: Compile CoreQA R7 foreground quarantine candidate (no execution)
+      - name: Compile CoreQA R8 foreground quarantine lease candidate (no execution)
         shell: bash
         run: |
           set -euo pipefail
@@ -196,18 +196,18 @@ jobs:
             -Pkotlin.daemon.jvmargs=-Xmx3072m \
             --configuration-cache --stacktrace
 
-      - name: Verify CoreQA R7 foreground quarantine candidate without publishing
+      - name: Verify CoreQA R8 foreground quarantine lease candidate without publishing
         shell: bash
         run: |
           set -euo pipefail
           apk="app/build/outputs/apk/coreQaProduct/app-coreQaProduct.apk"
-          bash ci/verify-release-artifact.sh "$apk" io.github.ioannes78.voica.coreqa 96 1.1.0-core-qa-import-r7 qa
+          bash ci/verify-release-artifact.sh "$apk" io.github.ioannes78.voica.coreqa 97 1.1.0-core-qa-lock-r8 qa
           bash ci/verify-release-security.sh "$apk"
           python3 ci/verify-stage17-coreqa-apk.py "$apk" library
           test -s app/build/outputs/mapping/coreQaProduct/mapping.txt
-          echo "COREQA_IMPORT_R7 compile_and_manifest_only=true publish=false deviceExecution=false"
+          echo "COREQA_LOCK_R8 compile_and_manifest_only=true publish=false deviceExecution=false"
 
-      - name: Require actual CoreQA pinned-manifest, quarantine and foreground test evidence
+      - name: Require actual CoreQA pinned-manifest, quarantine, foreground and lease test evidence
         shell: bash
         run: |
           python3 - <<'PY'
@@ -261,6 +261,22 @@ jobs:
           fmarker = "COREQA_FOREGROUND_IMPORT_HOST syntheticOnly=true explicitAdmission=true cancellationWait=true activation=false"
           assert fmarker in foutput, "CoreQA foreground evidence missing"
           print(fmarker)
+          lease = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaQuarantineLeaseTest.xml")
+          lroot = ET.parse(lease).getroot()
+          lexpected = {
+              "readOnlyInspectionAndReverifyNeverCreateReadiness",
+              "legacyCandidateRequiresFullReverifyAndFailedReadbackRetainsBytes",
+              "reverifyCancellationAndReentrantMutationRetainCandidateAndReleaseLease",
+              "unsafeLockLeafDeniesSourceAndPreservesUnrelatedData",
+              "independentJvmLockDeniesAllCandidateOperationsUntilRelease",
+          }
+          lcases = {c.get("name"): c for c in lroot.findall(".//testcase")}
+          assert lexpected <= lcases.keys(), "CoreQA lease test coverage missing"
+          assert all(lcases[name].find(k) is None for name in lexpected for k in ("skipped", "failure", "error"))
+          loutput = " ".join(e.text or "" for e in lroot.findall(".//system-out"))
+          lmarker = "COREQA_QUARANTINE_LEASE_HOST syntheticOnly=true independentJvmContention=true readbackOnly=true activation=false"
+          assert lmarker in loutput, "CoreQA independent JVM lease evidence missing"
+          print(lmarker)
           PY
 
       - name: Diagnose first Robolectric unit-test failure without bypassing tests

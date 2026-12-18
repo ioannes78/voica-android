@@ -4,9 +4,12 @@ import java.io.File
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.OpenOption
+import java.nio.file.StandardOpenOption.CREATE
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.READ
 import java.nio.file.StandardOpenOption.WRITE
@@ -65,6 +68,10 @@ internal class CoreQaPinnedModelQuarantine(
         onCopied: (Long, Long) -> Unit = { _, _ -> },
     ): CoreQaQuarantineReceipt = writer.stage(openSource, checkCancelled, onCopied)
 
+    /** Explicit, data-only readback. Never call on startup; no stored verification/readiness state. */
+    fun reverify(checkCancelled: () -> Unit, onChecked: (Long, Long) -> Unit = { _, _ -> }): CoreQaQuarantineReceipt =
+        writer.reverify(checkCancelled, onChecked)
+
     /** Explicit discard only; no automatic startup recovery or deletion. */
     fun discard() = writer.discard()
 }
@@ -72,9 +79,10 @@ internal class CoreQaPinnedModelQuarantine(
 /**
  * Data-only implementation with an injectable bounded identity for tiny host
  * fixtures. Product-facing use must go through CoreQaPinnedModelQuarantine.
- * All methods serialize in this process and must be called off the Android main
- * thread; this is NOT a cross-process/device lock. The Android adapter requests cancellation and descriptor closure;
- * actual provider behavior still needs separate device evidence.
+ * All methods run off Android Main. The process monitor and stable private-file
+ * advisory lock serialize cooperating writers; neither is a device-wide resource
+ * lock or defense against a noncooperating same-UID writer. The Android adapter
+ * requests cancellation/descriptor closure; device behavior needs separate evidence.
  */
 internal class CoreQaQuarantineWriter(
     private val privateRoot: File,
@@ -88,13 +96,23 @@ internal class CoreQaQuarantineWriter(
     }
 
     fun inspect(): CoreQaQuarantinePresence = synchronized(processLock) {
-        val directory = try {
-            quarantineDirectory(create = false)
+        if (transactionActive) return@synchronized CoreQaQuarantinePresence.UNSAFE_ENTRY
+        try {
+            val base = privateBase()
+            val lock = base.resolve(LOCK_NAME)
+            // Read-only legacy inspection: never create a lock, directory or file on inspection.
+            // Presence is only advisory; all future writes/readback acquire the lock and recheck.
+            if (!Files.exists(lock, NOFOLLOW_LINKS)) inspectLocked(base)
+            else withFileLease(base, create = false) { inspectLocked(base) }
         } catch (_: Exception) {
-            return@synchronized CoreQaQuarantinePresence.UNSAFE_ENTRY
-        } ?: return@synchronized CoreQaQuarantinePresence.ABSENT
+            CoreQaQuarantinePresence.UNSAFE_ENTRY
+        }
+    }
+
+    private fun inspectLocked(base: Path): CoreQaQuarantinePresence {
+        val directory = quarantineDirectory(base, create = false) ?: return CoreQaQuarantinePresence.ABSENT
         val entry = directory.resolve(ENTRY_NAME)
-        when {
+        return when {
             !Files.exists(entry, NOFOLLOW_LINKS) -> CoreQaQuarantinePresence.ABSENT
             Files.isRegularFile(entry, NOFOLLOW_LINKS) -> CoreQaQuarantinePresence.UNTRUSTED_BYTES_PRESENT
             else -> CoreQaQuarantinePresence.UNSAFE_ENTRY
@@ -105,23 +123,77 @@ internal class CoreQaQuarantineWriter(
         openSource: () -> InputStream,
         checkCancelled: () -> Unit,
         onCopied: (Long, Long) -> Unit = { _, _ -> },
-    ): CoreQaQuarantineReceipt = synchronized(processLock) {
+    ): CoreQaQuarantineReceipt = transaction {
+        checkCancelled()
+        val base = privateBase()
+        withFileLease(base, create = true) {
+            checkCancelled()
+            stageLocked(base, openSource, checkCancelled, onCopied)
+        }
+    }
+
+    /**
+     * Only evidence of the bytes read under this operation, not installed state,
+     * a durable receipt, lease/handle, or permission to load a native model.
+     * On mismatch/cancel the existing bytes are retained for explicit discard.
+     */
+    fun reverify(
+        checkCancelled: () -> Unit,
+        onChecked: (Long, Long) -> Unit = { _, _ -> },
+    ): CoreQaQuarantineReceipt = transaction {
+        checkCancelled()
+        val base = privateBase()
+        withFileLease(base, create = true) {
+            checkCancelled()
+            val directory = checkNotNull(quarantineDirectory(base, create = false)) { "CoreQA quarantine absent" }
+            verifyEntry(directory.resolve(ENTRY_NAME), checkCancelled, onChecked)
+        }
+    }
+
+    private fun <T> transaction(block: () -> T): T = synchronized(processLock) {
         check(!transactionActive) { "CoreQA quarantine transaction already active" }
         transactionActive = true
-        try {
-            stageLocked(openSource, checkCancelled, onCopied)
-        } finally {
-            transactionActive = false
+        try { block() } finally { transactionActive = false }
+    }
+
+    /**
+     * Stable zero-byte lock leaf in the existing private root. Never unlink or
+     * replace this file: a second process could otherwise lock a different inode.
+     * No blocking OS lock wait, no truncating open, no fallback on unsupported FS.
+     * An absent lock is allowed only for read-only legacy inspection.
+     */
+    private fun <T> withFileLease(base: Path, create: Boolean, block: () -> T): T {
+        val lockPath = base.resolve(LOCK_NAME)
+        if (Files.exists(lockPath, NOFOLLOW_LINKS)) {
+            check(Files.isRegularFile(lockPath, NOFOLLOW_LINKS) &&
+                Files.size(lockPath) == 0L) { "CoreQA unsafe quarantine lock" }
+        } else {
+            check(create) { "CoreQA quarantine lock absent" }
+        }
+        val options = if (create) arrayOf<OpenOption>(CREATE, WRITE, NOFOLLOW_LINKS)
+            else arrayOf<OpenOption>(WRITE, NOFOLLOW_LINKS)
+        return FileChannel.open(lockPath, *options).use { channel ->
+            check(Files.isRegularFile(lockPath, NOFOLLOW_LINKS) &&
+                channel.size() == 0L) { "CoreQA unsafe quarantine lock" }
+            val lease = try {
+                channel.tryLock()
+            } catch (busy: OverlappingFileLockException) {
+                throw IllegalStateException("CoreQA quarantine lock busy", busy)
+            }
+            checkNotNull(lease) { "CoreQA quarantine lock busy" }.use {
+                block()
+            }
         }
     }
 
     private fun stageLocked(
+        base: Path,
         openSource: () -> InputStream,
         checkCancelled: () -> Unit,
         onCopied: (Long, Long) -> Unit,
     ): CoreQaQuarantineReceipt {
         checkCancelled()
-        val directory = checkNotNull(quarantineDirectory(create = true))
+        val directory = checkNotNull(quarantineDirectory(base, create = true))
         val entry = directory.resolve(ENTRY_NAME)
         check(!Files.exists(entry, NOFOLLOW_LINKS)) { "CoreQA quarantine occupied; explicit discard required" }
         val reserve = maxOf(MIN_RESERVE_BYTES, expectedBytes / 10L)
@@ -168,29 +240,10 @@ internal class CoreQaQuarantineWriter(
                 ensureSpace(directory, 0L, reserve)
                 channel.force(true)
             }
-            checkCancelled()
-            check(Files.isRegularFile(entry, NOFOLLOW_LINKS)) { "CoreQA quarantine entry not a regular file" }
-            check(Files.size(entry) == expectedBytes) { "CoreQA quarantine file size mismatch" }
-            // Re-read the persisted file using the same bounded-memory contract.
-            val persisted = MessageDigest.getInstance("SHA-256")
-            Files.newInputStream(entry, READ, NOFOLLOW_LINKS).use { input ->
-                val buffer = ByteArray(BUFFER_BYTES)
-                var checked = 0L
-                while (checked < expectedBytes) {
-                    checkCancelled()
-                    val wanted = minOf(buffer.size.toLong(), expectedBytes - checked).toInt()
-                    val count = input.read(buffer, 0, wanted)
-                    check(count in 1..wanted) { "CoreQA quarantine readback truncated" }
-                    persisted.update(buffer, 0, count)
-                    checked += count.toLong()
-                }
-                check(input.read() == -1) { "CoreQA quarantine readback oversized" }
-            }
-            checkCancelled()
-            check(hex(persisted.digest()) == expectedSha256) { "CoreQA quarantine readback digest mismatch" }
+            val receipt = verifyEntry(entry, checkCancelled)
             completed = true
             // No readiness marker is written. A restart/inspect always reports untrusted bytes.
-            CoreQaQuarantineReceipt(expectedBytes, expectedSha256)
+            receipt
         } catch (error: Throwable) {
             primaryFailure = error
             throw error
@@ -207,22 +260,59 @@ internal class CoreQaQuarantineWriter(
         }
     }
 
-    fun discard() = synchronized(processLock) {
-        check(!transactionActive) { "CoreQA quarantine transaction active" }
-        val directory = quarantineDirectory(create = false) ?: return@synchronized
-        val entry = directory.resolve(ENTRY_NAME)
-        if (Files.exists(entry, NOFOLLOW_LINKS)) {
-            // Never follow links, remove arbitrary directories, or touch another storage root.
-            check(Files.isRegularFile(entry, NOFOLLOW_LINKS)) { "CoreQA quarantine unsafe entry" }
-            Files.delete(entry)
+    private fun verifyEntry(
+        entry: Path,
+        checkCancelled: () -> Unit,
+        onChecked: (Long, Long) -> Unit = { _, _ -> },
+    ): CoreQaQuarantineReceipt {
+        checkCancelled()
+        check(Files.isRegularFile(entry, NOFOLLOW_LINKS)) { "CoreQA quarantine entry not a regular file" }
+        check(Files.size(entry) == expectedBytes) { "CoreQA quarantine file size mismatch" }
+        val persisted = MessageDigest.getInstance("SHA-256")
+        Files.newInputStream(entry, READ, NOFOLLOW_LINKS).use { input ->
+            val buffer = ByteArray(BUFFER_BYTES)
+            var checked = 0L
+            while (checked < expectedBytes) {
+                checkCancelled()
+                val wanted = minOf(buffer.size.toLong(), expectedBytes - checked).toInt()
+                val count = input.read(buffer, 0, wanted)
+                check(count in 1..wanted) { "CoreQA quarantine readback truncated" }
+                persisted.update(buffer, 0, count)
+                checked += count.toLong()
+                onChecked(checked, expectedBytes)
+            }
+            checkCancelled()
+            check(input.read() == -1) { "CoreQA quarantine readback oversized" }
+        }
+        checkCancelled()
+        check(hex(persisted.digest()) == expectedSha256) { "CoreQA quarantine readback digest mismatch" }
+        return CoreQaQuarantineReceipt(expectedBytes, expectedSha256)
+    }
+
+    fun discard() = transaction {
+        val base = privateBase()
+        withFileLease(base, create = true) {
+            val directory = quarantineDirectory(base, create = false)
+            if (directory != null) {
+                val entry = directory.resolve(ENTRY_NAME)
+                if (Files.exists(entry, NOFOLLOW_LINKS)) {
+                    // Never follow links, remove arbitrary directories, or touch another storage root.
+                    check(Files.isRegularFile(entry, NOFOLLOW_LINKS)) { "CoreQA quarantine unsafe entry" }
+                    Files.delete(entry)
+                }
+            }
         }
     }
 
-    private fun quarantineDirectory(create: Boolean): Path? {
+    private fun privateBase(): Path {
         val base = privateRoot.toPath().toAbsolutePath().normalize()
         check(Files.isDirectory(base, NOFOLLOW_LINKS)) { "CoreQA private root unavailable" }
-        val realBase = base.toRealPath()
-        val directory = realBase.resolve(DIRECTORY_NAME)
+        return base.toRealPath()
+    }
+
+    private fun quarantineDirectory(base: Path, create: Boolean): Path? {
+        check(Files.isDirectory(base, NOFOLLOW_LINKS) && base.toRealPath() == base) { "CoreQA private root changed" }
+        val directory = base.resolve(DIRECTORY_NAME)
         if (!Files.exists(directory, NOFOLLOW_LINKS)) {
             if (!create) return null
             Files.createDirectory(directory)
@@ -242,6 +332,7 @@ internal class CoreQaQuarantineWriter(
         var transactionActive = false
         const val DIRECTORY_NAME = "coreqa-model-quarantine"
         const val ENTRY_NAME = "candidate.quarantine"
+        const val LOCK_NAME = "coreqa-quarantine.lock"
         const val BUFFER_BYTES = 1024 * 1024
         const val SPACE_CHECK_INTERVAL_BYTES = 16L * 1024 * 1024
         const val MIN_RESERVE_BYTES = 128L * 1024 * 1024
