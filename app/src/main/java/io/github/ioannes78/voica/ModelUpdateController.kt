@@ -26,6 +26,7 @@ interface ModelUpdateSettingsStore {
 class SharedPreferencesModelUpdateSettingsStore(
     application: Application,
 ) : ModelUpdateSettingsStore {
+    private val automaticAllowed = CoreQaPolicy.allowsAutomaticModelUpdates(application.packageName)
     private val preferences =
         application.getSharedPreferences(
             PREFERENCES_NAME,
@@ -35,9 +36,9 @@ class SharedPreferencesModelUpdateSettingsStore(
         MutableStateFlow(
             ModelUpdateSettings(
                 automaticChecksEnabled =
-                    preferences.getBoolean(KEY_AUTO_CHECK, true),
+                    automaticAllowed && preferences.getBoolean(KEY_AUTO_CHECK, true),
                 automaticSmallModelUpdatesEnabled =
-                    preferences.getBoolean(KEY_AUTO_SMALL, true),
+                    automaticAllowed && preferences.getBoolean(KEY_AUTO_SMALL, true),
             ),
         )
 
@@ -45,18 +46,20 @@ class SharedPreferencesModelUpdateSettingsStore(
         mutableSettings.asStateFlow()
 
     override fun setAutomaticChecksEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_AUTO_CHECK, enabled).apply()
+        val allowed = automaticAllowed && enabled
+        preferences.edit().putBoolean(KEY_AUTO_CHECK, allowed).apply()
         mutableSettings.value =
             mutableSettings.value.copy(
-                automaticChecksEnabled = enabled,
+                automaticChecksEnabled = allowed,
             )
     }
 
     override fun setAutomaticSmallModelUpdatesEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_AUTO_SMALL, enabled).apply()
+        val allowed = automaticAllowed && enabled
+        preferences.edit().putBoolean(KEY_AUTO_SMALL, allowed).apply()
         mutableSettings.value =
             mutableSettings.value.copy(
-                automaticSmallModelUpdatesEnabled = enabled,
+                automaticSmallModelUpdatesEnabled = allowed,
             )
     }
 

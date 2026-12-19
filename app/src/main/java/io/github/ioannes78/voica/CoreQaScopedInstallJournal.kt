@@ -1,0 +1,243 @@
+package io.github.ioannes78.voica
+
+import io.github.ioannes78.voica.model.ModelActivationState
+import io.github.ioannes78.voica.model.ModelDescriptorSnapshot
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.CREATE_NEW
+import java.nio.file.StandardOpenOption.READ
+import java.nio.file.StandardOpenOption.WRITE
+import java.util.Properties
+
+/**
+ * R10 host-only metadata transaction foundation. Uses the EXISTING journal
+ * directory/schema and R8 private cooperative lease, not a second model store.
+ * No production/Activity/startup caller. The only writable phases are REQUESTED,
+ * INTERRUPTED and CANCELLED. An intent is NOT verified bytes, an installer,
+ * permission to promote, runtime admission, or durable readiness.
+ */
+internal class CoreQaScopedInstallJournal private constructor(
+    private val applicationId: String,
+    private val privateRoot: File,
+    private val expected: ModelDescriptorSnapshot,
+    private val nowMs: () -> Long,
+) {
+    private val lease = CoreQaQuarantineWriter(privateRoot, CoreQaPolicy.GEMMA_BYTES, CoreQaPolicy.GEMMA_SHA256)
+
+    /** Explicit inspection only. May create the zero-byte lease, never a journal or model root. */
+    fun inspect(): CoreQaInstallRecoveryEvidence = try {
+        lease.withMetadataLease { base, quarantine -> inspectLocked(base, quarantine) }
+    } catch (_: Exception) {
+        CoreQaInstallRecoveryEvidence(applicationId, CoreQaQuarantinePresence.UNSAFE_ENTRY,
+            CoreQaRecoveryJournal.UnreadableOrConflicting, CoreQaInstalledObservation.INVALID_OR_UNREADABLE, null)
+    }
+
+    /**
+     * Host review intent only. Occupied regular quarantine is still untrusted.
+     * No readback of model bytes or promotion. A pre-existing model storage root
+     * (even empty) is out of scope and requires a separate audited adapter.
+     */
+    fun beginIntent(checkCancelled: () -> Unit = {}): ModelInstallJournalRecord =
+        lease.withMetadataLease { base, quarantine ->
+            checkCancelled()
+            val evidence = inspectLocked(base, quarantine)
+            checkReviewScope(evidence)
+            check(evidence.journal == CoreQaRecoveryJournal.Absent) { "CoreQA journal is not empty" }
+            val now = nowMs()
+            check(now >= 0L)
+            val record = ModelInstallJournalRecord(
+                operationId = OPERATION_ID,
+                snapshot = expected,
+                origin = ModelInstallOrigin.MANUAL,
+                phase = ModelInstallPhase.REQUESTED,
+                createdAtMs = now,
+                updatedAtMs = now,
+            )
+            commitLocked(base, record, checkCancelled)
+        }
+
+    /** Journal-only terminal/interrupted evidence; no automatic resume, deletion or rollback. */
+    fun markInterrupted(expectedRecord: ModelInstallJournalRecord,
+        checkCancelled: () -> Unit = {}): ModelInstallJournalRecord =
+        transition(expectedRecord, ModelInstallPhase.INTERRUPTED, checkCancelled)
+
+    fun markCancelled(expectedRecord: ModelInstallJournalRecord,
+        checkCancelled: () -> Unit = {}): ModelInstallJournalRecord =
+        transition(expectedRecord, ModelInstallPhase.CANCELLED, checkCancelled)
+
+    private fun transition(
+        prior: ModelInstallJournalRecord,
+        next: ModelInstallPhase,
+        checkCancelled: () -> Unit,
+    ): ModelInstallJournalRecord = lease.withMetadataLease { base, quarantine ->
+        checkCancelled()
+        val evidence = inspectLocked(base, quarantine)
+        checkReviewScope(evidence)
+        val actual = (evidence.journal as? CoreQaRecoveryJournal.Recorded)?.record
+        check(actual == prior) { "CoreQA stale or missing journal" }
+        check(prior.operationId == OPERATION_ID && prior.snapshot == expected &&
+            prior.origin == ModelInstallOrigin.MANUAL && prior.executorKind == ModelInstallExecutorKind.NONE &&
+            prior.downloadedBytes == 0L && prior.totalBytes == expected.descriptor.downloadSizeBytes &&
+            prior.attempt == 0 && prior.executorGeneration == 1L &&
+            prior.lastFailureCode == null && prior.lastFailureMessage == null &&
+            !prior.cancelRequested && prior.createdAtMs >= 0L && prior.updatedAtMs >= prior.createdAtMs) {
+            "CoreQA journal is not this scoped intent"
+        }
+        check((prior.phase == ModelInstallPhase.REQUESTED && !prior.requiresUserResume) ||
+            (prior.phase == ModelInstallPhase.INTERRUPTED && prior.requiresUserResume &&
+                next == ModelInstallPhase.CANCELLED)) { "CoreQA journal transition denied" }
+        val updated = prior.copy(
+            phase = next,
+            requiresUserResume = next == ModelInstallPhase.INTERRUPTED,
+            cancelRequested = next == ModelInstallPhase.CANCELLED,
+            updatedAtMs = maxOf(nowMs(), Math.addExact(prior.updatedAtMs, 1L)),
+        )
+        commitLocked(base, updated, checkCancelled)
+    }
+
+    private fun checkReviewScope(evidence: CoreQaInstallRecoveryEvidence) {
+        check(evidence.quarantine == CoreQaQuarantinePresence.UNTRUSTED_BYTES_PRESENT &&
+            evidence.installed == CoreQaInstalledObservation.ABSENT && evidence.activation == EMPTY_ACTIVATION) {
+            "CoreQA review scope is not clean and occupied"
+        }
+        check(evidence.journal != CoreQaRecoveryJournal.UnreadableOrConflicting) {
+            "CoreQA journal unreadable or conflicting"
+        }
+    }
+
+    private fun inspectLocked(base: Path, quarantine: CoreQaQuarantinePresence): CoreQaInstallRecoveryEvidence {
+        val modelsAbsent = Files.notExists(base.resolve("models"), NOFOLLOW_LINKS)
+        return CoreQaInstallRecoveryEvidence(applicationId, quarantine, readStrict(base),
+            if (modelsAbsent) CoreQaInstalledObservation.ABSENT else CoreQaInstalledObservation.INVALID_OR_UNREADABLE,
+            if (modelsAbsent) EMPTY_ACTIVATION else null)
+    }
+
+    /**
+     * Unlike legacy readAll(), never hide malformed records, extra records, unknown
+     * entries or abandoned temp files. Exactly zero or one canonical journal.
+     * No symlinks, bounded bytes, reject duplicate and unrecognized properties.
+     */
+    private fun readStrict(base: Path): CoreQaRecoveryJournal = try {
+        val directory = base.resolve(JOURNAL_DIRECTORY)
+        if (Files.notExists(directory, NOFOLLOW_LINKS)) {
+            CoreQaRecoveryJournal.Absent
+        } else {
+            check(Files.isDirectory(directory, NOFOLLOW_LINKS) && directory.toRealPath() == directory)
+            val entry = Files.newDirectoryStream(directory).use { entries ->
+                val iterator = entries.iterator()
+                if (!iterator.hasNext()) null else iterator.next().also { check(!iterator.hasNext()) }
+            }
+            if (entry == null) CoreQaRecoveryJournal.Absent else {
+                check(entry.fileName.toString().endsWith(SUFFIX))
+                check(Files.isRegularFile(entry, NOFOLLOW_LINKS))
+                check(Files.size(entry) in 1L..MAX_BYTES.toLong())
+                val raw = readBounded(entry)
+                val properties = object : Properties() {
+                    override fun put(key: Any, value: Any): Any? {
+                        check(!containsKey(key)) { "CoreQA duplicate journal property" }
+                        return super.put(key, value)
+                    }
+                }
+                ByteArrayInputStream(raw).use(properties::load)
+                val record = ModelInstallJournalCodec.decode(properties)
+                check(entry.fileName.toString() == record.operationId + SUFFIX)
+                check(ModelInstallJournalCodec.encode(record) == properties) { "CoreQA noncanonical journal fields" }
+                CoreQaRecoveryJournal.Recorded(record)
+            }
+        }
+    } catch (_: Exception) {
+        CoreQaRecoveryJournal.UnreadableOrConflicting
+    }
+
+    private fun readBounded(entry: Path): ByteArray {
+        val out = ByteArrayOutputStream()
+        Files.newInputStream(entry, READ, NOFOLLOW_LINKS).use { input ->
+            val buffer = ByteArray(4096)
+            while (true) {
+                val count = input.read(buffer)
+                if (count == -1) break
+                check(count > 0 && count <= MAX_BYTES - out.size()) { "CoreQA journal exceeds bound" }
+                out.write(buffer, 0, count)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * Same-directory create-new temporary, force data, atomic move only, force
+     * directory, then strict readback. Never truncate the prior committed record.
+     * Before-commit cancellation removes only this call's temp; after a possible
+     * move, failure is uncertain and the target is preserved for manual review.
+     */
+    private fun commitLocked(base: Path, record: ModelInstallJournalRecord,
+        checkCancelled: () -> Unit): ModelInstallJournalRecord {
+        val directory = base.resolve(JOURNAL_DIRECTORY)
+        if (Files.notExists(directory, NOFOLLOW_LINKS)) {
+            Files.createDirectory(directory)
+            forceDirectory(base)
+        }
+        check(Files.isDirectory(directory, NOFOLLOW_LINKS) && directory.toRealPath() == directory)
+        val target = directory.resolve(OPERATION_ID + SUFFIX)
+        val temporary = directory.resolve(OPERATION_ID + SUFFIX + ".tmp")
+        val raw = ByteArrayOutputStream().apply {
+            ModelInstallJournalCodec.encode(record).store(this, "CoreQA local review intent")
+        }.toByteArray()
+        check(raw.size in 1..MAX_BYTES)
+        var created = false
+        try {
+            checkCancelled()
+            FileChannel.open(temporary, CREATE_NEW, WRITE, NOFOLLOW_LINKS).use { channel ->
+                created = true
+                val buffer = ByteBuffer.wrap(raw)
+                while (buffer.hasRemaining()) check(channel.write(buffer) > 0)
+                channel.force(true)
+            }
+            checkCancelled()
+            Files.move(temporary, target, ATOMIC_MOVE, REPLACE_EXISTING)
+            created = false
+            forceDirectory(directory)
+            check((readStrict(base) as? CoreQaRecoveryJournal.Recorded)?.record == record) {
+                "CoreQA journal readback failed"
+            }
+            return record
+        } catch (failure: Throwable) {
+            if (created) {
+                try {
+                    if (Files.deleteIfExists(temporary)) forceDirectory(directory)
+                } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
+            }
+            throw failure
+        }
+    }
+
+    private fun forceDirectory(directory: Path) {
+        // No silent non-atomic/no-fsync fallback. Android support is not established.
+        FileChannel.open(directory, READ, NOFOLLOW_LINKS).use { it.force(true) }
+    }
+
+    companion object {
+        internal const val OPERATION_ID = "coreqa-local-pinned-v1"
+        private const val JOURNAL_DIRECTORY = "model-install-journal"
+        private const val SUFFIX = ".properties"
+        private const val MAX_BYTES = 128 * 1024
+        private val EMPTY_ACTIVATION = ModelActivationState(null, null, null, null)
+
+        fun fromPinnedManifest(applicationId: String, privateRoot: File, manifest: InputStream,
+            nowMs: () -> Long = System::currentTimeMillis): CoreQaScopedInstallJournal {
+            val snapshot = manifest.use {
+                require(CoreQaPolicy.isCoreQa(applicationId))
+                CoreQaPinnedModelCatalog.readInstallReviewSnapshot(it)
+            }
+            return CoreQaScopedInstallJournal(applicationId, privateRoot, snapshot, nowMs)
+        }
+    }
+}

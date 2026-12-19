@@ -143,6 +143,11 @@ class LocalAudioExportCoordinator(
         treeUri: Uri,
         variant: AudioExportVariant = AudioExportVariant.CANONICAL_WAV,
     ): LocalAudioBatchExportResult {
+        if (!CoreQaPolicy.allowsCustomExport(appContext.packageName)) {
+            val result = LocalAudioBatchExportResult(recordingIds.distinct().map(::customExportDenied))
+            publishBatchFeedback(result, ExportDestinationStore.DEFAULT_SHORT_LABEL)
+            return result
+        }
         val locationLabel = destinationStore.resolveTreeLabel(treeUri)
         val result =
             withContext(ioDispatcher) {
@@ -235,6 +240,9 @@ class LocalAudioExportCoordinator(
         destinationUri: Uri,
         variant: AudioExportVariant = AudioExportVariant.CANONICAL_WAV,
     ): LocalAudioExportItemResult {
+        if (!CoreQaPolicy.allowsCustomExport(appContext.packageName)) {
+            return customExportDenied(recordingId).also(::publishItemFeedback)
+        }
         val result =
             withContext(ioDispatcher) {
                 val source =
@@ -271,6 +279,15 @@ class LocalAudioExportCoordinator(
         publishItemFeedback(result)
         return result
     }
+
+    private fun customExportDenied(recordingId: String): LocalAudioExportItemResult =
+        LocalAudioExportItemResult(
+            recordingId = recordingId,
+            exported = false,
+            displayName = null,
+            error = CoreQaPolicy.CUSTOM_EXPORT_DENIED,
+            locationLabel = ExportDestinationStore.DEFAULT_SHORT_LABEL,
+        )
 
     suspend fun prepareShare(
         recordingId: String,
@@ -451,7 +468,7 @@ class LocalAudioExportCoordinator(
                 put(MediaStore.Downloads.MIME_TYPE, source.mimeType)
                 put(
                     MediaStore.Downloads.RELATIVE_PATH,
-                    Environment.DIRECTORY_DOWNLOADS + "/WENZHI/",
+                    Environment.DIRECTORY_DOWNLOADS + "/" + CoreQaPolicy.exportDirectory(appContext.packageName) + "/",
                 )
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
@@ -496,7 +513,7 @@ class LocalAudioExportCoordinator(
     private fun loadExistingDownloadNames(): MutableSet<String> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return mutableSetOf()
         val names = linkedSetOf<String>()
-        val relativePath = Environment.DIRECTORY_DOWNLOADS + "/WENZHI/"
+        val relativePath = Environment.DIRECTORY_DOWNLOADS + "/" + CoreQaPolicy.exportDirectory(appContext.packageName) + "/"
         runCatching {
             resolver.query(
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI,

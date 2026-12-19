@@ -75,6 +75,11 @@ class RecordingLibraryViewModel(
     private val exportBusy = MutableStateFlow(false)
     val exportInProgress: StateFlow<Boolean> = exportBusy.asStateFlow()
 
+    /** Main-thread snapshot: CoreQA must not start a model copy during a known library file operation. */
+    internal fun hasPendingLocalFileOperation(): Boolean =
+        importState.value != LibraryImportState.Idle || importJob?.isActive == true ||
+            deleteJob?.isActive == true || exportBusy.value || exportJob?.isActive == true
+
     private val effectiveCriteria =
         combine(
             queryText.debounce(275),

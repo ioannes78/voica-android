@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import androidx.core.content.pm.PackageInfoCompat
+import io.github.ioannes78.voica.localllm.LiteRtLmRuntimeContract
 import io.github.ioannes78.voica.model.DecodingModelCatalogProvider
 import io.github.ioannes78.voica.model.DefaultModelInstallBackend
 import io.github.ioannes78.voica.model.DefaultModelManager
@@ -11,6 +12,7 @@ import io.github.ioannes78.voica.model.HttpsModelCatalogTextSource
 import io.github.ioannes78.voica.model.ModelCatalog
 import io.github.ioannes78.voica.model.ModelCatalogCodec
 import io.github.ioannes78.voica.model.ModelCatalogProvider
+import io.github.ioannes78.voica.model.ModelCatalogTextSource
 import io.github.ioannes78.voica.model.ModelEnvironment
 import io.github.ioannes78.voica.model.ModelManager
 import io.github.ioannes78.voica.model.ModelStorage
@@ -31,6 +33,9 @@ object VoicaModelChannel {
         "https://raw.githubusercontent.com/ioannes78/voica-model-channel/" +
             PRODUCTION_MODEL_CHANNEL_COMMIT +
             "/manifests/production.json"
+    const val STAGE17_P1_CANDIDATE_MANIFEST_URL =
+        "https://github.com/ioannes78/voica-model-channel/releases/download/" +
+            "candidate-stage17-gemma-p1-r1/production.json"
 
     private const val PREFERENCES_NAME = "voica-model-channel"
     private const val KEY_DEBUG_MANIFEST_URL = "debug-manifest-url"
@@ -49,7 +54,7 @@ object VoicaModelChannel {
         )
 
     private fun isCandidateModelChannelAllowed(application: Application): Boolean =
-        isDebuggable(application)
+        !CoreQaPolicy.isCoreQa(application.packageName) && isDebuggable(application)
 
     fun configuredDebugManifestUrl(application: Application): String? {
         if (!isCandidateModelChannelAllowed(application)) return null
@@ -73,11 +78,25 @@ object VoicaModelChannel {
         return normalized.takeIf(::isAllowedDebugManifestUrl)
     }
 
+    internal fun releaseQaCandidateManifestUrl(
+        buildAllowsCandidateChannel: Boolean,
+        buildConfiguredUrl: String,
+    ): String {
+        if (!buildAllowsCandidateChannel) return buildConfiguredUrl
+        return buildConfiguredUrl.trim().takeIf { it.isNotEmpty() }
+            ?: STAGE17_P1_CANDIDATE_MANIFEST_URL
+    }
+
     fun resolveManifestUrl(application: Application): String =
-        configuredDebugManifestUrl(application)
+        if (CoreQaPolicy.isCoreQa(application.packageName)) STAGE17_P1_CANDIDATE_MANIFEST_URL
+        else configuredDebugManifestUrl(application)
             ?: defaultCandidateManifestUrl(
                 candidateChannelAllowed = isCandidateModelChannelAllowed(application),
-                buildConfiguredUrl = BuildConfig.QA_DEFAULT_MODEL_MANIFEST_URL,
+                buildConfiguredUrl =
+                    releaseQaCandidateManifestUrl(
+                        buildAllowsCandidateChannel = BuildConfig.ALLOW_CANDIDATE_MODEL_CHANNEL,
+                        buildConfiguredUrl = BuildConfig.QA_DEFAULT_MODEL_MANIFEST_URL,
+                    ),
             )
             ?: PRODUCTION_MANIFEST_URL
 
@@ -137,6 +156,7 @@ internal fun candidateModelChannelAllowed(
 internal const val STAGE16B_FUNASR_NANO_CANDIDATE_ID = "funasr-nano-int8"
 internal const val STAGE16B_FSMN_VAD_CANDIDATE_ID = "fsmn-vad-int8"
 internal const val STAGE16B_TEN_VAD_CANDIDATE_ID = "ten-vad-fp32"
+internal const val STAGE17_GEMMA_4_E2B_CANDIDATE_ID = "gemma-4-e2b-it-litertlm"
 
 private val PRODUCT_MODEL_IDS =
     setOf(
@@ -154,6 +174,7 @@ private val PRODUCT_MODEL_IDS =
 private val DEBUG_CANDIDATE_MODEL_IDS =
     setOf(
         STAGE16B_TEN_VAD_CANDIDATE_ID,
+        STAGE17_GEMMA_4_E2B_CANDIDATE_ID,
     )
 
 internal fun allowedModelIdsForManifest(productionManifestPinned: Boolean): Set<String> =
@@ -167,6 +188,9 @@ fun createVoicaModelManager(
     application: Application,
     useRegistry: ModelUseRegistry,
 ): ModelManager {
+    check(CoreQaPolicy.allowsFullModelManager(application.packageName)) {
+        "CoreQA full model-manager startup is not admitted"
+    }
     val bundledCatalogText =
         application.assets.open(VoicaModelChannel.BOOTSTRAP_CATALOG_ASSET)
             .bufferedReader(Charsets.UTF_8)
@@ -184,16 +208,23 @@ fun createVoicaModelManager(
     val resolvedManifestUrl = VoicaModelChannel.resolveManifestUrl(application)
     val productionManifestPinned =
         resolvedManifestUrl == VoicaModelChannel.PRODUCTION_MANIFEST_URL
-    val allowedModelIds = allowedModelIdsForManifest(productionManifestPinned)
+    val coreQa = CoreQaPolicy.isCoreQa(application.packageName)
+    val allowedModelIds = if (coreQa) PRODUCT_MODEL_IDS + STAGE17_GEMMA_4_E2B_CANDIDATE_ID
+        else allowedModelIdsForManifest(productionManifestPinned)
+    val remoteText = HttpsModelCatalogTextSource(resolvedManifestUrl)
     val decodedRemoteCatalogProvider =
         DecodingModelCatalogProvider(
-            HttpsModelCatalogTextSource(resolvedManifestUrl),
+            if (coreQa) ModelCatalogTextSource { force ->
+                CoreQaPolicy.requirePinnedManifestText(remoteText.load(force))
+            } else remoteText,
         )
     val productCatalogProvider =
         ModelCatalogProvider { force ->
             val decoded = decodedRemoteCatalogProvider.load(force)
             val catalog =
-                if (productionManifestPinned) {
+                if (coreQa) {
+                    CoreQaPolicy.requirePinnedGemma(decoded)
+                } else if (productionManifestPinned) {
                     VoicaModelChannel.requirePinnedProductionCatalog(decoded)
                 } else {
                     decoded
@@ -217,6 +248,8 @@ fun createVoicaModelManager(
                 mapOf(
                     Stage16BCandidateRuntimes.FSMN_VAD_ID to
                         Stage16BCandidateRuntimes.FSMN_VAD_VERSION,
+                    LiteRtLmRuntimeContract.RUNTIME_ID to
+                        LiteRtLmRuntimeContract.RUNTIME_VERSION,
                 ),
         )
     val storage = ModelStorage(File(application.noBackupFilesDir, "models"))

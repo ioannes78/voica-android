@@ -13,6 +13,10 @@ import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
 import io.github.ioannes78.voica.audio.AudioSourceResolver
+import io.github.ioannes78.voica.audio.EvidencePlaybackExpectation
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 import io.github.ioannes78.voica.audio.PlaybackController
 import io.github.ioannes78.voica.audio.PlaybackError
 import io.github.ioannes78.voica.audio.PlaybackErrorCategory
@@ -29,6 +33,7 @@ class AndroidPlaybackController(
     context: Context,
     sourceResolver: AudioSourceResolver,
     private val scope: CoroutineScope,
+    private val resumeAfterTransientFocusLoss: Boolean = true,
 ) : PlaybackController {
     private val appContext = context.applicationContext
     private val environmentMutex = Mutex()
@@ -37,16 +42,19 @@ class AndroidPlaybackController(
         sinkFactory = AndroidAudioTrackSinkFactory(),
         scope = scope,
     )
-    private val focusPolicy = PlaybackFocusPolicy()
+    private val focusPolicy = PlaybackFocusPolicy(resumeAfterTransientFocusLoss)
     private var released = false
+    private val interruptionEpoch = AtomicLong(0L)
 
     private val audioFocus = PlaybackAudioFocusManager(appContext) { change ->
+        if (change != FocusChange.GAIN) interruptionEpoch.incrementAndGet()
         scope.launch { handleAudioFocusChange(change) }
     }
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                interruptionEpoch.incrementAndGet()
                 PlaybackOutputDiagnostics.environmentEvent("BECOMING_NOISY")
                 scope.launch { handleNoisyOutput() }
             }
@@ -86,14 +94,47 @@ class AndroidPlaybackController(
             IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
-        audioFocus.audioManager.registerAudioDeviceCallback(
-            routeCallback,
-            Handler(Looper.getMainLooper()),
-        )
+        try {
+            audioFocus.audioManager.registerAudioDeviceCallback(
+                routeCallback,
+                Handler(Looper.getMainLooper()),
+            )
+        } catch (error: Exception) {
+            runCatching { appContext.unregisterReceiver(noisyReceiver) }
+            throw error
+        }
     }
 
     override suspend fun load(recordingId: String) {
         core.load(recordingId)
+    }
+
+    /** Dedicated evidence command; regular playback APIs remain unchanged. */
+    suspend fun playVerifiedEvidence(
+        expected: EvidencePlaybackExpectation,
+        beforeStart: () -> Unit = {},
+        requireCurrent: suspend () -> Boolean,
+    ): Boolean = environmentMutex.withLock {
+        if (released) return@withLock false
+        val epoch = interruptionEpoch.get()
+        val previousPlaying = core.snapshot.value.state == PlaybackState.PLAYING
+        if (!audioFocus.request()) return@withLock false
+        focusPolicy.cancelResume()
+        var success = false
+        try {
+            success = core.playVerifiedEvidence(expected, beforeStart) {
+                interruptionEpoch.get() == epoch && requireCurrent() &&
+                    interruptionEpoch.get() == epoch
+            }
+            success
+        } finally {
+            if (!success) withContext(NonCancellable) {
+                // Failed preflight can retain a previously playing session and its focus.
+                if (!previousPlaying || core.snapshot.value.state != PlaybackState.PLAYING) {
+                    audioFocus.abandon()
+                }
+            }
+        }
     }
 
     override suspend fun play() {
@@ -142,6 +183,15 @@ class AndroidPlaybackController(
         core.setSpeed(speed)
     }
 
+    /** Keep conditional session unload and focus cleanup inside the existing environment lock. */
+    suspend fun unloadIfRecording(recordingId: String): Boolean = environmentMutex.withLock {
+        if (released) return@withLock false
+        if (!core.unloadIfRecording(recordingId)) return@withLock false
+        focusPolicy.cancelResume()
+        audioFocus.abandon()
+        true
+    }
+
     override suspend fun unload() {
         environmentMutex.withLock {
             if (released) return
@@ -156,10 +206,17 @@ class AndroidPlaybackController(
             if (released) return
             released = true
             focusPolicy.cancelResume()
-            audioFocus.abandon()
-            runCatching { appContext.unregisterReceiver(noisyReceiver) }
-            audioFocus.audioManager.unregisterAudioDeviceCallback(routeCallback)
-            core.release()
+            try {
+                audioFocus.abandon()
+            } finally {
+                try {
+                    runCatching { appContext.unregisterReceiver(noisyReceiver) }
+                    audioFocus.audioManager.unregisterAudioDeviceCallback(routeCallback)
+                } finally {
+                    // A platform callback cleanup failure must not leave the sink running.
+                    core.release()
+                }
+            }
         }
     }
 
@@ -189,6 +246,7 @@ class AndroidPlaybackController(
                             core.snapshot.value.state == PlaybackState.PLAYING,
                     )
                     core.pause()
+                    if (!resumeAfterTransientFocusLoss) audioFocus.abandon()
                 }
                 FocusChange.LOSS -> {
                     focusPolicy.cancelResume()

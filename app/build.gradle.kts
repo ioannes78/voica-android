@@ -112,6 +112,15 @@ android {
             signingConfig = signingConfigs.getByName("qa")
             matchingFallbacks += listOf("debug")
         }
+        create("m4bLab") {
+            // P2-M4B1: separate disposable installation, never an in-place .qa upgrade.
+            // This build stays non-destructive: Binder admission and fault injection are disabled.
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".m4blab"
+            versionNameSuffix = "-m4b-lab"
+            signingConfig = signingConfigs.getByName("qa")
+            matchingFallbacks += listOf("debug")
+        }
         getByName("release") {
             isDebuggable = false
             isMinifyEnabled = true
@@ -121,6 +130,24 @@ android {
                 "proguard-rules.pro",
             )
             productionSigningConfig?.let { signingConfig = it }
+        }
+        create("coreQa") {
+            // CQ1–CQ4 only: independent, non-debuggable preflight package. Product execution
+            // remains unavailable until separately reviewed CQ6 authorization and a new build.
+            initWith(getByName("release"))
+            applicationIdSuffix = ".coreqa"
+            signingConfig = signingConfigs.getByName("qa")
+            buildConfigField("boolean", "ALLOW_CANDIDATE_MODEL_CHANNEL", "false")
+            matchingFallbacks += listOf("release")
+        }
+        create("coreQaProduct") {
+            // R8 compile-only foreground quarantine lease candidate; same isolated identity, never old .qa.
+            // No physical installation authorization and no native/model admission.
+            initWith(getByName("release"))
+            applicationIdSuffix = ".coreqa"
+            signingConfig = signingConfigs.getByName("qa")
+            buildConfigField("boolean", "ALLOW_CANDIDATE_MODEL_CHANNEL", "false")
+            matchingFallbacks += listOf("release")
         }
         create("releaseQa") {
             // Production-like, minified/shrunk candidate signed only with the public QA identity.
@@ -156,6 +183,26 @@ android {
     }
 }
 
+// P2-M4B1 disposable Lab runs only Kotlin/Java Binder and Journal mocks.
+// Exclude ALL packaged JNI shared objects from this exact build type only,
+// making the isolated QA-signed .m4blab APK installable on x86_64 Android AVDs.
+// Production, debug, qa and releaseQa keep their existing native libraries and
+// arm64-v8a filter. This does not validate any native model runtime.
+androidComponents {
+    onVariants(selector().withBuildType("coreQa")) { variant ->
+        variant.outputs.forEach { it.versionName.set("1.1.0-core-qa") }
+    }
+    onVariants(selector().withBuildType("coreQaProduct")) { variant ->
+        variant.outputs.forEach {
+            it.versionCode.set(97)
+            it.versionName.set("1.1.0-core-qa-lock-r8")
+        }
+    }
+    onVariants(selector().withBuildType("m4bLab")) { variant ->
+        variant.packaging.jniLibs.excludes.add("**/*.so")
+    }
+}
+
 tasks.register("verifyProductionSigningConfiguration") {
     group = "verification"
     description = "Fails unless the complete non-QA production signing configuration is present."
@@ -178,6 +225,21 @@ tasks.register("verifyProductionSigningConfiguration") {
     }
 }
 
+// Robolectric lazily fetches large android-all-instrumented runtime jars
+// outside Gradle's dependency cache. Maven Central rate limits shared CI IPs
+// with HTTP 429. Use the same Google-hosted Central mirror preferred upstream.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    // A CI-only positive-path test must not reuse a cache entry from an ordinary
+    // local run without the pinned public manifest. The content itself is checked
+    // by the workflow and Kotlin codec, and its required/optional mode is an input.
+    inputs.property("coreQaPinnedManifestRequired", providers.environmentVariable("WENZHI_COREQA_REQUIRE_PINNED_MANIFEST").orElse("0"))
+    inputs.property("coreQaPinnedManifestIdentity", providers.environmentVariable("WENZHI_COREQA_PINNED_MANIFEST_SHA256").orElse("absent"))
+    systemProperty(
+        "robolectric.dependency.repo.url",
+        "https://maven-central.storage-download.googleapis.com/maven2",
+    )
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
@@ -198,6 +260,7 @@ dependencies {
     implementation(project(":engine:playback"))
     implementation(project(":engine:sherpa"))
     implementation(project(":engine:fsmn"))
+    implementation(project(":engine:local-llm"))
 
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.activity:activity-compose:1.13.0")
