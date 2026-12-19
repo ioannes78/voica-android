@@ -150,6 +150,16 @@ internal class CoreQaQuarantineWriter(
         }
     }
 
+    /**
+     * R10 metadata-only host inspection/intent work uses the same cooperative
+     * lease as quarantine mutation. No candidate handle or runtime authorization.
+     * Explicit call may create the zero-byte lock, never the quarantine directory.
+     */
+    internal fun <T> withMetadataLease(block: (Path, CoreQaQuarantinePresence) -> T): T = transaction {
+        val base = privateBase()
+        withFileLease(base, create = true) { block(base, inspectLocked(base)) }
+    }
+
     private fun <T> transaction(block: () -> T): T = synchronized(processLock) {
         check(!transactionActive) { "CoreQA quarantine transaction already active" }
         transactionActive = true

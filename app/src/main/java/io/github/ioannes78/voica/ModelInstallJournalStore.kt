@@ -114,7 +114,7 @@ class ModelInstallJournalStore(
     fun write(record: ModelInstallJournalRecord): ModelInstallJournalRecord =
         synchronized(lock) {
             val normalized = record.copy(updatedAtMs = nowMs())
-            writeAtomic(fileFor(normalized.operationId), encode(normalized))
+            writeAtomic(fileFor(normalized.operationId), ModelInstallJournalCodec.encode(normalized))
             normalized
         }
 
@@ -122,7 +122,7 @@ class ModelInstallJournalStore(
         synchronized(lock) {
             val file = fileFor(operationId)
             if (!file.isFile) return@synchronized null
-            decode(load(file))
+            ModelInstallJournalCodec.decode(load(file))
         }
 
     fun readAll(): List<ModelInstallJournalRecord> =
@@ -131,7 +131,7 @@ class ModelInstallJournalStore(
                 .orEmpty()
                 .filter { it.isFile && it.name.endsWith(JOURNAL_SUFFIX) }
                 .mapNotNull { file ->
-                    runCatching { decode(load(file)) }.getOrNull()
+                    runCatching { ModelInstallJournalCodec.decode(load(file)) }.getOrNull()
                 }
                 .sortedWith(
                     compareBy<ModelInstallJournalRecord> { it.createdAtMs }
@@ -172,7 +172,44 @@ class ModelInstallJournalStore(
         return File(root, operationId + JOURNAL_SUFFIX)
     }
 
-    private fun encode(record: ModelInstallJournalRecord): Properties {
+    private fun load(file: File): Properties =
+        Properties().apply {
+            file.inputStream().use { input -> load(input) }
+        }
+
+    private fun writeAtomic(target: File, properties: Properties) {
+        target.parentFile?.mkdirs()
+        val temp = File(target.parentFile, target.name + ".tmp")
+        temp.outputStream().use { output ->
+            properties.store(output, "Voica durable model install journal")
+        }
+        try {
+            Files.move(
+                temp.toPath(),
+                target.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(
+                temp.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
+    }
+
+    private companion object {
+        const val JOURNAL_SUFFIX = ".properties"
+    }
+}
+
+/** Shared on-disk schema; legacy store behavior is unchanged. */
+internal object ModelInstallJournalCodec {
+    private const val SCHEMA_VERSION = 1
+    private const val SNAPSHOT_PREFIX = "snapshot."
+
+    fun encode(record: ModelInstallJournalRecord): Properties {
         val properties = Properties()
         properties.setProperty("schemaVersion", SCHEMA_VERSION.toString())
         properties.setProperty("operationId", record.operationId)
@@ -200,7 +237,7 @@ class ModelInstallJournalStore(
         return properties
     }
 
-    private fun decode(properties: Properties): ModelInstallJournalRecord {
+    fun decode(properties: Properties): ModelInstallJournalRecord {
         require(properties.requiredInt("schemaVersion") == SCHEMA_VERSION) {
             "unsupported model install journal schema"
         }
@@ -233,33 +270,6 @@ class ModelInstallJournalStore(
         )
     }
 
-    private fun load(file: File): Properties =
-        Properties().apply {
-            file.inputStream().use { input -> load(input) }
-        }
-
-    private fun writeAtomic(target: File, properties: Properties) {
-        target.parentFile?.mkdirs()
-        val temp = File(target.parentFile, target.name + ".tmp")
-        temp.outputStream().use { output ->
-            properties.store(output, "Voica durable model install journal")
-        }
-        try {
-            Files.move(
-                temp.toPath(),
-                target.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(
-                temp.toPath(),
-                target.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        }
-    }
-
     private fun Properties.required(key: String): String =
         getProperty(key)?.takeIf { it.isNotEmpty() }
             ?: throw IllegalArgumentException("missing model install journal field: $key")
@@ -275,9 +285,4 @@ class ModelInstallJournalStore(
 
     private fun Properties.requiredBoolean(key: String): Boolean = required(key).toBooleanStrict()
 
-    private companion object {
-        const val SCHEMA_VERSION = 1
-        const val JOURNAL_SUFFIX = ".properties"
-        const val SNAPSHOT_PREFIX = "snapshot."
-    }
 }
