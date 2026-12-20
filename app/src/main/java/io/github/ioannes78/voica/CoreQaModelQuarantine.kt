@@ -115,6 +115,15 @@ internal class CoreQaQuarantineWriter(
 
     private fun inspectLocked(base: Path): CoreQaQuarantinePresence {
         val directory = quarantineDirectory(base, create = false) ?: return CoreQaQuarantinePresence.ABSENT
+        // A directory with an unknown leaf (including an abandoned temp) is
+        // not a clean quarantine, even if the expected candidate is absent.
+        // Enumerate at most two entries; never delete or normalize them.
+        val onlyScopedLeaf = Files.newDirectoryStream(directory).use { entries ->
+            val iterator = entries.iterator()
+            !iterator.hasNext() ||
+                (iterator.next().fileName.toString() == ENTRY_NAME && !iterator.hasNext())
+        }
+        if (!onlyScopedLeaf) return CoreQaQuarantinePresence.UNSAFE_ENTRY
         val entry = directory.resolve(ENTRY_NAME)
         return when {
             Files.notExists(entry, NOFOLLOW_LINKS) -> CoreQaQuarantinePresence.ABSENT
@@ -132,6 +141,10 @@ internal class CoreQaQuarantineWriter(
         val base = privateBase()
         withFileLease(base, create = true) {
             checkCancelled()
+            checkUnclaimedPinnedMutation(base)
+            check(inspectLocked(base) == CoreQaQuarantinePresence.ABSENT) {
+                "CoreQA quarantine not clean and empty"
+            }
             stageLocked(base, openSource, checkCancelled, onCopied)
         }
     }
@@ -149,6 +162,9 @@ internal class CoreQaQuarantineWriter(
         val base = privateBase()
         withFileLease(base, create = true) {
             checkCancelled()
+            check(inspectLocked(base) == CoreQaQuarantinePresence.UNTRUSTED_BYTES_PRESENT) {
+                "CoreQA quarantine missing or unsafe"
+            }
             val directory = checkNotNull(quarantineDirectory(base, create = false)) { "CoreQA quarantine absent" }
             verifyEntry(directory.resolve(ENTRY_NAME), checkCancelled, onChecked)
         }
@@ -333,15 +349,37 @@ internal class CoreQaQuarantineWriter(
     fun discard() = transaction {
         val base = privateBase()
         withFileLease(base, create = true) {
-            val directory = quarantineDirectory(base, create = false)
-            if (directory != null) {
-                val entry = directory.resolve(ENTRY_NAME)
-                if (Files.exists(entry, NOFOLLOW_LINKS)) {
+            checkUnclaimedPinnedMutation(base)
+            when (inspectLocked(base)) {
+                CoreQaQuarantinePresence.ABSENT -> Unit
+                CoreQaQuarantinePresence.UNSAFE_ENTRY -> error("CoreQA quarantine unsafe entry")
+                CoreQaQuarantinePresence.UNTRUSTED_BYTES_PRESENT -> {
+                    val directory = checkNotNull(quarantineDirectory(base, create = false))
+                    val entry = directory.resolve(ENTRY_NAME)
                     // Never follow links, remove arbitrary directories, or touch another storage root.
                     check(Files.isRegularFile(entry, NOFOLLOW_LINKS)) { "CoreQA quarantine unsafe entry" }
                     Files.delete(entry)
                 }
             }
+        }
+    }
+
+    /**
+     * CQ6-R12: the exact pinned candidate is no longer owned solely by the
+     * foreground quarantine once any install-state root exists. Check inside
+     * the SAME lease as stage/discard and R10 journal mutations. Even empty,
+     * terminal, unreadable, symlink or uncertain roots require manual review.
+     * No phase is interpreted as permission to remove the only copy.
+     *
+     * The generic tiny-data writer remains available to historical host
+     * fixtures with a distinct identity; it is not a product model adapter.
+     * The pinned wrapper and scoped journal both use the exact pin.
+     */
+    private fun checkUnclaimedPinnedMutation(base: Path) {
+        if (expectedBytes != CoreQaPolicy.GEMMA_BYTES || expectedSha256 != CoreQaPolicy.GEMMA_SHA256) return
+        check(Files.notExists(base.resolve("model-install-journal"), NOFOLLOW_LINKS) &&
+            Files.notExists(base.resolve("models"), NOFOLLOW_LINKS)) {
+            "CoreQA install state exists or is unresolved; preserve quarantine"
         }
     }
 

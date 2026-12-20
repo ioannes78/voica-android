@@ -207,7 +207,7 @@ jobs:
           test -s app/build/outputs/mapping/coreQaProduct/mapping.txt
           echo "COREQA_LOCK_R8 compile_and_manifest_only=true publish=false deviceExecution=false"
 
-      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery, journal and storage review test evidence
+      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery, journal, storage review and handoff guard test evidence
         shell: bash
         run: |
           python3 - <<'PY'
@@ -332,6 +332,23 @@ jobs:
           smarker = "COREQA_STORAGE_REVIEW_HOST existingStorage=true syntheticCopies=true commonLease=true preserveOnly=true realInstall=false nativeExecution=false"
           assert smarker in soutput, "CoreQA storage review host evidence missing"
           print(smarker)
+          handoff = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaQuarantineHandoffGuardTest.xml")
+          hroot = ET.parse(handoff).getroot()
+          hexpected = {
+              "durableIntentAndTerminalRecordsProtectCandidateAcrossReconstruction",
+              "cleanExplicitSyntheticDiscardBeforeIntentCannotLeaveAnIntent",
+              "emptyMalformedAndSymlinkJournalRootDenyBeforeCreatingQuarantine",
+              "existingModelStorageBlocksPinnedStageAndDiscardWithoutJournal",
+              "unexpectedQuarantineLeavesBlockEveryReviewAndMutationWithoutCleanup",
+              "sharedLeaseDeniesInterleavingForegroundDiscardDuringIntentCommit",
+          }
+          hcases = {c.get("name"): c for c in hroot.findall(".//testcase")}
+          assert hexpected <= hcases.keys(), "CoreQA quarantine handoff test coverage missing"
+          assert all(hcases[name].find(k) is None for name in hexpected for k in ("skipped", "failure", "error"))
+          houtput = " ".join(e.text or "" for e in hroot.findall(".//system-out"))
+          hmarker = "COREQA_QUARANTINE_HANDOFF_HOST exactPin=true sharedLease=true terminalPreserved=true cleanScopeOnly=true realInstall=false nativeExecution=false"
+          assert hmarker in houtput, "CoreQA quarantine handoff host evidence missing"
+          print(hmarker)
           PY
 
       - name: Diagnose first Robolectric unit-test failure without bypassing tests
