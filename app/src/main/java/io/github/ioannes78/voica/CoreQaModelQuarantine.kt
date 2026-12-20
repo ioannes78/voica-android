@@ -14,6 +14,7 @@ import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.READ
 import java.nio.file.StandardOpenOption.WRITE
 import java.security.MessageDigest
+import java.util.concurrent.CancellationException
 
 /** A disk entry is never treated as a verified or installed model on inspection/restart. */
 internal enum class CoreQaQuarantinePresence {
@@ -24,6 +25,9 @@ internal enum class CoreQaQuarantinePresence {
 
 /** Evidence of one completed data-only transaction, not a handle or execution capability. */
 internal data class CoreQaQuarantineReceipt(val bytes: Long, val sha256: String)
+
+/** Readback evidence under the current lease; never a durable receipt or activation. */
+internal enum class CoreQaQuarantineIntegrity { ABSENT, VERIFIED_DATA_ONLY, INVALID_OR_UNREADABLE }
 
 /**
  * CoreQA data-only quarantine foundation. R7 has a compile-only foreground adapter.
@@ -113,7 +117,7 @@ internal class CoreQaQuarantineWriter(
         val directory = quarantineDirectory(base, create = false) ?: return CoreQaQuarantinePresence.ABSENT
         val entry = directory.resolve(ENTRY_NAME)
         return when {
-            !Files.exists(entry, NOFOLLOW_LINKS) -> CoreQaQuarantinePresence.ABSENT
+            Files.notExists(entry, NOFOLLOW_LINKS) -> CoreQaQuarantinePresence.ABSENT
             Files.isRegularFile(entry, NOFOLLOW_LINKS) -> CoreQaQuarantinePresence.UNTRUSTED_BYTES_PRESENT
             else -> CoreQaQuarantinePresence.UNSAFE_ENTRY
         }
@@ -158,6 +162,33 @@ internal class CoreQaQuarantineWriter(
     internal fun <T> withMetadataLease(block: (Path, CoreQaQuarantinePresence) -> T): T = transaction {
         val base = privateBase()
         withFileLease(base, create = true) { block(base, inspectLocked(base)) }
+    }
+
+    /** Explicit R11 host review; hold one lease throughout readback and metadata observations. */
+    internal fun <T> withIntegrityReviewLease(
+        checkCancelled: () -> Unit,
+        block: (Path, CoreQaQuarantinePresence, CoreQaQuarantineIntegrity) -> T,
+    ): T = transaction {
+        checkCancelled()
+        val base = privateBase()
+        withFileLease(base, create = true) {
+            val presence = inspectLocked(base)
+            val integrity = when (presence) {
+                CoreQaQuarantinePresence.ABSENT -> CoreQaQuarantineIntegrity.ABSENT
+                CoreQaQuarantinePresence.UNSAFE_ENTRY -> CoreQaQuarantineIntegrity.INVALID_OR_UNREADABLE
+                CoreQaQuarantinePresence.UNTRUSTED_BYTES_PRESENT -> try {
+                    val directory = checkNotNull(quarantineDirectory(base, create = false))
+                    verifyEntry(directory.resolve(ENTRY_NAME), checkCancelled)
+                    CoreQaQuarantineIntegrity.VERIFIED_DATA_ONLY
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    CoreQaQuarantineIntegrity.INVALID_OR_UNREADABLE
+                }
+            }
+            checkCancelled()
+            block(base, presence, integrity)
+        }
     }
 
     private fun <T> transaction(block: () -> T): T = synchronized(processLock) {
@@ -323,7 +354,7 @@ internal class CoreQaQuarantineWriter(
     private fun quarantineDirectory(base: Path, create: Boolean): Path? {
         check(Files.isDirectory(base, NOFOLLOW_LINKS) && base.toRealPath() == base) { "CoreQA private root changed" }
         val directory = base.resolve(DIRECTORY_NAME)
-        if (!Files.exists(directory, NOFOLLOW_LINKS)) {
+        if (Files.notExists(directory, NOFOLLOW_LINKS)) {
             if (!create) return null
             Files.createDirectory(directory)
         }

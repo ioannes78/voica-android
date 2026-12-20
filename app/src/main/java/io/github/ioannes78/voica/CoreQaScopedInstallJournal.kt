@@ -17,6 +17,7 @@ import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.READ
 import java.nio.file.StandardOpenOption.WRITE
 import java.util.Properties
+import java.util.concurrent.CancellationException
 
 /**
  * R10 host-only metadata transaction foundation. Uses the EXISTING journal
@@ -39,6 +40,24 @@ internal class CoreQaScopedInstallJournal private constructor(
     } catch (_: Exception) {
         CoreQaInstallRecoveryEvidence(applicationId, CoreQaQuarantinePresence.UNSAFE_ENTRY,
             CoreQaRecoveryJournal.UnreadableOrConflicting, CoreQaInstalledObservation.INVALID_OR_UNREADABLE, null)
+    }
+
+    /** R11 explicit read-only consistency review. Does not relax the R10 mutation guard. */
+    fun inspectStorageReview(checkCancelled: () -> Unit = {}): CoreQaStorageConsistencyReview = try {
+        lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
+            val storage = CoreQaStorageReader(expected).inspect(base, checkCancelled)
+            val evidence = CoreQaInstallRecoveryEvidence(applicationId, presence, readStrict(base),
+                storage.installed, storage.activation)
+            checkCancelled()
+            reviewCoreQaPreservation(expected, evidence, integrity, storage)
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        val storage = CoreQaStorageObservation.UNKNOWN
+        val evidence = CoreQaInstallRecoveryEvidence(applicationId, CoreQaQuarantinePresence.UNSAFE_ENTRY,
+            CoreQaRecoveryJournal.UnreadableOrConflicting, storage.installed, storage.activation)
+        reviewCoreQaPreservation(expected, evidence, CoreQaQuarantineIntegrity.INVALID_OR_UNREADABLE, storage)
     }
 
     /**

@@ -207,7 +207,7 @@ jobs:
           test -s app/build/outputs/mapping/coreQaProduct/mapping.txt
           echo "COREQA_LOCK_R8 compile_and_manifest_only=true publish=false deviceExecution=false"
 
-      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery and journal test evidence
+      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery, journal and storage review test evidence
         shell: bash
         run: |
           python3 - <<'PY'
@@ -313,6 +313,25 @@ jobs:
           jmarker = "COREQA_SCOPED_JOURNAL_HOST actualPinnedMetadata=true existingSchema=true forcedAtomicIntent=true sharedLease=true realInstall=false nativeExecution=false"
           assert jmarker in joutput, "CoreQA scoped journal host evidence missing"
           print(jmarker)
+          storage_review = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaStorageConsistencyReviewTest.xml")
+          sroot = ET.parse(storage_review).getroot()
+          sexpected = {
+              "pinnedScopedReviewDoesNotCreateModelOrJournalRootsOrRelaxMutation",
+              "actualSyntheticModelStorageSeparatesStagingPromotionAndActivation",
+              "strictInstalledReadbackRejectsSameSizeTamperMetadataAndUnexpectedLeaves",
+              "unsafePathsForeignVersionAndOrphanActivationAreNeverAbsence",
+              "sameLeaseVerifiesBothCopiesButNeverDeletesOrAuthorizesEither",
+              "actualPinnedIdentityNeverTreatsTinyFixtureAsInstalledOrVerified",
+              "cancelledReadbackDoesNotPublishEvidenceOrRemoveData",
+              "conflictingJournalOrMismatchedEvidenceAlwaysRequiresPreservation",
+          }
+          scases = {c.get("name"): c for c in sroot.findall(".//testcase")}
+          assert sexpected <= scases.keys(), "CoreQA storage review coverage missing"
+          assert all(scases[name].find(k) is None for name in sexpected for k in ("skipped", "failure", "error"))
+          soutput = " ".join(e.text or "" for e in sroot.findall(".//system-out"))
+          smarker = "COREQA_STORAGE_REVIEW_HOST existingStorage=true syntheticCopies=true commonLease=true preserveOnly=true realInstall=false nativeExecution=false"
+          assert smarker in soutput, "CoreQA storage review host evidence missing"
+          print(smarker)
           PY
 
       - name: Diagnose first Robolectric unit-test failure without bypassing tests
