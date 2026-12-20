@@ -61,6 +61,17 @@ internal class CoreQaScopedInstallJournal private constructor(
     }
 
     /**
+     * R13 read-only staging budget review, under the exact pin and durable
+     * intent CAS. No real data-copy entry; not a reservation or install permit.
+     */
+    fun inspectStagingBudget(prior: ModelInstallJournalRecord,
+        checkCancelled: () -> Unit = {}): CoreQaStagingBudget =
+        lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
+            val evidence = inspectLocked(base, presence)
+            CoreQaStagingTransfer(expected).inspectBudgetLocked(base, prior, evidence, integrity, checkCancelled)
+        }
+
+    /**
      * Host review intent only. Occupied regular quarantine is still untrusted.
      * No readback of model bytes or promotion. A pre-existing model storage root
      * (even empty) is out of scope and requires a separate audited adapter.

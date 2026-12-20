@@ -207,7 +207,7 @@ jobs:
           test -s app/build/outputs/mapping/coreQaProduct/mapping.txt
           echo "COREQA_LOCK_R8 compile_and_manifest_only=true publish=false deviceExecution=false"
 
-      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery, journal, storage review and handoff guard test evidence
+      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery, journal, storage review, handoff guard and staging copy test evidence
         shell: bash
         run: |
           python3 - <<'PY'
@@ -349,6 +349,24 @@ jobs:
           hmarker = "COREQA_QUARANTINE_HANDOFF_HOST exactPin=true sharedLease=true terminalPreserved=true cleanScopeOnly=true realInstall=false nativeExecution=false"
           assert hmarker in houtput, "CoreQA quarantine handoff host evidence missing"
           print(hmarker)
+          staging_transfer = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaStagingTransferTest.xml")
+          troot = ET.parse(staging_transfer).getroot()
+          texpected = {
+              "syntheticCopyUsesExistingLayoutAndPreservesJournalAndQuarantine",
+              "spaceBudgetIncludesReserveAndDeniesBeforeWriting",
+              "lateSpaceLossPreservesUntrustedEmptyStagingAndJournal",
+              "cancellationKeepsPartialCopyAndBlocksAutomaticRetry",
+              "persistedSameSizeTamperNeverCommitsSnapshotOrDeletesSource",
+              "staleCancelledForeignAndExistingStorageDenyBeforeCopy",
+              "pinnedScopeRejectsTinyCandidateAndRealTransferEntranceIsClosed",
+          }
+          tcases = {c.get("name"): c for c in troot.findall(".//testcase")}
+          assert texpected <= tcases.keys(), "CoreQA staging copy test coverage missing"
+          assert all(tcases[name].find(k) is None for name in texpected for k in ("skipped", "failure", "error"))
+          toutput = " ".join(e.text or "" for e in troot.findall(".//system-out"))
+          tmarker = "COREQA_STAGING_TRANSFER_HOST syntheticCopy=true existingLayout=true journalUnchanged=true sourceRetained=true realTransfer=false nativeExecution=false"
+          assert tmarker in toutput, "CoreQA staging copy host evidence missing"
+          print(tmarker)
           PY
 
       - name: Diagnose first Robolectric unit-test failure without bypassing tests
