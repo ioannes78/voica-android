@@ -207,7 +207,7 @@ jobs:
           test -s app/build/outputs/mapping/coreQaProduct/mapping.txt
           echo "COREQA_LOCK_R8 compile_and_manifest_only=true publish=false deviceExecution=false"
 
-      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery, journal, storage review, handoff guard and staging copy test evidence
+      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery, journal, storage review, handoff guard, staging copy and staged recovery test evidence
         shell: bash
         run: |
           python3 - <<'PY'
@@ -367,6 +367,25 @@ jobs:
           tmarker = "COREQA_STAGING_TRANSFER_HOST syntheticCopy=true existingLayout=true journalUnchanged=true sourceRetained=true realTransfer=false nativeExecution=false"
           assert tmarker in toutput, "CoreQA staging copy host evidence missing"
           print(tmarker)
+          recovery = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaStagingRecoveryTest.xml")
+          rrroot = ET.parse(recovery).getroot()
+          rrexpected = {
+              "fullSyntheticCopyReconcilesDurablyWithoutDeletingOrActivating",
+              "partialCopyCanBeInterruptedAndCancelledWithoutResumeOrCleanup",
+              "noStagingUsesOldGuardButEmptyLayoutAndEmptyStageAllowExplicitReconciliation",
+              "fullBytesWithoutSnapshotAreNotPromotedOrTreatedAsCompletedInstall",
+              "sameSizeTamperAndMissingQuarantineDenyMetadataChanges",
+              "foreignLeavesAndOrphanActivationDenyAndPreserve",
+              "cancelBeforeAtomicJournalMovePreservesPriorRecordAndBothCopies",
+              "exactPinnedMetadataNeverAdmitsTinyFilesOrSyntheticFactory",
+          }
+          rrcases = {c.get("name"): c for c in rrroot.findall(".//testcase")}
+          assert rrexpected <= rrcases.keys(), "CoreQA staged recovery test coverage missing"
+          assert all(rrcases[name].find(k) is None for name in rrexpected for k in ("skipped", "failure", "error"))
+          rroutput = " ".join(e.text or "" for e in rrroot.findall(".//system-out"))
+          rrmarker = "COREQA_STAGING_RECOVERY_HOST syntheticOnly=true strictJournal=true stagedCas=true sourceRetained=true noDelete=true nativeExecution=false"
+          assert rrmarker in rroutput, "CoreQA staged recovery host evidence missing"
+          print(rrmarker)
           PY
 
       - name: Diagnose first Robolectric unit-test failure without bypassing tests

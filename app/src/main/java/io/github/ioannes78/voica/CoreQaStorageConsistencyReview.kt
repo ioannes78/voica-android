@@ -56,6 +56,49 @@ internal class CoreQaStorageReader(private val expected: ModelDescriptorSnapshot
         CoreQaStorageObservation.UNKNOWN
     }
 
+    /**
+     * R14 detail, only for explicit recovery under the common lease. A hash
+     * match here is data evidence, never an installed or executable model.
+     */
+    fun inspectStagingDetail(base: Path, checkCancelled: () -> Unit = {}): CoreQaStagingDetail = try {
+        val observed = inspect(base, checkCancelled)
+        when (observed.layout) {
+            CoreQaStorageLayout.ABSENT -> CoreQaStagingDetail.NO_STAGING
+            CoreQaStorageLayout.EMPTY_LAYOUT -> CoreQaStagingDetail.EMPTY_LAYOUT
+            CoreQaStorageLayout.STAGING_UNTRUSTED -> {
+                val dir = base.resolve("models").resolve(".staging")
+                    .resolve("${descriptor.modelId}-${descriptor.revision}-${descriptor.version}")
+                val leaves = children(dir, 2)
+                check(leaves.all { it == file.relativePath || it == DESCRIPTOR })
+                val hasData = file.relativePath in leaves
+                val hasSnapshot = DESCRIPTOR in leaves
+                if (hasSnapshot) check(readSnapshot(dir.resolve(DESCRIPTOR)) == expected)
+                val data = dir.resolve(file.relativePath)
+                if (!hasData) {
+                    check(!hasSnapshot)
+                    CoreQaStagingDetail.EMPTY_STAGING
+                } else {
+                    check(Files.isRegularFile(data, NOFOLLOW_LINKS))
+                    val size = Files.size(data)
+                    check(size in 0L..file.sizeBytes)
+                    if (size < file.sizeBytes) {
+                        check(!hasSnapshot) // R13 writes snapshot only after full readback
+                        CoreQaStagingDetail.PARTIAL_DATA
+                    } else {
+                        verifyFile(data, checkCancelled)
+                        if (hasSnapshot) CoreQaStagingDetail.FULL_DATA_WITH_SNAPSHOT
+                        else CoreQaStagingDetail.FULL_DATA_NO_SNAPSHOT
+                    }
+                }
+            }
+            else -> CoreQaStagingDetail.DENY_UNKNOWN_OR_INSTALLED
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        CoreQaStagingDetail.DENY_UNKNOWN_OR_INSTALLED
+    }
+
     private fun inspectTree(root: Path, checkCancelled: () -> Unit): CoreQaStorageObservation {
         if (Files.notExists(root, NOFOLLOW_LINKS)) return observation(CoreQaStorageLayout.ABSENT)
         check(children(root, 3) == setOf(".staging", "installed", "state"))
@@ -263,4 +306,31 @@ internal fun reviewCoreQaPreservation(expected: ModelDescriptorSnapshot,
         else -> CoreQaPreservationFinding.NO_INSTALLED_DATA_OBSERVED
     }
     return CoreQaStorageConsistencyReview(evidence, integrity, storage, finding)
+}
+
+
+/** Staging is untrusted even when the file digest and exact snapshot match. */
+internal enum class CoreQaStagingDetail {
+    NO_STAGING, EMPTY_LAYOUT, EMPTY_STAGING, PARTIAL_DATA, FULL_DATA_NO_SNAPSHOT,
+    FULL_DATA_WITH_SNAPSHOT, DENY_UNKNOWN_OR_INSTALLED,
+}
+
+/** Recovery report only, no delete/resume/installation permission. */
+internal data class CoreQaStagingRecoveryReview(
+    val consistency: CoreQaStorageConsistencyReview,
+    val detail: CoreQaStagingDetail,
+) {
+    // Explicit metadata reconciliation needs a verified retained source, exact
+    // scoped intent and no installed/activation state. Never infer a deletion permit.
+    val permitsMetadataReconciliation: Boolean
+        get() = consistency.quarantineIntegrity == CoreQaQuarantineIntegrity.VERIFIED_DATA_ONLY &&
+            (consistency.evidence.journal as? CoreQaRecoveryJournal.Recorded)?.record?.phase in
+                setOf(ModelInstallPhase.REQUESTED, ModelInstallPhase.INTERRUPTED) &&
+            ((detail == CoreQaStagingDetail.EMPTY_LAYOUT &&
+                consistency.storage.layout == CoreQaStorageLayout.EMPTY_LAYOUT &&
+                consistency.preservation == CoreQaPreservationFinding.NO_INSTALLED_DATA_OBSERVED) ||
+                (consistency.storage.layout == CoreQaStorageLayout.STAGING_UNTRUSTED &&
+                consistency.preservation == CoreQaPreservationFinding.PRESERVE_UNTRUSTED_STAGING &&
+                detail in setOf(CoreQaStagingDetail.EMPTY_STAGING, CoreQaStagingDetail.PARTIAL_DATA,
+                    CoreQaStagingDetail.FULL_DATA_NO_SNAPSHOT, CoreQaStagingDetail.FULL_DATA_WITH_SNAPSHOT)))
 }

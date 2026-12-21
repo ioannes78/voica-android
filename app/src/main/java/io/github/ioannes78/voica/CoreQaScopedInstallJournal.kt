@@ -32,7 +32,8 @@ internal class CoreQaScopedInstallJournal private constructor(
     private val expected: ModelDescriptorSnapshot,
     private val nowMs: () -> Long,
 ) {
-    private val lease = CoreQaQuarantineWriter(privateRoot, CoreQaPolicy.GEMMA_BYTES, CoreQaPolicy.GEMMA_SHA256)
+    private val candidate = expected.descriptor.files.single()
+    private val lease = CoreQaQuarantineWriter(privateRoot, candidate.sizeBytes, requireNotNull(candidate.sha256))
 
     /** Explicit inspection only. May create the zero-byte lease, never a journal or model root. */
     fun inspect(): CoreQaInstallRecoveryEvidence = try {
@@ -59,6 +60,60 @@ internal class CoreQaScopedInstallJournal private constructor(
             CoreQaRecoveryJournal.UnreadableOrConflicting, storage.installed, storage.activation)
         reviewCoreQaPreservation(expected, evidence, CoreQaQuarantineIntegrity.INVALID_OR_UNREADABLE, storage)
     }
+
+    /** Explicit recovery readback; never called from startup or a worker. */
+    fun inspectStagingRecovery(checkCancelled: () -> Unit = {}): CoreQaStagingRecoveryReview =
+        lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
+            inspectStagingRecoveryLocked(base, presence, integrity, checkCancelled)
+        }
+
+    private fun inspectStagingRecoveryLocked(base: Path, presence: CoreQaQuarantinePresence,
+        integrity: CoreQaQuarantineIntegrity, checkCancelled: () -> Unit): CoreQaStagingRecoveryReview {
+        val reader = CoreQaStorageReader(expected)
+        val storage = reader.inspect(base, checkCancelled)
+        val evidence = CoreQaInstallRecoveryEvidence(applicationId, presence, readStrict(base),
+            storage.installed, storage.activation)
+        val consistency = reviewCoreQaPreservation(expected, evidence, integrity, storage)
+        val detail = reader.inspectStagingDetail(base, checkCancelled)
+        checkCancelled()
+        return CoreQaStagingRecoveryReview(consistency, detail)
+    }
+
+    /**
+     * R14 explicit journal-only reconciliation after an R13 staging attempt.
+     * Never retry, delete, resume, promote or clear protected storage. Existing
+     * R10 methods still reject all pre-existing model roots. Only this separate
+     * path accepts a strictly understood empty/staging layout with reverified
+     * quarantine and exact compare-and-set record.
+     */
+    fun markStagingInterrupted(prior: ModelInstallJournalRecord,
+        checkCancelled: () -> Unit = {}): ModelInstallJournalRecord =
+        reconcileStaging(prior, ModelInstallPhase.INTERRUPTED, checkCancelled)
+
+    fun cancelInterruptedStaging(prior: ModelInstallJournalRecord,
+        checkCancelled: () -> Unit = {}): ModelInstallJournalRecord =
+        reconcileStaging(prior, ModelInstallPhase.CANCELLED, checkCancelled)
+
+    private fun reconcileStaging(prior: ModelInstallJournalRecord, next: ModelInstallPhase,
+        checkCancelled: () -> Unit): ModelInstallJournalRecord =
+        lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
+            val report = inspectStagingRecoveryLocked(base, presence, integrity, checkCancelled)
+            check(report.permitsMetadataReconciliation &&
+                report.consistency.evidence.journal == CoreQaRecoveryJournal.Recorded(prior) &&
+                ((prior.phase == ModelInstallPhase.REQUESTED && next == ModelInstallPhase.INTERRUPTED) ||
+                    (prior.phase == ModelInstallPhase.INTERRUPTED && next == ModelInstallPhase.CANCELLED))) {
+                "CoreQA staged intent recovery denied; preserve all data"
+            }
+            val updated = prior.copy(
+                phase = next,
+                requiresUserResume = next == ModelInstallPhase.INTERRUPTED,
+                cancelRequested = next == ModelInstallPhase.CANCELLED,
+                updatedAtMs = maxOf(nowMs(), Math.addExact(prior.updatedAtMs, 1L)),
+            )
+            // Existing R10 force/atomic move/strict readback transaction. No
+            // cancellation after a possible move is represented as rollback.
+            commitLocked(base, updated, checkCancelled)
+        }
 
     /**
      * R13 read-only staging budget review, under the exact pin and durable
@@ -260,6 +315,19 @@ internal class CoreQaScopedInstallJournal private constructor(
         private const val SUFFIX = ".properties"
         private const val MAX_BYTES = 128 * 1024
         private val EMPTY_ACTIVATION = ModelActivationState(null, null, null, null)
+
+        /** Distinct host fixture only; not a product identity or actual weights entrance. */
+        internal fun forSyntheticRecoveryFixture(privateRoot: File, expected: ModelDescriptorSnapshot,
+            nowMs: () -> Long = System::currentTimeMillis): CoreQaScopedInstallJournal {
+            val descriptor = expected.descriptor
+            val file = descriptor.files.single()
+            require(descriptor.modelId.startsWith("coreqa-host-r13-") &&
+                file.sizeBytes in 1L..(4L * 1024 * 1024) &&
+                file.sha256 != CoreQaPolicy.GEMMA_SHA256)
+            // Validate the same single-file data-copy contract without touching files.
+            CoreQaStagingTransfer(expected)
+            return CoreQaScopedInstallJournal(CoreQaPolicy.PACKAGE, privateRoot, expected, nowMs)
+        }
 
         fun fromPinnedManifest(applicationId: String, privateRoot: File, manifest: InputStream,
             nowMs: () -> Long = System::currentTimeMillis): CoreQaScopedInstallJournal {
