@@ -61,7 +61,7 @@ internal class CoreQaStagingTransfer(
         checkCancelled: () -> Unit = {},
     ): CoreQaStagingBudget = prepare(base, prior, evidence, integrity, checkCancelled).budget
 
-    private data class Prepared(val source: Path, val metadata: ByteArray, val budget: CoreQaStagingBudget)
+    private data class Prepared(val source: Path, val metadata: ByteArray, val budget: CoreQaStagingBudget, val reuseEmptyLayout: Boolean)
 
     private fun prepare(
         base: Path, prior: ModelInstallJournalRecord,
@@ -78,7 +78,9 @@ internal class CoreQaStagingTransfer(
             "CoreQA staging intent or quarantine not ready for data-only review"
         }
         val storage = CoreQaStorageReader(expected).inspect(base, checkCancelled)
-        check(storage.layout == CoreQaStorageLayout.ABSENT &&
+        val reuse = prior.operationId == CoreQaScopedInstallJournal.RETRY_OPERATION_ID
+        check((if (reuse) storage.layout == CoreQaStorageLayout.EMPTY_LAYOUT && coreQaExactlyEmptyModelLayout(base)
+            else storage.layout == CoreQaStorageLayout.ABSENT) &&
             reviewCoreQaPreservation(expected, evidence, integrity, storage).preservation ==
                 CoreQaPreservationFinding.NO_INSTALLED_DATA_OBSERVED) {
             "CoreQA staging scope not clean"
@@ -96,7 +98,7 @@ internal class CoreQaStagingTransfer(
         val reserve = Math.addExact(maxOf(MIN_RESERVE, length / 10L), METADATA_BOUND.toLong())
         ensureSpace(base, length, reserve) // before creating ANY model directory
         checkCancelled()
-        return Prepared(source, metadata, CoreQaStagingBudget(length, reserve, Math.addExact(length, reserve)))
+        return Prepared(source, metadata, CoreQaStagingBudget(length, reserve, Math.addExact(length, reserve)), reuse)
     }
 
     /**
@@ -113,16 +115,22 @@ internal class CoreQaStagingTransfer(
     ): CoreQaStagingCopyReceipt {
         check(descriptor.modelId.startsWith("coreqa-host-r13-") && length <= 4L * 1024 * 1024 &&
             digest != CoreQaPolicy.GEMMA_SHA256) { "CoreQA real staging is not admitted" }
-        val (source, metadata, budget) = prepare(base, prior, evidence, integrity, checkCancelled)
+        val (source, metadata, budget, reuse) = prepare(base, prior, evidence, integrity, checkCancelled)
         val reserve = budget.reserveBytes
         checkCancelled()
 
         // Existing ModelStorage tree, but strictly CREATE_NEW directories. Do
         // not invoke createStagingDirectory(), which can recursively delete.
-        val root = createDirectory(base, "models")
-        val staging = createDirectory(root, ".staging")
-        createDirectory(root, "installed")
-        createDirectory(root, "state")
+        val staging = if (reuse) {
+            check(coreQaExactlyEmptyModelLayout(base))
+            base.resolve("models").resolve(".staging")
+        } else {
+            val root = createDirectory(base, "models")
+            val fresh = createDirectory(root, ".staging")
+            createDirectory(root, "installed")
+            createDirectory(root, "state")
+            fresh
+        }
         val target = createDirectory(staging, "${descriptor.modelId}-${descriptor.revision}-${descriptor.version}")
         val data = target.resolve(file.relativePath)
         ensureSpace(target, length, reserve)
@@ -221,3 +229,22 @@ internal class CoreQaStagingTransfer(
         fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 }
+
+/** No pre-existing model/version subdirectories, pointers or extra entries may be reused. */
+internal fun coreQaExactlyEmptyModelLayout(base: Path): Boolean = try {
+    val root = base.resolve("models")
+    check(Files.isDirectory(root, NOFOLLOW_LINKS) && root.toRealPath() == root)
+    val names = setOf(".staging", "installed", "state")
+    Files.newDirectoryStream(root).use { entries ->
+        val seen = mutableSetOf<String>()
+        for (entry in entries) {
+            check(entry.fileName.toString() in names && seen.add(entry.fileName.toString()))
+        }
+        check(seen == names)
+    }
+    names.all { name ->
+        val dir = root.resolve(name)
+        Files.isDirectory(dir, NOFOLLOW_LINKS) && dir.toRealPath() == dir &&
+            Files.newDirectoryStream(dir).use { !it.iterator().hasNext() }
+    }
+} catch (_: Exception) { false }

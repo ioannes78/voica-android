@@ -207,7 +207,7 @@ jobs:
           test -s app/build/outputs/mapping/coreQaProduct/mapping.txt
           echo "COREQA_LOCK_R8 compile_and_manifest_only=true publish=false deviceExecution=false"
 
-      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery, journal, storage review, handoff guard, staging copy, staged recovery and staged rollback test evidence
+      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery, journal, storage review, handoff guard, staging copy, staged recovery, staged rollback and retry test evidence
         shell: bash
         run: |
           python3 - <<'PY'
@@ -405,6 +405,24 @@ jobs:
           rbmarker = "COREQA_STAGING_ROLLBACK_HOST syntheticOnly=true confirmed=true sourceRetained=true terminalJournalRetained=true nonrecursive=true realRollback=false"
           assert rbmarker in rboutput, "CoreQA staged rollback host evidence missing"
           print(rbmarker)
+          retry = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaStagingRetryTest.xml")
+          rtroot = ET.parse(retry).getroot()
+          rtexpected = {
+              "oneRetryPreservesTerminalHistoryAndCopiesAgain",
+              "confirmationStaleAndUnreleasedStageDenyRetry",
+              "cancelledRetryCommitKeepsOriginalAndRemovesOwnTemporary",
+              "tamperedSourceAndUnexpectedEmptySubdirectoryDenyRetry",
+              "orphanRetryOrThirdJournalFailsClosed",
+              "retryCopyRejectsOldRecordAndNonemptyLayout",
+              "pinnedIdentityCannotBeginRetry",
+          }
+          rtcases = {c.get("name"): c for c in rtroot.findall(".//testcase")}
+          assert rtexpected <= rtcases.keys(), "CoreQA retry test coverage missing"
+          assert all(rtcases[name].find(k) is None for name in rtexpected for k in ("skipped", "failure", "error"))
+          rtoutput = " ".join(e.text or "" for e in rtroot.findall(".//system-out"))
+          rtmarker = "COREQA_STAGING_RETRY_HOST syntheticOnly=true terminalHistoryRetained=true oneRetry=true sameLease=true realInstall=false nativeExecution=false"
+          assert rtmarker in rtoutput, "CoreQA retry host evidence missing"
+          print(rtmarker)
           PY
 
       - name: Diagnose first Robolectric unit-test failure without bypassing tests

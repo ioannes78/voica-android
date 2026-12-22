@@ -268,19 +268,7 @@ internal fun reviewCoreQaPreservation(expected: ModelDescriptorSnapshot,
     evidence: CoreQaInstallRecoveryEvidence, integrity: CoreQaQuarantineIntegrity,
     storage: CoreQaStorageObservation): CoreQaStorageConsistencyReview {
     val record = (evidence.journal as? CoreQaRecoveryJournal.Recorded)?.record
-    val scoped = record == null || (record.operationId == CoreQaScopedInstallJournal.OPERATION_ID &&
-        record.snapshot == expected && record.origin == ModelInstallOrigin.MANUAL &&
-        record.executorKind == ModelInstallExecutorKind.NONE && record.downloadedBytes == 0L &&
-        record.totalBytes == expected.descriptor.downloadSizeBytes && record.attempt == 0 &&
-        record.executorGeneration == 1L && record.createdAtMs >= 0L &&
-        record.updatedAtMs >= record.createdAtMs &&
-        record.lastFailureCode == null && record.lastFailureMessage == null &&
-        when (record.phase) {
-            ModelInstallPhase.REQUESTED -> !record.cancelRequested && !record.requiresUserResume
-            ModelInstallPhase.INTERRUPTED -> !record.cancelRequested && record.requiresUserResume
-            ModelInstallPhase.CANCELLED -> record.cancelRequested && !record.requiresUserResume
-            else -> false
-        })
+    val scoped = record == null || isCoreQaScopedRecord(expected, record)
     val expectedInstalled = when (storage.layout) {
         CoreQaStorageLayout.ABSENT, CoreQaStorageLayout.EMPTY_LAYOUT -> CoreQaInstalledObservation.ABSENT
         CoreQaStorageLayout.STAGING_UNTRUSTED, CoreQaStorageLayout.INVALID_OR_CONFLICTING -> CoreQaInstalledObservation.INVALID_OR_UNREADABLE
@@ -333,4 +321,20 @@ internal data class CoreQaStagingRecoveryReview(
                 consistency.preservation == CoreQaPreservationFinding.PRESERVE_UNTRUSTED_STAGING &&
                 detail in setOf(CoreQaStagingDetail.EMPTY_STAGING, CoreQaStagingDetail.PARTIAL_DATA,
                     CoreQaStagingDetail.FULL_DATA_NO_SNAPSHOT, CoreQaStagingDetail.FULL_DATA_WITH_SNAPSHOT)))
+}
+
+internal fun isCoreQaScopedRecord(expected: ModelDescriptorSnapshot, record: ModelInstallJournalRecord): Boolean {
+    return ((record.operationId == CoreQaScopedInstallJournal.OPERATION_ID && record.attempt == 0 && record.executorGeneration == 1L) ||
+        (record.operationId == CoreQaScopedInstallJournal.RETRY_OPERATION_ID && record.attempt == 1 && record.executorGeneration == 2L)) && (
+        record.snapshot == expected && record.origin == ModelInstallOrigin.MANUAL &&
+        record.executorKind == ModelInstallExecutorKind.NONE && record.downloadedBytes == 0L &&
+        record.totalBytes == expected.descriptor.downloadSizeBytes && record.createdAtMs >= 0L &&
+        record.updatedAtMs >= record.createdAtMs &&
+        record.lastFailureCode == null && record.lastFailureMessage == null &&
+        when (record.phase) {
+            ModelInstallPhase.REQUESTED -> !record.cancelRequested && !record.requiresUserResume
+            ModelInstallPhase.INTERRUPTED -> !record.cancelRequested && record.requiresUserResume
+            ModelInstallPhase.CANCELLED -> record.cancelRequested && !record.requiresUserResume
+            else -> false
+        })
 }

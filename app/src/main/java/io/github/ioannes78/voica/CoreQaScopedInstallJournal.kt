@@ -81,6 +81,43 @@ internal class CoreQaScopedInstallJournal private constructor(
             receipt
         }
 
+    /** One explicit host-only retry, preserving the original terminal record byte for byte. */
+    fun beginSyntheticRetry(prior: ModelInstallJournalRecord, confirmed: Boolean,
+        checkCancelled: () -> Unit = {}): ModelInstallJournalRecord =
+        lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
+            check(isSyntheticRetryScope() && confirmed && prior.operationId == OPERATION_ID)
+            val report = inspectStagingRecoveryLocked(base, presence, integrity, checkCancelled)
+            val plan = CoreQaStagingRollback(expected).inspectLocked(base, prior, report, checkCancelled)
+            check(plan.detail == CoreQaStagingDetail.EMPTY_LAYOUT)
+            check(coreQaExactlyEmptyModelLayout(base))
+            check(Files.notExists(base.resolve(JOURNAL_DIRECTORY).resolve(RETRY_OPERATION_ID + SUFFIX), NOFOLLOW_LINKS))
+            val now = maxOf(nowMs(), Math.addExact(prior.updatedAtMs, 1L))
+            val retry = ModelInstallJournalRecord(operationId = RETRY_OPERATION_ID, snapshot = expected,
+                origin = ModelInstallOrigin.MANUAL, phase = ModelInstallPhase.REQUESTED,
+                createdAtMs = now, updatedAtMs = now, attempt = 1, executorGeneration = 2L)
+            commitLocked(base, retry, checkCancelled)
+        }
+
+    fun copySyntheticRetry(prior: ModelInstallJournalRecord,
+        checkCancelled: () -> Unit = {}): CoreQaStagingCopyReceipt =
+        lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
+            check(isSyntheticRetryScope() && prior.operationId == RETRY_OPERATION_ID)
+            val evidence = stagingEvidenceLocked(base, presence, prior, checkCancelled)
+            CoreQaStagingTransfer(expected).copyLocked(base, prior, evidence, integrity, checkCancelled)
+        }
+
+    private fun isSyntheticRetryScope(): Boolean =
+        expected.descriptor.modelId.startsWith("coreqa-host-r13-") &&
+            candidate.sizeBytes in 1L..(4L * 1024 * 1024) && candidate.sha256 != CoreQaPolicy.GEMMA_SHA256
+
+    private fun stagingEvidenceLocked(base: Path, presence: CoreQaQuarantinePresence,
+        prior: ModelInstallJournalRecord, checkCancelled: () -> Unit): CoreQaInstallRecoveryEvidence {
+        if (prior.operationId != RETRY_OPERATION_ID) return inspectLocked(base, presence)
+        check(isSyntheticRetryScope())
+        val storage = CoreQaStorageReader(expected).inspect(base, checkCancelled)
+        return CoreQaInstallRecoveryEvidence(applicationId, presence, readStrict(base), storage.installed, storage.activation)
+    }
+
     /** Explicit recovery readback; never called from startup or a worker. */
     fun inspectStagingRecovery(checkCancelled: () -> Unit = {}): CoreQaStagingRecoveryReview =
         lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
@@ -142,7 +179,7 @@ internal class CoreQaScopedInstallJournal private constructor(
     fun inspectStagingBudget(prior: ModelInstallJournalRecord,
         checkCancelled: () -> Unit = {}): CoreQaStagingBudget =
         lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
-            val evidence = inspectLocked(base, presence)
+            val evidence = stagingEvidenceLocked(base, presence, prior, checkCancelled)
             CoreQaStagingTransfer(expected).inspectBudgetLocked(base, prior, evidence, integrity, checkCancelled)
         }
 
@@ -228,39 +265,52 @@ internal class CoreQaScopedInstallJournal private constructor(
 
     /**
      * Unlike legacy readAll(), never hide malformed records, extra records, unknown
-     * entries or abandoned temp files. Exactly zero or one canonical journal.
+     * entries or abandoned temp files. Zero or one canonical journal; only a validated synthetic retry pair may coexist.
      * No symlinks, bounded bytes, reject duplicate and unrecognized properties.
      */
     private fun readStrict(base: Path): CoreQaRecoveryJournal = try {
         val directory = base.resolve(JOURNAL_DIRECTORY)
-        if (Files.notExists(directory, NOFOLLOW_LINKS)) {
-            CoreQaRecoveryJournal.Absent
-        } else {
+        if (Files.notExists(directory, NOFOLLOW_LINKS)) CoreQaRecoveryJournal.Absent else {
             check(Files.isDirectory(directory, NOFOLLOW_LINKS) && directory.toRealPath() == directory)
-            val entry = Files.newDirectoryStream(directory).use { entries ->
-                val iterator = entries.iterator()
-                if (!iterator.hasNext()) null else iterator.next().also { check(!iterator.hasNext()) }
-            }
-            if (entry == null) CoreQaRecoveryJournal.Absent else {
-                check(entry.fileName.toString().endsWith(SUFFIX))
-                check(Files.isRegularFile(entry, NOFOLLOW_LINKS))
-                check(Files.size(entry) in 1L..MAX_BYTES.toLong())
-                val raw = readBounded(entry)
-                val properties = object : Properties() {
-                    override fun put(key: Any, value: Any): Any? {
-                        check(!containsKey(key)) { "CoreQA duplicate journal property" }
-                        return super.put(key, value)
-                    }
+            val records = mutableListOf<ModelInstallJournalRecord>()
+            Files.newDirectoryStream(directory).use { entries ->
+                for (entry in entries) {
+                    check(records.size < 2)
+                    records.add(readStrictRecord(entry))
                 }
-                ByteArrayInputStream(raw).use(properties::load)
-                val record = ModelInstallJournalCodec.decode(properties)
-                check(entry.fileName.toString() == record.operationId + SUFFIX)
-                check(ModelInstallJournalCodec.encode(record) == properties) { "CoreQA noncanonical journal fields" }
-                CoreQaRecoveryJournal.Recorded(record)
+            }
+            when (records.size) {
+                0 -> CoreQaRecoveryJournal.Absent
+                1 -> CoreQaRecoveryJournal.Recorded(records.single().also { check(it.operationId != RETRY_OPERATION_ID) })
+                else -> {
+                    check(isSyntheticRetryScope())
+                    val original = records.single { it.operationId == OPERATION_ID }
+                    val retry = records.single { it.operationId == RETRY_OPERATION_ID }
+                    check(isCoreQaScopedRecord(expected, original) && isCoreQaScopedRecord(expected, retry) &&
+                        original.phase == ModelInstallPhase.CANCELLED && retry.createdAtMs > original.updatedAtMs)
+                    CoreQaRecoveryJournal.Recorded(retry)
+                }
             }
         }
     } catch (_: Exception) {
         CoreQaRecoveryJournal.UnreadableOrConflicting
+    }
+
+    private fun readStrictRecord(entry: Path): ModelInstallJournalRecord {
+        check(entry.fileName.toString().endsWith(SUFFIX))
+        check(Files.isRegularFile(entry, NOFOLLOW_LINKS))
+        check(Files.size(entry) in 1L..MAX_BYTES.toLong())
+        val properties = object : Properties() {
+            override fun put(key: Any, value: Any): Any? {
+                check(!containsKey(key)) { "CoreQA duplicate journal property" }
+                return super.put(key, value)
+            }
+        }
+        ByteArrayInputStream(readBounded(entry)).use(properties::load)
+        val record = ModelInstallJournalCodec.decode(properties)
+        check(entry.fileName.toString() == record.operationId + SUFFIX)
+        check(ModelInstallJournalCodec.encode(record) == properties)
+        return record
     }
 
     private fun readBounded(entry: Path): ByteArray {
@@ -291,8 +341,11 @@ internal class CoreQaScopedInstallJournal private constructor(
             forceDirectory(base)
         }
         check(Files.isDirectory(directory, NOFOLLOW_LINKS) && directory.toRealPath() == directory)
-        val target = directory.resolve(OPERATION_ID + SUFFIX)
-        val temporary = directory.resolve(OPERATION_ID + SUFFIX + ".tmp")
+        check(record.operationId in setOf(OPERATION_ID, RETRY_OPERATION_ID))
+        val target = directory.resolve(record.operationId + SUFFIX)
+        val temporary = directory.resolve(record.operationId + SUFFIX + ".tmp")
+        val creatingRetry = record.operationId == RETRY_OPERATION_ID && record.phase == ModelInstallPhase.REQUESTED
+        if (creatingRetry) check(Files.notExists(target, NOFOLLOW_LINKS))
         val raw = ByteArrayOutputStream().apply {
             ModelInstallJournalCodec.encode(record).store(this, "CoreQA local review intent")
         }.toByteArray()
@@ -307,7 +360,10 @@ internal class CoreQaScopedInstallJournal private constructor(
                 channel.force(true)
             }
             checkCancelled()
-            Files.move(temporary, target, ATOMIC_MOVE, REPLACE_EXISTING)
+            if (creatingRetry) {
+                check(Files.notExists(target, NOFOLLOW_LINKS))
+                Files.move(temporary, target, ATOMIC_MOVE)
+            } else Files.move(temporary, target, ATOMIC_MOVE, REPLACE_EXISTING)
             created = false
             forceDirectory(directory)
             check((readStrict(base) as? CoreQaRecoveryJournal.Recorded)?.record == record) {
@@ -331,6 +387,7 @@ internal class CoreQaScopedInstallJournal private constructor(
 
     companion object {
         internal const val OPERATION_ID = "coreqa-local-pinned-v1"
+        internal const val RETRY_OPERATION_ID = "$OPERATION_ID-retry-1"
         private const val JOURNAL_DIRECTORY = "model-install-journal"
         private const val SUFFIX = ".properties"
         private const val MAX_BYTES = 128 * 1024
