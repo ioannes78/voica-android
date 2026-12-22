@@ -207,7 +207,7 @@ jobs:
           test -s app/build/outputs/mapping/coreQaProduct/mapping.txt
           echo "COREQA_LOCK_R8 compile_and_manifest_only=true publish=false deviceExecution=false"
 
-      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery, journal, storage review, handoff guard, staging copy and staged recovery test evidence
+      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery, journal, storage review, handoff guard, staging copy, staged recovery and staged rollback test evidence
         shell: bash
         run: |
           python3 - <<'PY'
@@ -386,6 +386,25 @@ jobs:
           rrmarker = "COREQA_STAGING_RECOVERY_HOST syntheticOnly=true strictJournal=true stagedCas=true sourceRetained=true noDelete=true nativeExecution=false"
           assert rrmarker in rroutput, "CoreQA staged recovery host evidence missing"
           print(rrmarker)
+          rollback = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaStagingRollbackTest.xml")
+          rbroot = ET.parse(rollback).getroot()
+          rbexpected = {
+              "fullSyntheticReleaseRequiresConfirmationAndRetainsSourceAndTerminalJournal",
+              "partialPrefixMustMatchSourceBeforeRelease",
+              "cancelAfterSnapshotRemovalRequiresFreshPlanAndPreservesFullData",
+              "cancelAfterPayloadRemovalLeavesRecognizedEmptyStage",
+              "missingOrTamperedOriginalDeniesEvenPreviouslyReviewedPlan",
+              "nonterminalStaleConflictAndForeignStorageDenyWithoutDeletion",
+              "stalePartialLengthDeniesEvenWhenNewBytesMatchSource",
+              "exactPinnedIdentityCannotEnterSyntheticRelease",
+          }
+          rbcases = {c.get("name"): c for c in rbroot.findall(".//testcase")}
+          assert rbexpected <= rbcases.keys(), "CoreQA staged rollback test coverage missing"
+          assert all(rbcases[name].find(k) is None for name in rbexpected for k in ("skipped", "failure", "error"))
+          rboutput = " ".join(e.text or "" for e in rbroot.findall(".//system-out"))
+          rbmarker = "COREQA_STAGING_ROLLBACK_HOST syntheticOnly=true confirmed=true sourceRetained=true terminalJournalRetained=true nonrecursive=true realRollback=false"
+          assert rbmarker in rboutput, "CoreQA staged rollback host evidence missing"
+          print(rbmarker)
           PY
 
       - name: Diagnose first Robolectric unit-test failure without bypassing tests

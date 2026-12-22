@@ -61,6 +61,26 @@ internal class CoreQaScopedInstallJournal private constructor(
         reviewCoreQaPreservation(expected, evidence, CoreQaQuarantineIntegrity.INVALID_OR_UNREADABLE, storage)
     }
 
+    /** R15 read-only rollback plan; actual pinned deletion remains closed. */
+    fun inspectStagingRollback(prior: ModelInstallJournalRecord,
+        checkCancelled: () -> Unit = {}): CoreQaStagingRollbackPlan =
+        lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
+            val report = inspectStagingRecoveryLocked(base, presence, integrity, checkCancelled)
+            CoreQaStagingRollback(expected).inspectLocked(base, prior, report, checkCancelled)
+        }
+
+    /** Explicit synthetic fixture release only. No UI, startup or actual model caller. */
+    fun releaseSyntheticStaging(prior: ModelInstallJournalRecord,
+        reviewed: CoreQaStagingRollbackPlan, confirmed: Boolean,
+        checkCancelled: () -> Unit = {}): CoreQaStagingRollbackReceipt =
+        lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
+            val report = inspectStagingRecoveryLocked(base, presence, integrity, checkCancelled)
+            val receipt = CoreQaStagingRollback(expected).releaseSyntheticLocked(base, prior, report,
+                reviewed, confirmed, checkCancelled)
+            check(readStrict(base) == CoreQaRecoveryJournal.Recorded(prior))
+            receipt
+        }
+
     /** Explicit recovery readback; never called from startup or a worker. */
     fun inspectStagingRecovery(checkCancelled: () -> Unit = {}): CoreQaStagingRecoveryReview =
         lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
