@@ -210,14 +210,18 @@ private object AppLocalLlmRuntimeRegistry {
     fun get(
         container: AppContainer,
         context: Context,
-    ): AppLocalLlmRuntime =
-        byContainer.getOrPut(container) {
+    ): AppLocalLlmRuntime {
+        check(CoreQaPolicy.allowsLocalLlmExecution(context.applicationContext.packageName)) {
+            CoreQaPolicy.EXECUTION_DENIED
+        }
+        return byContainer.getOrPut(container) {
             AppLocalLlmRuntime(
                 context = context.applicationContext,
                 modelManager = container.modelManager,
                 modelUseRegistry = container.modelUseRegistry,
             )
         }
+    }
 }
 
 internal fun AppContainer.localLlmRuntime(context: Context): AppLocalLlmRuntime =

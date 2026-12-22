@@ -207,7 +207,7 @@ jobs:
           test -s app/build/outputs/mapping/coreQaProduct/mapping.txt
           echo "COREQA_LOCK_R8 compile_and_manifest_only=true publish=false deviceExecution=false"
 
-      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery, journal, storage review, handoff guard, staging copy, staged recovery, staged rollback, retry and promotion test evidence
+      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery, journal, storage review, handoff guard, staging copy, staged recovery, staged rollback, retry, promotion and CPU runtime review test evidence
         shell: bash
         run: |
           python3 - <<'PY'
@@ -442,6 +442,26 @@ jobs:
           pmarker = "COREQA_STAGING_PROMOTION_HOST syntheticOnly=true atomicMove=true sourceRetained=true journalRetained=true unconfirmed=true activationAllowed=false realPromotion=false"
           assert pmarker in poutput, "CoreQA promotion host evidence missing"
           print(pmarker)
+          cpu_review = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaCpuRuntimeReviewTest.xml")
+          croot = ET.parse(cpu_review).getroot()
+          cexpected = {
+              "exactCpuReviewUsesPinnedBudgetAndNeverEnablesExecution",
+              "autoGpuAndUnsupportedConfigAreDenied",
+              "unknownAbiVersionOwnersAndPoisonAreDenied",
+              "inconsistentLowMemoryAndThermalObservationsDeny",
+              "fakeLifecycleHoldsStorageLeaseThroughCloseAndRetainsData",
+              "staleOrUnpromotedOrUnconfirmedConsentNeverOpensFake",
+              "resourceRecheckAndCancellationCloseFakeBeforeReleasingLease",
+              "reviewAndCloseFailuresPropagateWithoutSuccessOrRetry",
+              "exactPinAndExistingProductExecutionPoliciesStayClosed",
+          }
+          ccases = {c.get("name"): c for c in croot.findall(".//testcase")}
+          assert cexpected <= ccases.keys(), "CoreQA CPU review test coverage missing"
+          assert all(ccases[name].find(k) is None for name in cexpected for k in ("skipped", "failure", "error"))
+          coutput = " ".join(e.text or "" for e in croot.findall(".//system-out"))
+          cmarker = "COREQA_CPU_RUNTIME_REVIEW_HOST syntheticOnly=true explicitCpu=true sharedLease=true closeBeforeRelease=true activation=false nativeExecution=false asrExecution=false"
+          assert cmarker in coutput, "CoreQA CPU runtime review host evidence missing"
+          print(cmarker)
           PY
 
       - name: Diagnose first Robolectric unit-test failure without bypassing tests

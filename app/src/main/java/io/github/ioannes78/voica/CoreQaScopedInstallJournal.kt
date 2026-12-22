@@ -142,11 +142,43 @@ internal class CoreQaScopedInstallJournal private constructor(
     fun inspectPromotionPreflight(prior: ModelInstallJournalRecord,
         checkCancelled: () -> Unit = {}): CoreQaPromotionPreflight =
         lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
-            val storage = CoreQaStorageReader(expected).inspect(base, checkCancelled)
-            val evidence = CoreQaInstallRecoveryEvidence(applicationId, presence, readStrict(base),
-                storage.installed, storage.activation)
-            val review = reviewCoreQaPreservation(expected, evidence, integrity, storage)
-            CoreQaStagingPromotion(expected).preflightLocked(base, prior, review, checkCancelled)
+            promotionPreflightLocked(base, presence, integrity, prior, checkCancelled)
+        }
+
+    private fun promotionPreflightLocked(base: Path, presence: CoreQaQuarantinePresence,
+        integrity: CoreQaQuarantineIntegrity, prior: ModelInstallJournalRecord,
+        checkCancelled: () -> Unit): CoreQaPromotionPreflight {
+        val storage = CoreQaStorageReader(expected).inspect(base, checkCancelled)
+        val evidence = CoreQaInstallRecoveryEvidence(applicationId, presence, readStrict(base),
+            storage.installed, storage.activation)
+        val review = reviewCoreQaPreservation(expected, evidence, integrity, storage)
+        return CoreQaStagingPromotion(expected).preflightLocked(base, prior, review, checkCancelled)
+    }
+
+    /** R18 synthetic-only handoff; same storage lease until fake close completes. */
+    fun exerciseSyntheticCpuLifecycle(prior: ModelInstallJournalRecord,
+        config: io.github.ioannes78.voica.localllm.LocalLlmRuntimeConfig,
+        confirmed: Boolean, environment: () -> CoreQaCpuEnvironment,
+        openFake: () -> CoreQaSyntheticCpuSession,
+        checkCancelled: () -> Unit = {}): CoreQaCpuReview =
+        lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
+            check(isSyntheticRetryScope() && confirmed) { "CoreQA real CPU admission closed" }
+            val preflight = promotionPreflightLocked(base, presence, integrity, prior, checkCancelled)
+            check(!preflight.activationAllowed)
+            val reviewed = CoreQaCpuRuntimeReview.evaluate(config, environment())
+            checkCancelled()
+            openFake().use { session ->
+                checkCancelled()
+                // Acquire then refresh resource observations before even fake work.
+                check(CoreQaCpuRuntimeReview.evaluate(config, environment()) == reviewed)
+                checkCancelled()
+                session.review()
+                checkCancelled()
+            }
+            // No return of an open handle; cancellation/close failure propagates.
+            checkCancelled()
+            check(promotionPreflightLocked(base, presence, integrity, prior, checkCancelled) == preflight)
+            reviewed
         }
 
     /** Explicit recovery readback; never called from startup or a worker. */
