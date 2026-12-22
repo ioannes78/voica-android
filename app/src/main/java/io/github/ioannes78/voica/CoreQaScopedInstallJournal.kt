@@ -118,6 +118,37 @@ internal class CoreQaScopedInstallJournal private constructor(
         return CoreQaInstallRecoveryEvidence(applicationId, presence, readStrict(base), storage.installed, storage.activation)
     }
 
+    /** R17 review only; no runtime authorization or actual pinned mutation. */
+    fun inspectPromotion(prior: ModelInstallJournalRecord,
+        checkCancelled: () -> Unit = {}): CoreQaPromotionPlan =
+        lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
+            val report = inspectStagingRecoveryLocked(base, presence, integrity, checkCancelled)
+            CoreQaStagingPromotion(expected).inspectLocked(base, prior, report, checkCancelled)
+        }
+
+    /** Explicit synthetic promotion only; journal intent and original quarantine retained. */
+    fun promoteSyntheticStaging(prior: ModelInstallJournalRecord,
+        reviewed: CoreQaPromotionPlan, confirmed: Boolean,
+        checkCancelled: () -> Unit = {}): CoreQaPromotionReceipt =
+        lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
+            val report = inspectStagingRecoveryLocked(base, presence, integrity, checkCancelled)
+            val receipt = CoreQaStagingPromotion(expected).promoteSyntheticLocked(base, prior, report,
+                reviewed, confirmed, checkCancelled)
+            check(readStrict(base) == CoreQaRecoveryJournal.Recorded(prior))
+            receipt
+        }
+
+    /** Read-only post-move verification, with activation explicitly denied. */
+    fun inspectPromotionPreflight(prior: ModelInstallJournalRecord,
+        checkCancelled: () -> Unit = {}): CoreQaPromotionPreflight =
+        lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
+            val storage = CoreQaStorageReader(expected).inspect(base, checkCancelled)
+            val evidence = CoreQaInstallRecoveryEvidence(applicationId, presence, readStrict(base),
+                storage.installed, storage.activation)
+            val review = reviewCoreQaPreservation(expected, evidence, integrity, storage)
+            CoreQaStagingPromotion(expected).preflightLocked(base, prior, review, checkCancelled)
+        }
+
     /** Explicit recovery readback; never called from startup or a worker. */
     fun inspectStagingRecovery(checkCancelled: () -> Unit = {}): CoreQaStagingRecoveryReview =
         lease.withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
