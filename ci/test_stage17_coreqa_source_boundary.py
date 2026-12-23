@@ -1,0 +1,59 @@
+import importlib.util
+from pathlib import Path
+import unittest
+
+spec = importlib.util.spec_from_file_location("boundary", Path(__file__).with_name("verify-stage17-coreqa-source-boundary.py"))
+boundary = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(boundary)
+
+class CoreQaSourceBoundaryTest(unittest.TestCase):
+    def setUp(self):
+        self.sources = boundary.collect(boundary.ROOT)
+
+    def test_current_sources_pass(self):
+        boundary.validate(self.sources)
+
+    def test_host_reference_in_product_or_ordinary_app_rejected(self):
+        for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt",
+                     "engine/local-llm/src/main/kotlin/Injected.kt"):
+            mutated = dict(self.sources)
+            mutated[path] = "fun bypass() = CoreQaScopedInstallJournal"
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+
+    def test_product_owner_and_persisted_grant_rejected(self):
+        for snippet in ("fun bypass() = AppContainer()", "fun bypass() = takePersistableUriPermission(uri, flags)",
+                        "fun bypass() = localLlmRuntime(context)"):
+            mutated = dict(self.sources)
+            mutated["app/src/coreQaProduct/java/Injected.kt"] = snippet
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+
+    def test_policy_relaxation_rejected(self):
+        mutated = dict(self.sources)
+        path = boundary.MAIN + "CoreQaPolicy.kt"
+        mutated[path] = mutated[path].replace(
+            "fun allowsLocalLlmExecution(applicationId: String): Boolean = !isCoreQa(applicationId)",
+            "fun allowsLocalLlmExecution(applicationId: String): Boolean = true")
+        with self.assertRaises(AssertionError):
+            boundary.validate(mutated)
+
+    def test_export_or_model_manager_guard_removal_rejected(self):
+        for name, token in (
+            ("LocalAudioExportCoordinator.kt", "!CoreQaPolicy.allowsCustomExport(appContext.packageName)"),
+            ("AppModelManager.kt", "check(CoreQaPolicy.allowsFullModelManager(application.packageName))"),
+        ):
+            mutated = dict(self.sources)
+            path = boundary.MAIN + name
+            mutated[path] = mutated[path].replace(token, "true")
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+
+    def test_missing_host_source_rejected(self):
+        mutated = dict(self.sources)
+        del mutated[next(iter(boundary.HOST_FILES))]
+        with self.assertRaises(AssertionError):
+            boundary.validate(mutated)
+
+if __name__ == "__main__":
+    unittest.main()

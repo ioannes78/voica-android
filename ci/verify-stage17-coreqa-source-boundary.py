@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""CQ6-R19 lexical regression tripwire, not a reachability or security proof."""
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parents[1]
+MAIN = "app/src/main/java/io/github/ioannes78/voica/"
+PRODUCT = "app/src/coreQaProduct/"
+HOST_FILES = {
+    MAIN + name + ".kt" for name in (
+        "CoreQaScopedInstallJournal", "CoreQaStorageConsistencyReview",
+        "CoreQaStagingTransfer", "CoreQaStagingRollback", "CoreQaStagingPromotion",
+        "CoreQaCpuRuntimeReview",
+    )
+}
+HOST_SYMBOLS = re.compile(
+    r"\b(?:CoreQaScopedInstallJournal|CoreQaStagingTransfer|CoreQaStagingRollback|"
+    r"CoreQaStagingPromotion|CoreQaCpuRuntimeReview|CoreQaSyntheticCpuSession|"
+    r"forSyntheticRecoveryFixture|beginSyntheticRetry|copySyntheticRetry|"
+    r"releaseSyntheticStaging|promoteSyntheticStaging|exerciseSyntheticCpuLifecycle)\b"
+)
+# Match executable-looking direct references, including qualified constructor calls.
+PRODUCT_FORBIDDEN = re.compile(
+    r"\b(?:AppContainer|AppLocalLlmRuntime|LiteRtLocalLlmRuntime|LocalLlmRuntimeCoordinator|"
+    r"AppModelManager|OfflineQaCoordinator|OfflineSummaryCoordinator|"
+    r"DefaultModelInstallBackend|ModelStorage|IsolatedModelValidationClient|"
+    r"SherpaModelCandidateValidator|LiteRtLmModelCandidateValidator)\s*\("
+    r"|\b(?:localLlmRuntime|startForegroundService|takePersistableUriPermission)\s*\("
+)
+POLICY_DENIALS = (
+    "allowsAutomaticModelUpdates", "allowsCustomExport", "allowsFullModelManager",
+    "allowsNativeModelValidation", "allowsLocalLlmExecution", "allowsOfflineQa",
+)
+
+def validate(sources):
+    assert HOST_FILES <= sources.keys(), "Missing CoreQA scoped host source"
+    for path, text in sources.items():
+        if path not in HOST_FILES:
+            match = HOST_SYMBOLS.search(text)
+            assert match is None, f"Host-only CoreQA symbol outside reviewed scope: {path}: {match.group(0) if match else ''}"
+        if path.startswith(PRODUCT):
+            match = PRODUCT_FORBIDDEN.search(text)
+            assert match is None, f"CoreQA product direct owner/permission entry: {path}: {match.group(0) if match else ''}"
+    policy = sources[MAIN + "CoreQaPolicy.kt"]
+    for name in POLICY_DENIALS:
+        assert re.search(r"fun\s+" + name + r"\(applicationId:\s*String\):\s*Boolean\s*=\s*!isCoreQa\(applicationId\)", policy), name
+    runtime = sources[MAIN + "AppLocalLlmRuntime.kt"]
+    assert runtime.index("CoreQaPolicy.allowsLocalLlmExecution(applicationId)") < runtime.index("modelManager.activeModel(")
+    registry = runtime[runtime.index("private object AppLocalLlmRuntimeRegistry"):]
+    assert registry.index("CoreQaPolicy.allowsLocalLlmExecution(") < registry.index("byContainer.getOrPut(")
+    validation = sources[MAIN + "IsolatedModelValidation.kt"]
+    assert "check(CoreQaPolicy.allowsNativeModelValidation(application.packageName))" in validation
+    assert "if (!CoreQaPolicy.allowsNativeModelValidation(packageName)) return null" in validation
+    manager = sources[MAIN + "AppModelManager.kt"]
+    assert "check(CoreQaPolicy.allowsFullModelManager(application.packageName))" in manager
+    for name in ("LocalAudioExportCoordinator.kt", "ContentTextExportCoordinator.kt"):
+        exporter = sources[MAIN + name]
+        assert exporter.count("!CoreQaPolicy.allowsCustomExport(appContext.packageName)") >= 2, name
+        assert "CoreQaPolicy.exportDirectory(appContext.packageName)" in exporter, name
+    importer = sources[MAIN + "LocalAudioImportCoordinator.kt"]
+    for name in ("allowsImportProvider", "allowsImportSize", "allowsImportContainer"):
+        assert "CoreQaPolicy." + name + "(" in importer, name
+    qa = sources[MAIN + "OfflineQaCoordinator.kt"]
+    assert "executionAllowed = { CoreQaPolicy.allowsOfflineQa(context.applicationContext.packageName) }" in qa
+
+def collect(root):
+    result = {}
+    for top in ("app/src", "core", "engine"):
+        for p in (root / top).rglob("*"):
+            if not p.is_file() or p.suffix not in (".kt", ".java"):
+                continue
+            rel = p.relative_to(root)
+            if "src" not in rel.parts or any(part in ("test", "androidTest", "testFixtures", "build") for part in rel.parts):
+                continue
+            result[rel.as_posix()] = p.read_text(encoding="utf-8")
+    return result
+
+if __name__ == "__main__":
+    validate(collect(ROOT))
+    print("COREQA_SOURCE_BOUNDARY_R19 hostOnlyReferences=true productOwnerDenied=true runtimeEntryDenied=true offlineQaDenied=true lexicalOnly=true")

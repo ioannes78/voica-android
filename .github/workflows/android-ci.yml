@@ -68,6 +68,8 @@ jobs:
           python3 -m unittest discover -s ci -p test_stage17_p2m4b_lab_correlate.py
           python3 -m unittest discover -s ci -p test_stage17_p2m4b_external_ledger_contract.py
           python3 -m unittest discover -s ci -p test_stage17_coreqa_manifest.py
+          python3 -m unittest discover -s ci -p test_stage17_coreqa_source_boundary.py
+          python3 ci/verify-stage17-coreqa-source-boundary.py
           grep -Fq 'PRODUCTION_MODEL_CHANNEL_COMMIT' app/src/main/java/io/github/ioannes78/voica/AppModelManager.kt
           grep -Fq 'PRODUCTION_MANIFEST_VERSION = 10' app/src/main/java/io/github/ioannes78/voica/AppModelManager.kt
           if grep -Fq 'voica-model-channel/main/manifests/production.json' app/src/main/java/io/github/ioannes78/voica/AppModelManager.kt; then
@@ -207,7 +209,7 @@ jobs:
           test -s app/build/outputs/mapping/coreQaProduct/mapping.txt
           echo "COREQA_LOCK_R8 compile_and_manifest_only=true publish=false deviceExecution=false"
 
-      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery, journal, storage review, handoff guard, staging copy, staged recovery, staged rollback, retry, promotion and CPU runtime review test evidence
+      - name: Require actual CoreQA pinned-manifest, quarantine, foreground, lease, recovery, journal, storage review, handoff guard, staging copy, staged recovery, staged rollback, retry, promotion, CPU runtime review and chain regression test evidence
         shell: bash
         run: |
           python3 - <<'PY'
@@ -462,6 +464,20 @@ jobs:
           cmarker = "COREQA_CPU_RUNTIME_REVIEW_HOST syntheticOnly=true explicitCpu=true sharedLease=true closeBeforeRelease=true activation=false nativeExecution=false asrExecution=false"
           assert cmarker in coutput, "CoreQA CPU runtime review host evidence missing"
           print(cmarker)
+          chain = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaEndToEndRegressionTest.xml")
+          chainroot = ET.parse(chain).getroot()
+          chainexpected = {
+              "partialCancelReleaseRetryPromotionAndCpuReviewPreserveBothCopiesAndHistory",
+              "promotedStateTamperAndJournalConflictNeverReachFakeOwner",
+              "missingQuarantineAndPinnedPolicyCannotBecomeRuntimeAdmission",
+          }
+          chaincases = {c.get("name"): c for c in chainroot.findall(".//testcase")}
+          assert chainexpected <= chaincases.keys(), "CoreQA chain regression coverage missing"
+          assert all(chaincases[name].find(k) is None for name in chainexpected for k in ("skipped", "failure", "error"))
+          chainoutput = " ".join(e.text or "" for e in chainroot.findall(".//system-out"))
+          chainmarker = "COREQA_CHAIN_REGRESSION_HOST syntheticOnly=true partialRollback=true retryLineage=true promotionUnconfirmed=true cpuReviewOnly=true bothCopiesRetained=true activation=false"
+          assert chainmarker in chainoutput, "CoreQA chain regression host evidence missing"
+          print(chainmarker)
           PY
 
       - name: Diagnose first Robolectric unit-test failure without bypassing tests
