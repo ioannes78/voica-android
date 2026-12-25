@@ -234,6 +234,17 @@ jobs:
           inventory_marker = "COREQA_PRODUCT_MODEL_INVENTORY pinned=true speechCount=9 funasrR2=true metadataOnly=true execution=false"
           assert inventory_marker in output, "CoreQA product inventory positive-path evidence missing"
           print(inventory_marker)
+          local_stage = ET.parse(Path("core/model/build/test-results/test/TEST-io.github.ioannes78.voica.model.ModelPackageExtractorTest.xml")).getroot()
+          local_stage_expected = {
+              "scopedLocalPackageStagesExactFilesAndSnapshotWithoutActivationOrSourceDeletion",
+              "scopedLocalSingleFileAndTarUseSamePackageMappingAndKeepSources",
+              "scopedLocalDuplicateExpectedEntryAndCorruptPackagePreserveSourceWithoutSnapshot",
+              "scopedLocalCancellationLeavesPartialFilesAndDeniesRetryWithoutRecovery",
+          }
+          local_stage_cases = {c.get("name"): c for c in local_stage.findall(".//testcase")}
+          assert local_stage_expected <= local_stage_cases.keys(), "local package staging coverage missing"
+          assert all(local_stage_cases[name].find(k) is None for name in local_stage_expected for k in ("skipped","failure","error"))
+          print("COREQA_LOCAL_PACKAGE_DATA_STAGE tests=4 existingModelStorage=true activation=false actualWeights=false")
           quarantine = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaModelQuarantineTest.xml")
           qroot = ET.parse(quarantine).getroot()
           expected = {

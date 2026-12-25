@@ -19,6 +19,14 @@ HOST_SYMBOLS = re.compile(
     r"forSyntheticRecoveryFixture|beginSyntheticRetry|copySyntheticRetry|"
     r"releaseSyntheticStaging|promoteSyntheticStaging|exerciseSyntheticCpuLifecycle)\b"
 )
+# Product local staging code is not reachable from application or workers yet.
+LOCAL_STAGE_FILES = {
+    "core/model/src/main/kotlin/io/github/ioannes78/voica/model/ModelStorage.kt",
+    "core/model/src/main/kotlin/io/github/ioannes78/voica/model/ModelPackageIO.kt",
+}
+LOCAL_STAGE_CALLS = re.compile(
+    r"\b(?:createFreshLocalStagingDirectory|stageVerifiedLocalPackage|extractVerifiedLocalPackage)\s*\("
+)
 # Match executable-looking direct references, including qualified constructor calls.
 PRODUCT_FORBIDDEN = re.compile(
     r"\b(?:AppContainer|AppLocalLlmRuntime|LiteRtLocalLlmRuntime|LocalLlmRuntimeCoordinator|"
@@ -37,7 +45,11 @@ POLICY_DENIALS = (
 
 def validate(sources):
     assert HOST_FILES <= sources.keys(), "Missing CoreQA scoped host source"
+    assert LOCAL_STAGE_FILES <= sources.keys(), "Missing scoped local storage implementation"
     for path, text in sources.items():
+        if path not in LOCAL_STAGE_FILES:
+            match = LOCAL_STAGE_CALLS.search(text)
+            assert match is None, f"Local staging path outside reviewed implementation: {path}"
         if path not in HOST_FILES:
             match = HOST_SYMBOLS.search(text)
             assert match is None, f"Host-only CoreQA symbol outside reviewed scope: {path}: {match.group(0) if match else ''}"

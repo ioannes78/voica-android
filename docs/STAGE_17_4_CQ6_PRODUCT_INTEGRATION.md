@@ -30,4 +30,17 @@
 ## 下一步（一直保持独立真实授权）
 A3：在既有 ModelStorage/Journal 内设计严格 scope 的真实事务实现（源保留、create-new、无覆盖、持久 CAS、迁移回读、确认/指针/READY 之间的恢复、失败不自动启动）。不能直接调用 R17 synthetic-only 或原 full manager；不得改变既有 legacy 语义。A4 共用重型任务准入需结合真实 ASR/LLM 生命周期及 resource gate；R18 不支持 JSON schema 是 host-only 边界，正式结构化 CPU 路径需另审，不放宽原冻结契约。B/C 非执行型接口准备可并行，真实接线与设备操作须按审批串行。录音/BLE、扩展格式、大文件上限、后台权限未在本次恢复。Stage17.3 真机与 Freeze/Handoff、P7B holdout 两项 >=90% 仍未满足，P6 CLOSED，问答 NO-GO。
 
-状态：首批 A1/A2 产品入口代码；等待精确新 HEAD CI。此文件不是产品退出签署、真实验证或 APK handoff。
+首批已实际测试 HEAD `1148afc4d53ec8ef33436a01ebdff0bbc9381f67`：Android PR CI #3335 / 51811623659 / Fast PR Gate 160177736685 SUCCESS，实际日志 `COREQA_PRODUCT_MODEL_INVENTORY pinned=true speechCount=9 funasrR2=true metadataOnly=true execution=false`，R19 chain marker、R8 compile_only/no-publish/no-device 正向证据均存在。Quality Diagnostic #523 / 51811623589 SUCCESS；Production #1936 及全部 APK handoff 跳过。Cloud #168 独立结果以 GitHub run 51811623647 为准，不当成真机或 native evidence。此文件不是产品退出签署、真实验证或 APK handoff。
+
+## A3 产品数据路径：既有 ModelStorage 的新建暂存与受控本地包读取
+
+本次为正式产品安装**实现代码**，不是新的 R 系列模拟阶段。正常生产 downloader/installer 调用和既有 legacy extraction writer 保持原有行为；共享原有 SINGLE_FILE / ZIP / TAR_BZ2 归档映射。新增的 local 路径仍不由 app、worker、startup 或任何实际运行入口调用，独立真实权重、安装等授权未开放。
+
+- `ModelStorage.createFreshLocalStagingDirectory`：校验既有真实布局，不允许 redirect/symlink、activation/state.tmp、已有版本或目标 staging；仅 createDirectory、force parent；禁止覆盖、递归删除或自动重试。仅首次安装语义；其他模型 ID 保持独立，旧版本升级需另审。
+- `ModelStorage.stageVerifiedLocalPackage`：复用原 storage 目录和 descriptor codec；校验空间预算（非 reservation），新建唯一 scope 暂存，在同一数据路径中调用本地包提取。snapshot CREATE_NEW、force、目录 force、受限独立原始字节读回及 codec equality；不生成 installed、confirmed 或 active pointer。
+- `ModelPackageExtractor.extractVerifiedLocalPackage`：真实产品 data-only 提取方法，复用 legacy 格式分派与 packagePath mapping；源包长度/SHA 前后校验；严格文件 whitelist，重复路径拒绝，不跟随链接，目标 CREATE_NEW；有界 buffer、精确长度+EOF、每文件 SHA、周期空间检查、取消、fsync、重新读回及 staging tree shape；原包不被移动或删除；错误后保留已写字节，不自动清理。固定 archive metadata 必须由 caller 事先 pin，调用方必须持有完整性 lease 和安装事务，方法本身不是许可。
+- 四项针对实际新 storage/extractor API 的自动化回归（仅小型测试文件）：ZIP 真实映射/快照/重复调用拒绝、SINGLE_FILE/TAR_BZ2、重复归档路径/坏包保留、取消时保留 partial/拒绝盲目重试。保留原 legacy 测试；Fast PR Gate 要求独立 XML 具名测试通过。无真实权重。
+- R19 lexical tripwire 仅允许两个既有 core/model 实现文件引用新数据路径，app/core 其他层/engine 未接线；新 mutation 测试验证调用拒绝。此检查不是完整调用图，设备 filesystem/目录 force/取消时延及空间仍须独立测试。ModelStorage 构造器旧行为不变，未来 scoped caller 在构造前必须审核 private root、父链、lease 和 journal；不可直接实例化 full manager。
+- 其他 A3 工作仍待完成：现有 journal CAS 与上述代码的真实 scoped 编排/持久恢复、严格原子迁移及 confirmation/activation 提交、已激活版本的重新验证；A4 实际业务资源准入、B/C 产品执行接入仍关闭，不得把暂存成功视为可执行。
+
+本机仅完成选取相关源码的 7 项 Python lexical gate mutation tests、CI YAML 解析和 JDK21 NIO create-new/no-follow/file+directory force probe；无本地 Kotlin/Gradle，真实 Kotlin 回归待精确新 HEAD CI。本机 NIO 结果不是 Android filesystem 证据。当前为代码版本，未运行真实模型、未实际安装/激活，P6 CLOSED，不触发 APK handoff。

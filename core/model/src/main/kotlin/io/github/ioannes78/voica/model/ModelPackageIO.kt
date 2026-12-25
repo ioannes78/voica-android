@@ -6,6 +6,12 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -215,82 +221,199 @@ class ModelPackageExtractor {
         stagingDirectory: File,
     ) {
         require(stagingDirectory.isDirectory)
-        val format = descriptor.packageFormat
-            ?: error("descriptor has no package format")
-        val expectedByPackagePath =
-            descriptor.files.associateBy { normalize(it.packagePath) }
+        visitExpectedEntries(descriptor, packageFile, {}, false) { input, expected ->
+            writeExpectedStream(input, expected, stagingDirectory)
+        }
+    }
 
+    /**
+     * Scoped local-install data path; no network, runtime, activation or cleanup.
+     * The caller must hold its integrity/storage lease, verify the descriptor
+     * provenance, and pass a fresh staging directory in the existing ModelStorage.
+     * No app caller is admitted yet. Failures preserve partial files for review.
+     */
+    fun extractVerifiedLocalPackage(
+        descriptor: ModelDescriptor,
+        packageFile: File,
+        stagingDirectory: File,
+        checkCancelled: () -> Unit,
+    ) {
+        val stage = stagingDirectory.toPath()
+        check(Files.isDirectory(stage, LinkOption.NOFOLLOW_LINKS) &&
+            stagingDirectory.canonicalFile == stagingDirectory.absoluteFile &&
+            Files.newDirectoryStream(stage).use { !it.iterator().hasNext() }) {
+            "local install requires fresh staging"
+        }
+        check(descriptor.files.map { normalize(it.packagePath) }.distinct().size == descriptor.files.size)
+        check(descriptor.files.map { normalize(it.relativePath) }.distinct().size == descriptor.files.size)
+        check(descriptor.files.all { it.relativePath == normalize(it.relativePath) &&
+            it.relativePath.split('/').none { part -> part.isBlank() || part == "." } })
+        val expectedSize = requireNotNull(descriptor.downloadSizeBytes)
+        val expectedSha = requireNotNull(descriptor.packageSha256)
+        check(!packageFile.toPath().toAbsolutePath().normalize().startsWith(stage.toAbsolutePath().normalize())) {
+            "local package must be retained outside staging"
+        }
+        verifyLocalFile(packageFile, expectedSize, expectedSha, checkCancelled)
+        val seen = mutableSetOf<String>()
+        var remainingTotal = descriptor.files.fold(0L) { sum, file -> Math.addExact(sum, file.sizeBytes) }
+        val reserve = maxOf(128L * 1024 * 1024, remainingTotal / 10L)
+        var bytesUntilSpaceReview = 0L
+        fun reviewSpace() {
+            if (bytesUntilSpaceReview <= 0L) {
+                check(stagingDirectory.usableSpace >= Math.addExact(remainingTotal, reserve)) {
+                    "insufficient space for local model staging"
+                }
+                bytesUntilSpaceReview = 16L * 1024 * 1024
+            }
+        }
+        reviewSpace()
+        visitExpectedEntries(descriptor, packageFile, checkCancelled, true) { input, expected ->
+            check(seen.add(expected.relativePath)) { "duplicate local package entry" }
+            val target = stage.resolve(expected.relativePath)
+            var parent = stage
+            for (part in expected.relativePath.split('/').dropLast(1)) {
+                val next = parent.resolve(part)
+                if (Files.notExists(next, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.createDirectory(next)
+                    FileChannel.open(parent, StandardOpenOption.READ).use { it.force(true) }
+                }
+                check(Files.isDirectory(next, LinkOption.NOFOLLOW_LINKS) &&
+                    next.toFile().canonicalFile == next.toFile().absoluteFile) {
+                    "unsafe local staging parent"
+                }
+                parent = next
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileChannel.open(target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
+                LinkOption.NOFOLLOW_LINKS).use { output ->
+                val buffer = ByteArray(BUFFER_BYTES)
+                var remaining = expected.sizeBytes
+                while (remaining > 0) {
+                    checkCancelled()
+                    reviewSpace()
+                    val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                    check(count > 0) { "local package entry truncated" }
+                    digest.update(buffer, 0, count)
+                    val bytes = ByteBuffer.wrap(buffer, 0, count)
+                    while (bytes.hasRemaining()) {
+                        checkCancelled()
+                        check(output.write(bytes) > 0) { "local stage write stalled" }
+                    }
+                    remaining -= count
+                    remainingTotal -= count
+                    bytesUntilSpaceReview -= count
+                }
+                check(input.read() == -1) { "local package entry exceeds declared size" }
+                check(digest.digest().hex().equals(expected.sha256, ignoreCase = true)) {
+                    "local package entry digest mismatch"
+                }
+                checkCancelled()
+                output.force(true)
+            }
+            FileChannel.open(parent, StandardOpenOption.READ).use { it.force(true) }
+            verifyLocalFile(target.toFile(), expected.sizeBytes, expected.sha256, checkCancelled)
+        }
+        check(seen.size == descriptor.files.size && remainingTotal == 0L) { "local package missing required files" }
+        check(stagingDirectory.usableSpace >= reserve) { "local model staging reserve exhausted" }
+        // Reject unknown staging entries instead of normalizing or deleting them.
+        val expectedFiles = descriptor.files.map { stage.resolve(it.relativePath) }.toSet()
+        val expectedDirectories = mutableSetOf(stage)
+        for (file in expectedFiles) {
+            var parent = file.parent
+            while (parent != stage) {
+                expectedDirectories.add(parent)
+                parent = parent.parent
+            }
+        }
+        Files.walk(stage).use { tree ->
+            val entries = tree.iterator()
+            while (entries.hasNext()) {
+                checkCancelled()
+                val entry = entries.next()
+                check((entry in expectedDirectories && Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) ||
+                    (entry in expectedFiles && Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS))) {
+                    "unexpected local staging entry"
+                }
+            }
+        }
+        // Recheck every staged file and retained source before returning data-only success.
+        for (file in descriptor.files) {
+            verifyLocalFile(stage.resolve(file.relativePath).toFile(), file.sizeBytes, file.sha256, checkCancelled)
+        }
+        verifyLocalFile(packageFile, expectedSize, expectedSha, checkCancelled)
+        checkCancelled()
+    }
+
+    private fun verifyLocalFile(file: File, expectedSize: Long, expectedSha: String, checkCancelled: () -> Unit) {
+        val path = file.toPath()
+        check(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) &&
+            file.canonicalFile == file.absoluteFile && Files.size(path) == expectedSize) {
+            "local model file unsafe or wrong size"
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        Files.newInputStream(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { input ->
+            val buffer = ByteArray(BUFFER_BYTES)
+            var remaining = expectedSize
+            while (remaining > 0) {
+                checkCancelled()
+                val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                check(count > 0) { "local model file truncated" }
+                digest.update(buffer, 0, count)
+                remaining -= count
+            }
+            check(input.read() == -1) { "local model file exceeds declared size" }
+        }
+        check(digest.digest().hex().equals(expectedSha, ignoreCase = true)) { "local model SHA-256 mismatch" }
+    }
+
+    private fun ByteArray.hex(): String = joinToString("") { "%02x".format(it.toInt() and 255) }
+
+    /** Common archive mapping; the legacy path keeps its existing writer semantics. */
+    private fun visitExpectedEntries(
+        descriptor: ModelDescriptor,
+        packageFile: File,
+        checkCancelled: () -> Unit,
+        noFollow: Boolean,
+        consume: (java.io.InputStream, ModelFileDescriptor) -> Unit,
+    ) {
+        val format = descriptor.packageFormat ?: error("descriptor has no package format")
+        val expectedByPackagePath = descriptor.files.associateBy { normalize(it.packagePath) }
+        fun open(): java.io.InputStream =
+            if (noFollow) Files.newInputStream(packageFile.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
+            else FileInputStream(packageFile)
         when (format) {
             ModelPackageFormat.SINGLE_FILE -> {
                 check(descriptor.files.size == 1) {
                     "single-file package must contain exactly one installed file"
                 }
-                copyExpected(
-                    inputFile = packageFile,
-                    expected = descriptor.files.single(),
-                    stagingDirectory = stagingDirectory,
-                )
+                val expected = descriptor.files.single()
+                check(packageFile.length() == expected.sizeBytes) { "single-file installed size mismatch" }
+                open().use { consume(it, expected) }
             }
-
-            ModelPackageFormat.ZIP ->
-                ZipInputStream(
-                    BufferedInputStream(FileInputStream(packageFile)),
-                ).use { zip ->
-                    while (true) {
-                        val entry = zip.nextEntry ?: break
-                        if (!entry.isDirectory) {
-                            val normalized = normalize(entry.name)
-                            val expected = expectedByPackagePath[normalized]
-                            if (expected != null) {
-                                writeExpectedStream(
-                                    input = zip,
-                                    expected = expected,
-                                    stagingDirectory = stagingDirectory,
-                                )
-                            }
-                        }
-                        zip.closeEntry()
+            ModelPackageFormat.ZIP -> ZipInputStream(BufferedInputStream(open())).use { zip ->
+                while (true) {
+                    checkCancelled()
+                    val entry = zip.nextEntry ?: break
+                    if (!entry.isDirectory) {
+                        expectedByPackagePath[normalize(entry.name)]?.let { consume(zip, it) }
                     }
+                    zip.closeEntry()
                 }
-
-            ModelPackageFormat.TAR_BZ2 ->
-                TarArchiveInputStream(
-                    BZip2CompressorInputStream(
-                        BufferedInputStream(FileInputStream(packageFile)),
-                        true,
-                    ),
-                ).use { tar ->
-                    while (true) {
-                        val entry = tar.nextEntry ?: break
-                        if (entry.isFile) {
-                            val normalized = normalize(entry.name)
-                            val expected = expectedByPackagePath[normalized]
-                            if (expected != null) {
-                                check(entry.size == expected.sizeBytes) {
-                                    "archive entry size mismatch: ${expected.packagePath}"
-                                }
-                                writeExpectedStream(
-                                    input = tar,
-                                    expected = expected,
-                                    stagingDirectory = stagingDirectory,
-                                )
-                            }
+            }
+            ModelPackageFormat.TAR_BZ2 -> TarArchiveInputStream(
+                BZip2CompressorInputStream(BufferedInputStream(open()), true),
+            ).use { tar ->
+                while (true) {
+                    checkCancelled()
+                    val entry = tar.nextEntry ?: break
+                    if (entry.isFile) {
+                        expectedByPackagePath[normalize(entry.name)]?.let {
+                            check(entry.size == it.sizeBytes) { "archive entry size mismatch: ${it.packagePath}" }
+                            consume(tar, it)
                         }
                     }
                 }
-        }
-    }
-
-    private fun copyExpected(
-        inputFile: File,
-        expected: ModelFileDescriptor,
-        stagingDirectory: File,
-    ) {
-        check(inputFile.length() == expected.sizeBytes) {
-            "single-file installed size mismatch"
-        }
-        inputFile.inputStream().use { input ->
-            writeExpectedStream(input, expected, stagingDirectory)
+            }
         }
     }
 

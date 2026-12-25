@@ -2,6 +2,12 @@ package io.github.ioannes78.voica.model
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardOpenOption
+import java.nio.channels.FileChannel
+import java.nio.ByteBuffer
+import java.io.ByteArrayOutputStream
+import java.io.ByteArrayInputStream
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Properties
@@ -70,6 +76,106 @@ class ModelStorage(
         if (directory.exists()) directory.deleteRecursively()
         check(directory.mkdirs()) { "failed to create staging directory" }
         return directory
+    }
+
+    /**
+     * Local product installation foundation. Unlike createStagingDirectory this
+     * never replaces an existing directory or starts a recovery/cleanup.
+     * Caller must hold the scoped storage/intent lease continuously and approve
+     * the exact descriptor BEFORE constructing ModelStorage or invoking this API.
+     * No app caller is admitted yet; this method alone does not authorize install.
+     */
+    fun createFreshLocalStagingDirectory(descriptor: ModelDescriptor): File {
+        val stage = File(stagingRoot, "${descriptor.modelId}-${descriptor.revision}-${descriptor.version}")
+        val target = versionDirectory(descriptor.modelId, descriptor.version, descriptor.revision)
+        // The constructor creates roots for legacy callers. Require the exact
+        // existing layout to be real directories, not redirected links.
+        for (dir in listOf(root, stagingRoot, installedRoot, stateRoot)) {
+            check(Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS)) { "unsafe local model layout" }
+            check(dir.canonicalFile == dir.absoluteFile) { "redirected local model layout" }
+        }
+        val modelParent = requireNotNull(target.parentFile)
+        val state = stateFile(descriptor.modelId)
+        val stateTemp = File(stateRoot, "${state.name}.tmp")
+        check(Files.notExists(state.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+            Files.notExists(stateTemp.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            "local model activation state already exists or is unknown"
+        }
+        // First-install scope only. Existing versions and unknown parents require
+        // a separate preservation/recovery review; never overwrite them.
+        check(Files.notExists(modelParent.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+            (Files.isDirectory(modelParent.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                modelParent.canonicalFile == modelParent.absoluteFile &&
+                Files.newDirectoryStream(modelParent.toPath()).use { !it.iterator().hasNext() })) {
+            "existing local installed model state"
+        }
+        check(Files.notExists(stage.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            "local model staging exists or is unknown"
+        }
+        Files.createDirectory(stage.toPath())
+        // A failed force leaves the newly created directory preserved and
+        // untrusted. Do not infer rollback or retry.
+        FileChannel.open(stagingRoot.toPath(), StandardOpenOption.READ).use { it.force(true) }
+        return stage
+    }
+
+    /**
+     * Local package -> fresh ModelStorage staging, data-only.
+     * Intentionally not wired to app/worker/startup. The scoped journal, consent,
+     * quota, integrity lease and recovery admission are mandatory caller prerequisites.
+     * Never installs, confirms, activates or removes the source on success/failure.
+     */
+    fun stageVerifiedLocalPackage(
+        snapshot: ModelDescriptorSnapshot,
+        retainedPackage: File,
+        checkCancelled: () -> Unit,
+    ): File {
+        checkCancelled()
+        val descriptor = snapshot.descriptor
+        val total = descriptor.files.fold(0L) { sum, file -> Math.addExact(sum, file.sizeBytes) }
+        val reserve = maxOf(128L * 1024 * 1024, total / 10L)
+        val required = Math.addExact(Math.addExact(maxOf(total, descriptor.installedSizeBytes), reserve), 128L * 1024)
+        check(stagingRoot.usableSpace >= required) { "insufficient local staging space" }
+        // Exact snapshot codec and bound are checked before any stage creation.
+        val metadata = ByteArrayOutputStream().use { output ->
+            ModelDescriptorSnapshotCodec.encode(snapshot).store(output, "Voica installed model descriptor")
+            output.toByteArray()
+        }
+        check(metadata.size in 1..(128 * 1024)) { "local descriptor snapshot size invalid" }
+        checkCancelled()
+        val stage = createFreshLocalStagingDirectory(descriptor)
+        ModelPackageExtractor().extractVerifiedLocalPackage(descriptor, retainedPackage, stage, checkCancelled)
+        checkCancelled()
+        check(stage.usableSpace >= reserve + metadata.size) { "insufficient local descriptor space" }
+        val target = File(stage, DESCRIPTOR_SNAPSHOT).toPath()
+        FileChannel.open(target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS).use { channel ->
+            val bytes = ByteBuffer.wrap(metadata)
+            while (bytes.hasRemaining()) {
+                checkCancelled()
+                check(channel.write(bytes) > 0) { "local descriptor write stalled" }
+            }
+            channel.force(true)
+        }
+        FileChannel.open(stage.toPath(), StandardOpenOption.READ).use { it.force(true) }
+        check(Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && Files.size(target) == metadata.size.toLong())
+        val readback = ByteArray(metadata.size)
+        Files.newInputStream(target, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { input ->
+            var offset = 0
+            while (offset < readback.size) {
+                checkCancelled()
+                val count = input.read(readback, offset, readback.size - offset)
+                check(count > 0) { "local descriptor readback truncated" }
+                offset += count
+            }
+            check(input.read() == -1) { "local descriptor readback oversized" }
+        }
+        check(readback.contentEquals(metadata)) { "local descriptor readback changed" }
+        val stored = Properties()
+        ByteArrayInputStream(readback).use { stored.load(it) }
+        check(ModelDescriptorSnapshotCodec.decode(stored) == snapshot) { "local snapshot readback mismatch" }
+        checkCancelled()
+        return stage
     }
 
     fun verifyDirectory(
