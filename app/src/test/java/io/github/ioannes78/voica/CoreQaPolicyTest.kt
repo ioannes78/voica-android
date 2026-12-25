@@ -130,6 +130,48 @@ class CoreQaPolicyTest {
         println("COREQA_PINNED_MANIFEST actualPublishedAsset=true identityValidated=true mutationsRejected=5")
     }
 
+    @Test fun productInventoryUsesPinnedProductionSpeechMatrixWithoutExecution() {
+        val file = System.getenv("WENZHI_COREQA_PINNED_MANIFEST")
+        if (System.getenv("WENZHI_COREQA_REQUIRE_PINNED_MANIFEST") == "1") {
+            assertNotNull("CI must supply the exact published manifest", file)
+        }
+        if (file == null) return
+        val asset = File(file)
+        val inventory = CoreQaPinnedModelCatalog.readProductInventory(asset.inputStream())
+        val expected = setOf(
+            "silero-vad-int8", "fsmn-vad-int8", "ct-transformer-zh-en-int8",
+            "sensevoice-2024-int8", "funasr-nano-int8", "zipformer-small-bilingual",
+            "zipformer-large-zh-ctc-int8", "pyannote-segmentation-3-int8",
+            "3dspeaker-campplus-zh-cn-16k",
+        )
+        assertEquals(expected, inventory.speechModels.map { it.modelId }.toSet())
+        assertEquals(expected.size, inventory.speechModels.size)
+        assertEquals(CoreQaPolicy.GEMMA_SHA256, inventory.gemma.sha256)
+        assertEquals(CoreQaPinnedModelCatalog.read(asset.inputStream()), inventory.gemma)
+        assertTrue(inventory.speechModels.all { it.fileCount > 0 && it.installedSizeBytes > 0 })
+        val funasr = inventory.speechModels.single { it.modelId == "funasr-nano-int8" }
+        assertEquals(2L, funasr.revision)
+        assertEquals(9, funasr.fileCount)
+        assertEquals(1_065_214_619L, funasr.installedSizeBytes)
+        val review = CoreQaPinnedModelCatalog.readSpeechInstallReviewSnapshot(asset.inputStream(), funasr.modelId)
+        assertEquals(funasr.revision, review.descriptor.revision)
+        assertEquals("de14e7c05aa62f29ca27e56467adb48d3351938eab35b9d76eec87eaee568e7b",
+            review.descriptor.packageSha256)
+        assertEquals(CoreQaPinnedModelCatalog.readInstallReviewSnapshot(asset.inputStream()).manifestDigest,
+            review.manifestDigest)
+        for (excluded in listOf("3dspeaker-eres2net-base-zh-cn-16k", "ten-vad-fp32",
+            STAGE17_GEMMA_4_E2B_CANDIDATE_ID, "unknown")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                CoreQaPinnedModelCatalog.readSpeechInstallReviewSnapshot(asset.inputStream(), excluded)
+            }
+        }
+        val tampered = asset.readBytes().also { it[0] = (it[0].toInt() xor 1).toByte() }
+        assertThrows(IllegalArgumentException::class.java) {
+            CoreQaPinnedModelCatalog.readProductInventory(ByteArrayInputStream(tampered))
+        }
+        println("COREQA_PRODUCT_MODEL_INVENTORY pinned=true speechCount=9 funasrR2=true metadataOnly=true execution=false")
+    }
+
     @Test fun offlineCatalogReaderRejectsTruncatedOversizedAndBadDigestAndClosesStream() {
         for (length in listOf(0, CoreQaPinnedModelCatalog.MANIFEST_BYTES - 1,
             CoreQaPinnedModelCatalog.MANIFEST_BYTES, CoreQaPinnedModelCatalog.MANIFEST_BYTES + 1)) {

@@ -16,6 +16,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import io.github.ioannes78.voica.model.ModelKind
+import io.github.ioannes78.voica.model.ModelSourceType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -50,10 +52,10 @@ internal fun CoreQaPinnedModelCatalogPanel(
         )
     }
     val applicationContext = LocalContext.current.applicationContext
-    val result by produceState<Result<CoreQaPinnedGemmaMetadata>?>(null, applicationContext) {
+    val result by produceState<Result<CoreQaProductModelInventory>?>(null, applicationContext) {
         value = withContext(Dispatchers.IO) {
             runCatching {
-                CoreQaPinnedModelCatalog.read(
+                CoreQaPinnedModelCatalog.readProductInventory(
                     applicationContext.assets.open(CoreQaPinnedModelCatalog.ASSET_NAME),
                 )
             }
@@ -69,7 +71,7 @@ internal fun CoreQaPinnedModelCatalogPanel(
                 color = MaterialTheme.colorScheme.error,
             )
             else -> {
-                val gemma = requireNotNull(loaded.getOrNull())
+                val gemma = requireNotNull(loaded.getOrNull()).gemma
                 Text("Gemma 4 E2B IT", style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(top = 12.dp))
                 Text("清单身份已核验（仅元数据）", color = MaterialTheme.colorScheme.primary)
@@ -83,7 +85,7 @@ internal fun CoreQaPinnedModelCatalogPanel(
                     modifier = Modifier.padding(top = 8.dp))
             }
         }
-        Text("隔离暂存", style = MaterialTheme.typography.titleMedium,
+        Text("Gemma 隔离暂存", style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(top = 16.dp))
         val status = when (phase) {
             CoreQaModelImportPhase.UNKNOWN -> "隔离状态未知"
@@ -104,7 +106,7 @@ internal fun CoreQaPinnedModelCatalogPanel(
         importState.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         if (phase == CoreQaModelImportPhase.EMPTY && loaded?.isSuccess == true) {
             Button(onClick = onChoose, enabled = foreground) {
-                Text(if (hasSelection) "重新选择本地文件" else "选择本地模型文件")
+                Text(if (hasSelection) "重新选择 Gemma 文件" else "选择本地 Gemma 文件")
             }
             if (hasSelection) {
                 Text("已选择文档。仅在确认后读取并校验，不会安装或启用。")
@@ -124,5 +126,41 @@ internal fun CoreQaPinnedModelCatalogPanel(
         Text("隔离暂存不等于安装。下载、安装、启用及推理仍未开放。",
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(vertical = 12.dp))
+        loaded?.getOrNull()?.let { inventory ->
+            Text("语音处理模型", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 12.dp))
+            Text("生产模型目录（仅核验元数据），共 ${inventory.speechModels.size} 项。语音模型导入、安装和转写尚未开放。",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(vertical = 8.dp))
+            inventory.speechModels.forEach { model ->
+                Text(model.displayName, style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(top = 12.dp))
+                Text("${speechKindLabel(model.kind)} · ${model.version} / R${model.revision}")
+                val runtime = buildString {
+                    append(model.runtimeId)
+                    model.runtimeVersionMin?.let { append(" · 最低 "); append(it) }
+                    model.runtimeVersionMax?.let { append(" / 最高 "); append(it) }
+                }
+                Text(runtime, style = MaterialTheme.typography.bodySmall)
+                Text("${model.installedSizeBytes} 字节 · ${model.fileCount} 个清单文件",
+                    style = MaterialTheme.typography.bodySmall)
+                Text(if (model.sourceType == ModelSourceType.BUILTIN ||
+                    model.sourceType == ModelSourceType.BUILTIN_WITH_OVERRIDE) {
+                    "内置来源声明；实际文件与运行状态未验证"
+                } else "外部来源声明；未验证权重或安装状态",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
+}
+
+private fun speechKindLabel(kind: ModelKind): String = when (kind) {
+    ModelKind.ASR_STREAMING -> "流式语音识别"
+    ModelKind.ASR_SECOND_PASS -> "离线语音识别"
+    ModelKind.ASR_LARGE -> "高质量离线识别"
+    ModelKind.VAD -> "语音活动检测"
+    ModelKind.PUNCTUATION -> "标点恢复"
+    ModelKind.SPEAKER -> "说话人分离"
+    ModelKind.LOCAL_LLM -> "本地语言模型"
 }

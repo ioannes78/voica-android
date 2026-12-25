@@ -24,8 +24,11 @@ PRODUCT_FORBIDDEN = re.compile(
     r"\b(?:AppContainer|AppLocalLlmRuntime|LiteRtLocalLlmRuntime|LocalLlmRuntimeCoordinator|"
     r"AppModelManager|OfflineQaCoordinator|OfflineSummaryCoordinator|"
     r"DefaultModelInstallBackend|ModelStorage|IsolatedModelValidationClient|"
-    r"SherpaModelCandidateValidator|LiteRtLmModelCandidateValidator)\s*\("
-    r"|\b(?:localLlmRuntime|startForegroundService|takePersistableUriPermission)\s*\("
+    r"SherpaModelCandidateValidator|LiteRtLmModelCandidateValidator|"
+    r"TranscriptionCoordinator|DiarizationCoordinator|AutoDiarizationPostProcessor|"
+    r"SherpaStage8TranscriptionEngineProvider|SherpaStage9DiarizationEngineProvider)\s*\("
+    r"|\b(?:localLlmRuntime|createVoicaModelManager|createOfflineSummaryCoordinator|"
+    r"createOfflineQaCoordinator|startForegroundService|takePersistableUriPermission)\s*\("
 )
 POLICY_DENIALS = (
     "allowsAutomaticModelUpdates", "allowsCustomExport", "allowsFullModelManager",

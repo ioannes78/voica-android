@@ -227,6 +227,13 @@ jobs:
           reader = "COREQA_OFFLINE_CATALOG_READER realPinnedAsset=true displayOnly=true sameSizeTamperRejected=true"
           assert reader in output, "CoreQA offline catalog reader positive-path evidence missing"
           print(reader)
+          inventory_cases = [c for c in root.findall(".//testcase")
+                             if c.get("name") == "productInventoryUsesPinnedProductionSpeechMatrixWithoutExecution"]
+          assert len(inventory_cases) == 1, "CoreQA product inventory test missing"
+          assert all(inventory_cases[0].find(k) is None for k in ("skipped", "failure", "error"))
+          inventory_marker = "COREQA_PRODUCT_MODEL_INVENTORY pinned=true speechCount=9 funasrR2=true metadataOnly=true execution=false"
+          assert inventory_marker in output, "CoreQA product inventory positive-path evidence missing"
+          print(inventory_marker)
           quarantine = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaModelQuarantineTest.xml")
           qroot = ET.parse(quarantine).getroot()
           expected = {

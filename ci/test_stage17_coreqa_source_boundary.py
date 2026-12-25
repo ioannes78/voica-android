@@ -23,7 +23,11 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
 
     def test_product_owner_and_persisted_grant_rejected(self):
         for snippet in ("fun bypass() = AppContainer()", "fun bypass() = takePersistableUriPermission(uri, flags)",
-                        "fun bypass() = localLlmRuntime(context)"):
+                        "fun bypass() = localLlmRuntime(context)",
+                        "fun bypass() = createVoicaModelManager(app, registry)",
+                        "fun bypass() = TranscriptionCoordinator()",
+                        "fun bypass() = DiarizationCoordinator()",
+                        "fun bypass() = createOfflineSummaryCoordinator(app, container, scope)"):
             mutated = dict(self.sources)
             mutated["app/src/coreQaProduct/java/Injected.kt"] = snippet
             with self.assertRaises(AssertionError):
