@@ -314,6 +314,66 @@ class ModelInstallJournalStoreTest {
         assertTrue(models.resolve("state").listFiles().orEmpty().isEmpty())
     }
 
+    @Test
+    fun productModelEvidenceRequiresExactJournalAndInstalledBytes() {
+        val candidate = localProductFixture()
+        CoreQaProductInstallTransaction.forLocalProductTestFixture(root, candidate).installUnconfirmedLocalProduct {}
+        val inventory = mapOf(candidate.descriptor.modelId to candidate)
+        val reader = CoreQaProductModelEvidenceReader(inventory, root)
+        fun readEvidence() = reader.withVerifiedProductModelEvidence(listOf(candidate.descriptor.modelId),
+            { error("managed model must not open a builtin") }, {}) { it.getValue(candidate.descriptor.modelId) }
+        assertEquals(CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED, readEvidence())
+        val journal = ModelInstallJournalStore(root.resolve("model-install-journal"))
+        val storage = ModelStorage(root.resolve("models"))
+        val staged = journal.readLocalProductInstallRecords(inventory).single()
+        val validating = journal.advanceLocalProductConfirmationJournal(inventory, staged,
+            ModelInstallPhase.RUNTIME_VALIDATE, storage) {}
+        assertThrows(IllegalStateException::class.java) { readEvidence() }
+        storage.writeLocalConfirmationMarker(candidate) {}
+        val activating = journal.advanceLocalProductConfirmationJournal(inventory, validating,
+            ModelInstallPhase.ATOMIC_ACTIVATE, storage) {}
+        storage.writeLocalActivationPointer(candidate) {}
+        // Active pointer alone must not be treated as durable readiness.
+        assertThrows(IllegalStateException::class.java) { readEvidence() }
+        journal.advanceLocalProductConfirmationJournal(inventory, activating, ModelInstallPhase.READY, storage) {}
+        assertEquals(CoreQaRuntimeModelEvidence.VERIFIED_READY, readEvidence())
+        val installed = root.resolve("models/installed/${candidate.descriptor.modelId}/2-v2/model.onnx")
+        installed.writeText("tampered!!")
+        assertThrows(IllegalStateException::class.java) { readEvidence() }
+        assertTrue(installed.exists())
+        assertTrue(root.resolve("coreqa-model-quarantine/candidate.quarantine").exists())
+    }
+
+    @Test
+    fun productBuiltinEvidenceHashesExactAssetAndDoesNotCreateModelStorage() {
+        val payload = "local-data".toByteArray()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(payload)
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        val original = snapshot()
+        val builtin = original.copy(descriptor = original.descriptor.copy(
+            sourceType = ModelSourceType.BUILTIN_WITH_OVERRIDE, builtinAssetPath = "models/test/model.onnx",
+            files = original.descriptor.files.map { it.copy(sha256 = digest) },
+        ))
+        val reader = CoreQaProductModelEvidenceReader(mapOf(builtin.descriptor.modelId to builtin), root)
+        val evidence = reader.withVerifiedProductModelEvidence(listOf(builtin.descriptor.modelId), { asset ->
+            assertEquals("models/test/model.onnx", asset)
+            payload.inputStream()
+        }, {}) { it.getValue(builtin.descriptor.modelId) }
+        assertEquals(CoreQaRuntimeModelEvidence.VERIFIED_BUILTIN, evidence)
+        assertThrows(IllegalStateException::class.java) {
+            reader.withVerifiedProductModelEvidence(listOf(builtin.descriptor.modelId),
+                { ByteArray(payload.size).inputStream() }, {}) { error("invalid asset must not publish evidence") }
+        }
+        assertFalse(root.resolve("models").exists())
+        assertFalse(root.resolve("model-install-journal").exists())
+        // An orphan journal directory cannot silently downgrade to builtin.
+        assertTrue(root.resolve("model-install-journal").mkdir())
+        assertThrows(IllegalStateException::class.java) {
+            reader.withVerifiedProductModelEvidence(listOf(builtin.descriptor.modelId),
+                { error("unresolved override must deny before asset open") }, {}) { it }
+        }
+    }
+
     private fun localProductFixture(): ModelDescriptorSnapshot {
         val payload = "local-data".toByteArray()
         val digest = java.security.MessageDigest.getInstance("SHA-256").digest(payload)

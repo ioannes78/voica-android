@@ -84,6 +84,22 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     boundary.validate(mutated)
 
+    def test_product_evidence_and_task_plans_do_not_open_app_or_write_paths(self):
+        for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.LOCAL_OWNER, boundary.MAIN + "Injected.kt"):
+            for name in ("CoreQaProductModelEvidenceReader", "withVerifiedProductModelEvidence",
+                         "buildProductFileAsrRequest", "buildProductDiarizationRequest",
+                         "buildProductSummaryRequest", "reserveProductCpuTaskFromStorage"):
+                mutated = dict(self.sources)
+                mutated[path] = mutated.get(path, "") + f"\nfun bypass() = {name}()"
+                with self.assertRaises(AssertionError):
+                    boundary.validate(mutated)
+        for name in ("beginLocalProductInstall", "advanceLocalProductInstall",
+                     "advanceLocalProductConfirmationJournal", "writeLocalConfirmationMarker", "writeLocalActivationPointer"):
+            mutated = dict(self.sources)
+            mutated[boundary.PRODUCT_EVIDENCE_FILE] += f"\nfun bypass() = {name}()"
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+
     def test_policy_relaxation_rejected(self):
         mutated = dict(self.sources)
         path = boundary.MAIN + "CoreQaPolicy.kt"

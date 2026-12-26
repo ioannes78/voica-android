@@ -241,6 +241,10 @@ jobs:
           assert cpu_expected <= cpu_cases.keys(), "product CPU admission coverage missing"
           assert all(cpu_cases[name].find(k) is None for name in cpu_expected for k in ("skipped","failure","error"))
           print("COREQA_PRODUCT_CPU_ADMISSION tests=3 pinnedMetadata=true sharedOwner=true nativeExecution=false")
+          task_expected = {"productTaskRequestsReuseFileSpeechAndSummaryContracts",
+                           "productStorageBackedAdmissionRejectsCallerFabricatedReadiness"}
+          assert task_expected <= cpu_cases.keys(), "product task dependency coverage missing"
+          assert all(cpu_cases[name].find(k) is None for name in task_expected for k in ("skipped","failure","error"))
           local_stage = ET.parse(Path("core/model/build/test-results/test/TEST-io.github.ioannes78.voica.model.ModelPackageExtractorTest.xml")).getroot()
           local_stage_expected = {
               "scopedLocalPackageStagesExactFilesAndSnapshotWithoutActivationOrSourceDeletion",
@@ -275,6 +279,11 @@ jobs:
           assert confirmation_cases <= local_journal_cases.keys(), "local confirmation coverage missing"
           assert all(local_journal_cases[name].find(k) is None for name in confirmation_cases for k in ("skipped","failure","error"))
           print("COREQA_LOCAL_CONFIRMATION tests=2 fixtureOnly=true runtimeAdmission=false productCaller=false actualWeights=false")
+          evidence_expected = {"productModelEvidenceRequiresExactJournalAndInstalledBytes",
+                               "productBuiltinEvidenceHashesExactAssetAndDoesNotCreateModelStorage"}
+          assert evidence_expected <= local_journal_cases.keys(), "product model evidence coverage missing"
+          assert all(local_journal_cases[name].find(k) is None for name in evidence_expected for k in ("skipped","failure","error"))
+          print("COREQA_PRODUCT_MODEL_EVIDENCE tests=4 existingStorage=true existingSpeechRules=true execution=false")
           quarantine = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaModelQuarantineTest.xml")
           qroot = ET.parse(quarantine).getroot()
           expected = {

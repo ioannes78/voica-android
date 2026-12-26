@@ -48,8 +48,12 @@ PRODUCT_CPU_FILE = MAIN + "CoreQaProductCpuAdmission.kt"
 PRODUCT_CPU_SYMBOLS = re.compile(
     r"\b(?:CoreQaProductCpuAdmission|CoreQaProductHeavyArbiter|fromPinnedProductCpuManifest|"
     r"forPinnedProductCpuTest|reviewProductCpuBudget|reserveProductCpuTask|recordProductCpuOwnershipAttempt|"
-    r"releaseUnusedProductCpuTask|finishProductCpuTask|readProductCpuDeviceResources)\b"
+    r"releaseUnusedProductCpuTask|finishProductCpuTask|readProductCpuDeviceResources|reserveProductCpuTaskFromStorage)\b"
 )
+PRODUCT_EVIDENCE_FILE = MAIN + "CoreQaProductModelEvidenceReader.kt"
+PRODUCT_EVIDENCE_SYMBOLS = re.compile(r"\b(?:CoreQaProductModelEvidenceReader|withVerifiedProductModelEvidence)\b")
+PRODUCT_TASK_FILE = MAIN + "CoreQaProductTaskRequests.kt"
+PRODUCT_TASK_SYMBOLS = re.compile(r"\b(?:buildProductFileAsrRequest|buildProductDiarizationRequest|buildProductSummaryRequest|CoreQaFileAsrSelection)\b")
 # Match executable-looking direct references, including qualified constructor calls.
 PRODUCT_FORBIDDEN = re.compile(
     r"\b(?:AppContainer|AppLocalLlmRuntime|LiteRtLocalLlmRuntime|LocalLlmRuntimeCoordinator|"
@@ -72,21 +76,30 @@ def validate(sources):
     assert LOCAL_JOURNAL_FILE in sources, "Missing strict local journal implementation"
     assert LOCAL_OWNER in sources, "Missing scoped local product owner"
     assert PRODUCT_CPU_FILE in sources, "Missing product CPU policy"
+    assert PRODUCT_EVIDENCE_FILE in sources and PRODUCT_TASK_FILE in sources, "Missing product model evidence/task plan"
     for path, text in sources.items():
+        if path not in (PRODUCT_CPU_FILE, PRODUCT_EVIDENCE_FILE):
+            assert PRODUCT_EVIDENCE_SYMBOLS.search(text) is None, f"Product evidence reader outside reviewed scope: {path}"
+        if path not in (PRODUCT_CPU_FILE, PRODUCT_TASK_FILE):
+            assert PRODUCT_TASK_SYMBOLS.search(text) is None, f"Product task request outside reviewed scope: {path}"
         if path != PRODUCT_CPU_FILE:
             assert PRODUCT_CPU_SYMBOLS.search(text) is None, f"Product CPU policy outside reviewed implementation: {path}"
         if path != LOCAL_CONFIRM_STORAGE:
             assert LOCAL_CONFIRM_WRITE.search(text) is None, f"Local confirmation write outside storage: {path}"
         if path not in (LOCAL_CONFIRM_STORAGE, LOCAL_JOURNAL_FILE):
             assert LOCAL_CONFIRM_READ.search(text) is None, f"Local confirmation read outside storage/journal: {path}"
-        if path != LOCAL_JOURNAL_FILE:
+        if path == PRODUCT_EVIDENCE_FILE:
+            assert not re.search(r"\badvanceLocalProductConfirmationJournal\b", text), "Evidence reader must not write confirmation journal"
+        elif path != LOCAL_JOURNAL_FILE:
             assert LOCAL_CONFIRM_JOURNAL.search(text) is None, f"Local confirmation journal outside store: {path}"
         if path != LOCAL_OWNER:
             assert LOCAL_OWNER_SYMBOLS.search(text) is None, f"Local install owner outside reviewed scope: {path}"
         for symbol, implementation in LOCAL_OWNER_HELPERS.items():
             if path not in (LOCAL_OWNER, implementation) and not (path == PRODUCT_CPU_FILE and symbol == "readProductInstallSnapshots"):
                 assert not re.search(r"\b" + symbol + r"\b", text), f"Local install helper outside reviewed scope: {path}"
-        if path not in (LOCAL_JOURNAL_FILE, LOCAL_OWNER):
+        if path == PRODUCT_EVIDENCE_FILE:
+            assert not re.search(r"\b(?:beginLocalProductInstall|advanceLocalProductInstall)\b", text), "Evidence reader must not write installation journal"
+        elif path not in (LOCAL_JOURNAL_FILE, LOCAL_OWNER):
             assert LOCAL_JOURNAL_CALLS.search(text) is None, f"Local journal path outside reviewed implementation: {path}"
         if path not in LOCAL_STAGE_FILES and path != LOCAL_OWNER:
             match = LOCAL_STAGE_CALLS.search(text)

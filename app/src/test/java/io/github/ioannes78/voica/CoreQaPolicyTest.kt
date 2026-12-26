@@ -4,6 +4,7 @@ import java.io.File
 import java.io.ByteArrayInputStream
 import io.github.ioannes78.voica.model.ModelCatalogCodec
 import io.github.ioannes78.voica.model.ModelEnvironment
+import io.github.ioannes78.voica.transcript.TranscriptionMode
 import io.github.ioannes78.voica.localllm.LiteRtLmRuntimeContract
 import io.github.ioannes78.voica.localllm.LocalLlmBackendPolicy
 import io.github.ioannes78.voica.localllm.LocalLlmResourceSnapshot
@@ -269,6 +270,51 @@ class CoreQaPolicyTest {
         val next = checkNotNull(second.reserveProductCpuTask(request, observe))
         assertFalse(first.releaseUnusedProductCpuTask(lease))
         assertTrue(second.releaseUnusedProductCpuTask(next))
+    }
+
+    @Test fun productTaskRequestsReuseFileSpeechAndSummaryContracts() {
+        val asset = cpuAdmissionAsset() ?: return
+        val gate = CoreQaProductCpuAdmission.forPinnedProductCpuTest(asset.inputStream())
+        val fast = buildProductFileAsrRequest("fast", TranscriptionMode.FAST, LocalSpeechSettings())
+        val balanced = buildProductFileAsrRequest("balanced", TranscriptionMode.HIGH_QUALITY, LocalSpeechSettings())
+        val itn = buildProductFileAsrRequest("itn", TranscriptionMode.HIGH_QUALITY,
+            LocalSpeechSettings(senseVoice = LocalSenseVoiceSettings(useInverseTextNormalization = true)))
+        val quality = buildProductFileAsrRequest("quality", TranscriptionMode.HIGH_QUALITY,
+            LocalSpeechSettings(offlineAsrQuality = OfflineAsrQualityChoice.HIGH_QUALITY))
+        assertEquals(listOf(Stage8ModelIds.VAD, Stage13ARealtimeModelIds.SMALL_BILINGUAL, Stage8ModelIds.PUNCTUATION), fast.modelIds)
+        assertEquals(listOf(Stage8ModelIds.VAD, Stage13AOfflineModelIds.SENSEVOICE, Stage8ModelIds.PUNCTUATION), balanced.modelIds)
+        assertEquals(listOf(Stage8ModelIds.VAD, Stage13AOfflineModelIds.SENSEVOICE), itn.modelIds)
+        assertEquals(listOf(Stage8ModelIds.VAD, Stage13AOfflineModelIds.FUNASR_NANO), quality.modelIds)
+        for (request in listOf(fast, balanced, itn, quality,
+            buildProductDiarizationRequest("speaker", LocalSpeechSettings()))) {
+            // Resource budget only, no device or model runtime.
+            assertFalse(gate.reviewProductCpuBudget(request, cpuObservation(request.modelIds)).executionAllowed)
+        }
+        val summary = summaryCpuRequest()
+        assertEquals(summary, buildProductSummaryRequest(summary.taskId, requireNotNull(summary.effectiveSummaryConfig)))
+        assertThrows(IllegalArgumentException::class.java) {
+            buildProductDiarizationRequest("historical", LocalSpeechSettings(speakerEmbeddingModel = SpeakerEmbeddingModelChoice.ERES2NET))
+        }
+    }
+
+    @Test fun productStorageBackedAdmissionRejectsCallerFabricatedReadiness() {
+        val asset = cpuAdmissionAsset() ?: return
+        val gate = CoreQaProductCpuAdmission.forPinnedProductCpuTest(asset.inputStream())
+        val request = summaryCpuRequest()
+        val privateRoot = java.nio.file.Files.createTempDirectory("cpu-storage-evidence").toFile()
+        try {
+            assertThrows(IllegalStateException::class.java) {
+                gate.reserveProductCpuTaskFromStorage(request, privateRoot,
+                    { error("managed model must not use builtin") }, {}) { cpuObservation(request.modelIds) }
+            }
+            assertFalse(privateRoot.resolve("models").exists())
+            assertFalse(privateRoot.resolve("model-install-journal").exists())
+            // Failure releases only the unused logical reservation.
+            val lease = checkNotNull(gate.reserveProductCpuTask(request) { cpuObservation(request.modelIds) })
+            assertTrue(gate.releaseUnusedProductCpuTask(lease))
+        } finally {
+            privateRoot.deleteRecursively() // test fixture only
+        }
     }
 
     private fun cpuAdmissionAsset(): File? {

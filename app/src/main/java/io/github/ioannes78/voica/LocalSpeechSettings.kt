@@ -279,6 +279,15 @@ fun RealtimeAsrModelChoice.preferredModelIds(): List<String> =
         -> listOf(Stage13ARealtimeModelIds.SMALL_BILINGUAL)
     }
 
+/** Shared file pipeline punctuation rule; mirrors the existing coordinator,
+ * including SenseVoice ITN and native FunASR/Qwen punctuation. */
+internal fun fileAsrNeedsExternalPunctuation(
+    mode: io.github.ioannes78.voica.transcript.TranscriptionMode,
+    selectedOfflineModelId: String?,
+    senseVoiceItn: Boolean,
+): Boolean = mode == io.github.ioannes78.voica.transcript.TranscriptionMode.FAST ||
+    (selectedOfflineModelId == Stage13AOfflineModelIds.SENSEVOICE && !senseVoiceItn)
+
 /** SenseVoice is the balanced/efficiency offline model; FunASR Nano is the high-quality model. */
 fun OfflineAsrQualityChoice.preferredModelIds(): List<String> =
     when (this) {

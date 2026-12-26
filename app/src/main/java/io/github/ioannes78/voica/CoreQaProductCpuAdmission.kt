@@ -46,6 +46,7 @@ internal data class CoreQaProductCpuRequest(
     val taskId: String,
     val modelIds: List<String>,
     val effectiveSummaryConfig: LocalLlmRuntimeConfig? = null,
+    val fileAsrSelection: CoreQaFileAsrSelection? = null,
 )
 
 internal data class CoreQaProductCpuBudget(val minimumAvailableMemoryBytes: Long, val minimumPrivateFreeBytes: Long) {
@@ -104,9 +105,15 @@ internal class CoreQaProductCpuAdmission private constructor(
                 check(kinds.count { it in ASR_KINDS } == 1 && kinds.count { it == ModelKind.VAD } == 1)
                 check(kinds.all { it in ASR_KINDS || it == ModelKind.VAD || it == ModelKind.PUNCTUATION })
                 check(kinds.count { it == ModelKind.PUNCTUATION } <= 1)
-                val asr = models.single { it.kind in ASR_KINDS }
-                if (asr.capabilities.punctuationMode == ModelPunctuationMode.EXTERNAL)
-                    check(kinds.count { it == ModelKind.PUNCTUATION } == 1)
+                val plan = request.fileAsrSelection
+                if (plan != null) {
+                    check(request.modelIds == plan.requiredModelIds())
+                } else {
+                    // Metadata-only policy review, not the storage-backed product task.
+                    val asr = models.single { it.kind in ASR_KINDS }
+                    if (asr.capabilities.punctuationMode == ModelPunctuationMode.EXTERNAL)
+                        check(kinds.count { it == ModelKind.PUNCTUATION } == 1)
+                }
             }
             CoreQaCpuTask.DIARIZATION -> {
                 check(kinds.size == 3 && kinds.count { it == ModelKind.VAD } == 1 &&
@@ -126,6 +133,7 @@ internal class CoreQaProductCpuAdmission private constructor(
             CoreQaCpuTask.MODEL_VALIDATION -> check(models.size == 1)
         }
         if (request.task != CoreQaCpuTask.STRUCTURED_SUMMARY) check(request.effectiveSummaryConfig == null)
+        if (request.task != CoreQaCpuTask.FILE_ASR) check(request.fileAsrSelection == null)
         val requiredEvidence = if (request.task == CoreQaCpuTask.MODEL_VALIDATION)
             CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED else CoreQaRuntimeModelEvidence.VERIFIED_READY
         check(models.all { model ->
@@ -173,6 +181,39 @@ internal class CoreQaProductCpuAdmission private constructor(
             return lease
         } catch (failure: Throwable) {
             arbiter.releaseUnused(lease)
+            throw failure
+        }
+    }
+
+    /**
+     * Actual storage-backed resource review, not the caller-supplied metadata
+     * path used by policy tests. Any incoming modelEvidence is replaced by
+     * freshly verified disk/builtin evidence under the shared storage lease.
+     * No native run or actual execution permit; future runtime adapter must
+     * acquire evidence again before opening a model and hold a usage lease.
+     */
+    fun reserveProductCpuTaskFromStorage(
+        request: CoreQaProductCpuRequest,
+        privateRoot: java.io.File,
+        openBuiltinAsset: (String) -> InputStream,
+        checkCancelled: () -> Unit,
+        observe: () -> CoreQaProductCpuObservation,
+    ): CoreQaProductHeavyArbiter.Reservation? {
+        val fixed = request.copy(modelIds = request.modelIds.toList())
+        if (fixed.task == CoreQaCpuTask.FILE_ASR) requireNotNull(fixed.fileAsrSelection)
+        // Acquire logical task first, so concurrent contenders do not hash
+        // multi-GB models. No wait/preempt. Recheck resources under the disk lease.
+        val reservation = arbiter.reserve(fixed) ?: return null
+        try {
+            CoreQaProductModelEvidenceReader(inventory, privateRoot).withVerifiedProductModelEvidence(
+                fixed.modelIds, openBuiltinAsset, checkCancelled,
+            ) { evidence ->
+                reviewProductCpuBudget(fixed, observe().copy(modelEvidence = evidence))
+                checkCancelled()
+            }
+            return reservation
+        } catch (failure: Throwable) {
+            arbiter.releaseUnused(reservation)
             throw failure
         }
     }
