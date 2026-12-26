@@ -443,6 +443,99 @@ class ModelInstallJournalStoreTest {
         assertNull(arbiter.reserve(request))
     }
 
+    @Test
+    fun localSpeechPackagesImportSeparatelyAndCoexistInExistingStorage() {
+        val first = localProductFixture()
+        val second = first.copy(descriptor = first.descriptor.copy(modelId = "cq6-product-install-fixture-second"))
+        val inventory = listOf(first, second).associateBy { it.descriptor.modelId }
+        val cache = Files.createTempDirectory("voica-product-cache").toFile()
+        try {
+            fun owner(model: ModelDescriptorSnapshot) = CoreQaProductInstallTransaction.forLocalSpeechProductTestFixture(
+                root, cache, inventory, model.descriptor.modelId)
+            val one = owner(first)
+            val two = owner(second)
+            assertThrows(IllegalStateException::class.java) { one.installUnconfirmedLocalSpeechPackage {} }
+            assertEquals(10L, one.importLocalSpeechPackage({ "local-data".byteInputStream() }, {}).bytes)
+            assertFalse(root.resolve("models").exists())
+            assertFalse(root.resolve("model-install-journal").exists())
+            assertEquals(CoreQaProductInstallEvidence.NO_INTENT, one.inspectUnconfirmedLocalSpeechPackage {})
+            assertThrows(IllegalStateException::class.java) {
+                one.importLocalSpeechPackage({ error("must not open existing part") }, {})
+            }
+            assertEquals(CoreQaProductInstallEvidence.INSTALLED_UNCONFIRMED, one.installUnconfirmedLocalSpeechPackage {})
+            two.importLocalSpeechPackage({ "local-data".byteInputStream() }, {})
+            assertEquals(CoreQaProductInstallEvidence.NO_INTENT, two.inspectUnconfirmedLocalSpeechPackage {})
+            assertEquals(CoreQaProductInstallEvidence.INSTALLED_UNCONFIRMED, two.installUnconfirmedLocalSpeechPackage {})
+            assertEquals(CoreQaProductInstallEvidence.INSTALLED_UNCONFIRMED, owner(first).inspectUnconfirmedLocalSpeechPackage {})
+            assertEquals(CoreQaProductInstallEvidence.INSTALLED_UNCONFIRMED, owner(second).inspectUnconfirmedLocalSpeechPackage {})
+            val records = ModelInstallJournalStore(root.resolve("model-install-journal")).readLocalProductInstallRecords(inventory)
+            assertEquals(2, records.size)
+            assertTrue(records.all { it.phase == ModelInstallPhase.FILE_VERIFY })
+            assertTrue(root.resolve("models/state").listFiles().orEmpty().isEmpty())
+            val firstPart = cache.resolve("model-packages").resolve(modelInstallPackagePartName(first))
+            val secondPart = cache.resolve("model-packages").resolve(modelInstallPackagePartName(second))
+            assertEquals("local-data", firstPart.readText())
+            assertEquals("local-data", secondPart.readText())
+            val evidence = CoreQaProductModelEvidenceReader(inventory, root).withVerifiedProductModelEvidence(
+                inventory.keys.toList(), { error("managed") }, {}) { it }
+            assertEquals(setOf(CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED), evidence.values.toSet())
+            // Cache eviction cannot cause data deletion or silent reinstall.
+            assertTrue(firstPart.delete())
+            assertEquals(CoreQaProductInstallEvidence.REVIEW_REQUIRED, owner(first).inspectUnconfirmedLocalSpeechPackage {})
+            assertTrue(root.resolve("models/installed/${first.descriptor.modelId}/2-v2/model.onnx").isFile)
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun localSpeechImportRejectsCorruptPartAndPreservesExistingModelOnConflict() {
+        val first = localProductFixture()
+        val second = first.copy(descriptor = first.descriptor.copy(modelId = "cq6-product-install-fixture-second"))
+        val inventory = listOf(first, second).associateBy { it.descriptor.modelId }
+        val cache = Files.createTempDirectory("voica-product-cache").toFile()
+        try {
+            fun owner(model: ModelDescriptorSnapshot) = CoreQaProductInstallTransaction.forLocalSpeechProductTestFixture(
+                root, cache, inventory, model.descriptor.modelId)
+            owner(first).importLocalSpeechPackage({ "local-data".byteInputStream() }, {})
+            owner(first).installUnconfirmedLocalSpeechPackage {}
+            val secondOwner = owner(second)
+            val part = cache.resolve("model-packages").resolve(modelInstallPackagePartName(second))
+            val temporary = part.resolveSibling(part.name + ".local-import.tmp")
+            assertThrows(java.util.concurrent.CancellationException::class.java) {
+                secondOwner.importLocalSpeechPackage({ error("cancelled before source open") }, {
+                    if (temporary.exists()) throw java.util.concurrent.CancellationException()
+                })
+            }
+            assertTrue(temporary.isFile)
+            assertFalse(part.exists())
+            assertThrows(IllegalStateException::class.java) { secondOwner.installUnconfirmedLocalSpeechPackage {} }
+            assertTrue(temporary.delete()) // fixture-only explicit cleanup, no production recovery API
+            assertThrows(IllegalStateException::class.java) {
+                secondOwner.importLocalSpeechPackage({ "wrong-data".byteInputStream() }, {})
+            }
+            assertEquals("wrong-data", temporary.readText())
+            assertFalse(part.exists())
+            assertThrows(IllegalStateException::class.java) { secondOwner.installUnconfirmedLocalSpeechPackage {} }
+            assertThrows(IllegalStateException::class.java) {
+                secondOwner.importLocalSpeechPackage({ error("must not reopen") }, {})
+            }
+            assertEquals(1, ModelInstallJournalStore(root.resolve("model-install-journal")).readLocalProductInstallRecords(inventory).size)
+            assertEquals(CoreQaProductInstallEvidence.INSTALLED_UNCONFIRMED, owner(first).inspectUnconfirmedLocalSpeechPackage {})
+            // Test-only cleanup, then demonstrate global orphan refusal.
+            assertTrue(temporary.delete())
+            secondOwner.importLocalSpeechPackage({ "local-data".byteInputStream() }, {})
+            val orphan = root.resolve("models/.staging/orphan")
+            assertTrue(orphan.mkdir())
+            assertThrows(IllegalStateException::class.java) { secondOwner.installUnconfirmedLocalSpeechPackage {} }
+            assertTrue(orphan.isDirectory)
+            assertEquals("local-data", root.resolve("models/installed/${first.descriptor.modelId}/2-v2/model.onnx").readText())
+            assertTrue(part.isFile)
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+
     private fun localProductFixture(): ModelDescriptorSnapshot {
         val payload = "local-data".toByteArray()
         val digest = java.security.MessageDigest.getInstance("SHA-256").digest(payload)

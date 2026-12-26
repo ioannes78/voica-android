@@ -21,7 +21,7 @@ HOST_SYMBOLS = re.compile(
 )
 # Product data-only owner is not reachable from application or workers yet.
 LOCAL_OWNER = MAIN + "CoreQaProductInstallTransaction.kt"
-LOCAL_OWNER_SYMBOLS = re.compile(r"\b(?:CoreQaProductInstallTransaction|installUnconfirmedLocalProduct|inspectUnconfirmedLocalProduct|fromPinnedLocalProductManifest|forLocalProductTestFixture)\b")
+LOCAL_OWNER_SYMBOLS = re.compile(r"\b(?:CoreQaProductInstallTransaction|installUnconfirmedLocalProduct|inspectUnconfirmedLocalProduct|fromPinnedLocalProductManifest|forLocalProductTestFixture|fromPinnedLocalSpeechManifest|forLocalSpeechProductTestFixture|importLocalSpeechPackage|installUnconfirmedLocalSpeechPackage|inspectUnconfirmedLocalSpeechPackage)\b")
 LOCAL_OWNER_HELPERS = {
     "withVerifiedLocalPackageLease": MAIN + "CoreQaModelQuarantine.kt",
     "readProductInstallSnapshots": MAIN + "CoreQaPinnedModelCatalog.kt",
@@ -93,8 +93,8 @@ def validate(sources):
             assert LOCAL_CONFIRM_WRITE.search(text) is None, f"Local confirmation write outside storage: {path}"
         if path not in (LOCAL_CONFIRM_STORAGE, LOCAL_JOURNAL_FILE):
             assert LOCAL_CONFIRM_READ.search(text) is None, f"Local confirmation read outside storage/journal: {path}"
-        if path == PRODUCT_EVIDENCE_FILE:
-            assert not re.search(r"\badvanceLocalProductConfirmationJournal\b", text), "Evidence reader must not write confirmation journal"
+        if path in (PRODUCT_EVIDENCE_FILE, LOCAL_OWNER):
+            assert not re.search(r"\badvanceLocalProductConfirmationJournal\b", text), "Read-only confirmation access must not write confirmation journal"
         elif path != LOCAL_JOURNAL_FILE:
             assert LOCAL_CONFIRM_JOURNAL.search(text) is None, f"Local confirmation journal outside store: {path}"
         if path != LOCAL_OWNER:

@@ -289,6 +289,11 @@ jobs:
           assert protected_expected <= local_journal_cases.keys(), "protected product lease coverage missing"
           assert all(local_journal_cases[name].find(k) is None for name in protected_expected for k in ("skipped","failure","error"))
           print("COREQA_PRODUCT_PROTECTED_LEASE tests=2 crossThread=true stickyUncertainty=true execution=false")
+          speech_install_expected = {"localSpeechPackagesImportSeparatelyAndCoexistInExistingStorage",
+                                     "localSpeechImportRejectsCorruptPartAndPreservesExistingModelOnConflict"}
+          assert speech_install_expected <= local_journal_cases.keys(), "local speech package coverage missing"
+          assert all(local_journal_cases[name].find(k) is None for name in speech_install_expected for k in ("skipped","failure","error"))
+          print("COREQA_LOCAL_SPEECH_INSTALL tests=2 separateImport=true existingStorage=true multiModel=true actualWeights=false")
           quarantine = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaModelQuarantineTest.xml")
           qroot = ET.parse(quarantine).getroot()
           expected = {

@@ -57,7 +57,9 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
                      "engine/local-llm/src/main/kotlin/Injected.kt"):
             for name in ("CoreQaProductInstallTransaction", "installUnconfirmedLocalProduct",
                          "inspectUnconfirmedLocalProduct", "fromPinnedLocalProductManifest",
-                         "forLocalProductTestFixture", "withVerifiedLocalPackageLease", "readProductInstallSnapshots"):
+                         "forLocalProductTestFixture", "withVerifiedLocalPackageLease", "readProductInstallSnapshots",
+                         "fromPinnedLocalSpeechManifest", "forLocalSpeechProductTestFixture", "importLocalSpeechPackage",
+                         "installUnconfirmedLocalSpeechPackage", "inspectUnconfirmedLocalSpeechPackage"):
                 mutated = dict(self.sources)
                 mutated[path] = f"fun bypass() = {name}()"
                 with self.assertRaises(AssertionError):
@@ -69,6 +71,8 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
                          "inspectLocalConfirmationState", "matchesLocalConfirmationRoot",
                          "advanceLocalProductConfirmationJournal", "inspectLocalProductConfirmationJournal"):
                 mutated = dict(self.sources)
+                if path == boundary.LOCAL_OWNER and name == "inspectLocalProductConfirmationJournal":
+                    continue  # reviewed read-only use for stable prior installs
                 mutated[path] = mutated.get(path, "") + f"\nfun bypass() = {name}()"
                 with self.assertRaises(AssertionError):
                     boundary.validate(mutated)
