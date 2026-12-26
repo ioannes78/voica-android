@@ -245,6 +245,17 @@ jobs:
           assert local_stage_expected <= local_stage_cases.keys(), "local package staging coverage missing"
           assert all(local_stage_cases[name].find(k) is None for name in local_stage_expected for k in ("skipped","failure","error"))
           print("COREQA_LOCAL_PACKAGE_DATA_STAGE tests=4 existingModelStorage=true activation=false actualWeights=false")
+          local_journal = ET.parse(Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.ModelInstallJournalStoreTest.xml")).getroot()
+          local_journal_expected = {
+              "localProductJournalReopensAndAdvancesOnlyVerifiedMilestones",
+              "localProductJournalCancellationPreservesStorageAndDeniesImplicitRetry",
+              "localProductJournalRejectsDuplicatePropertiesPinMismatchAndForeignRecords",
+              "localProductJournalPreservesAbandonedTempAndPriorCommittedBytes",
+          }
+          local_journal_cases = {c.get("name"): c for c in local_journal.findall(".//testcase")}
+          assert local_journal_expected <= local_journal_cases.keys(), "local product journal coverage missing"
+          assert all(local_journal_cases[name].find(k) is None for name in local_journal_expected for k in ("skipped","failure","error"))
+          print("COREQA_LOCAL_INSTALL_JOURNAL tests=4 existingSchema=true strictCAS=true activation=false actualWeights=false")
           quarantine = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaModelQuarantineTest.xml")
           qroot = ET.parse(quarantine).getroot()
           expected = {

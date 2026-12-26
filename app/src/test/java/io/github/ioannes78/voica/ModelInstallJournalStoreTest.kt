@@ -16,6 +16,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ModelInstallJournalStoreTest {
@@ -119,6 +120,82 @@ class ModelInstallJournalStoreTest {
         assertEquals(7L, restored.downloadedBytes)
         assertTrue(restored.requiresUserResume)
         assertEquals("NETWORK", restored.lastFailureCode)
+    }
+
+    @Test
+    fun localProductJournalReopensAndAdvancesOnlyVerifiedMilestones() {
+        val inventory = mapOf("vad" to snapshot())
+        val intent = store.beginLocalProductInstall(inventory, "vad") {}
+        val reopened = ModelInstallJournalStore(root) { now++ }
+        assertEquals(listOf(intent), reopened.readLocalProductInstallRecords(inventory))
+        val extracting = reopened.advanceLocalProductInstall(inventory, intent, ModelInstallPhase.EXTRACT) {}
+        assertThrows(IllegalStateException::class.java) {
+            reopened.advanceLocalProductInstall(inventory, intent, ModelInstallPhase.EXTRACT) {}
+        }
+        val staged = reopened.advanceLocalProductInstall(inventory, extracting, ModelInstallPhase.FILE_VERIFY) {}
+        assertEquals(10L, staged.downloadedBytes)
+        assertEquals(listOf(staged), store.readLocalProductInstallRecords(inventory))
+        assertTrue(staged.phase.protectsTransientStorage)
+        assertThrows(IllegalStateException::class.java) {
+            store.advanceLocalProductInstall(inventory, staged, ModelInstallPhase.READY) {}
+        }
+        assertThrows(IllegalStateException::class.java) { store.beginLocalProductInstall(inventory, "vad") {} }
+    }
+
+    @Test
+    fun localProductJournalCancellationPreservesStorageAndDeniesImplicitRetry() {
+        val inventory = mapOf("vad" to snapshot())
+        val intent = store.beginLocalProductInstall(inventory, "vad") {}
+        val extracting = store.advanceLocalProductInstall(inventory, intent, ModelInstallPhase.EXTRACT) {}
+        val interrupted = store.advanceLocalProductInstall(inventory, extracting,
+            ModelInstallPhase.INTERRUPTED, userCancelled = true) {}
+        assertTrue(interrupted.requiresUserResume)
+        assertTrue(interrupted.cancelRequested)
+        assertTrue(interrupted.phase.protectsTransientStorage)
+        assertEquals(listOf(interrupted), ModelInstallJournalStore(root).readLocalProductInstallRecords(inventory))
+        assertTrue(modelInstallStagingDirectoryName(interrupted.snapshot) in store.transientProtection().stagingDirectoryNames)
+        assertThrows(IllegalStateException::class.java) {
+            store.advanceLocalProductInstall(inventory, interrupted, ModelInstallPhase.EXTRACT) {}
+        }
+        assertThrows(IllegalStateException::class.java) { store.beginLocalProductInstall(inventory, "vad") {} }
+    }
+
+    @Test
+    fun localProductJournalRejectsDuplicatePropertiesPinMismatchAndForeignRecords() {
+        val inventory = mapOf("vad" to snapshot())
+        val intent = store.beginLocalProductInstall(inventory, "vad") {}
+        val journal = root.resolve(intent.operationId + ".properties")
+        val original = journal.readBytes()
+        assertThrows(IllegalStateException::class.java) {
+            store.readLocalProductInstallRecords(mapOf("vad" to snapshot().copy(manifestDigest = "b".repeat(64))))
+        }
+        journal.appendText("\nphase=REQUESTED\n")
+        assertThrows(IllegalStateException::class.java) { store.readLocalProductInstallRecords(inventory) }
+        journal.writeBytes(original)
+        root.resolve("foreign.properties").writeText("not=a-journal")
+        assertThrows(IllegalStateException::class.java) { store.readLocalProductInstallRecords(inventory) }
+        assertTrue(root.resolve("foreign.properties").exists())
+        assertTrue(original.contentEquals(journal.readBytes()))
+    }
+
+    @Test
+    fun localProductJournalPreservesAbandonedTempAndPriorCommittedBytes() {
+        val inventory = mapOf("vad" to snapshot())
+        val intent = store.beginLocalProductInstall(inventory, "vad") {}
+        val journal = root.resolve(intent.operationId + ".properties")
+        val original = journal.readBytes()
+        var checks = 0
+        assertThrows(java.util.concurrent.CancellationException::class.java) {
+            store.advanceLocalProductInstall(inventory, intent, ModelInstallPhase.EXTRACT) {
+                if (++checks == 3) throw java.util.concurrent.CancellationException()
+            }
+        }
+        val temporary = root.resolve(intent.operationId + ".properties.tmp")
+        assertTrue(temporary.isFile)
+        assertTrue(original.contentEquals(journal.readBytes()))
+        assertThrows(IllegalStateException::class.java) { store.readLocalProductInstallRecords(inventory) }
+        assertThrows(IllegalStateException::class.java) { store.beginLocalProductInstall(inventory, "vad") {} }
+        assertTrue(temporary.isFile)
     }
 
     private fun snapshot(): ModelDescriptorSnapshot =

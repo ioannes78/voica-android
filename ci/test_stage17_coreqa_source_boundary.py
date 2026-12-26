@@ -43,6 +43,15 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     boundary.validate(mutated)
 
+    def test_local_product_journal_is_not_admitted_to_app_or_worker(self):
+        for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt",
+                     "engine/local-llm/src/main/kotlin/Injected.kt"):
+            for name in ("readLocalProductInstallRecords", "beginLocalProductInstall", "advanceLocalProductInstall"):
+                mutated = dict(self.sources)
+                mutated[path] = f"fun bypass() = {name}()"
+                with self.assertRaises(AssertionError):
+                    boundary.validate(mutated)
+
     def test_policy_relaxation_rejected(self):
         mutated = dict(self.sources)
         path = boundary.MAIN + "CoreQaPolicy.kt"

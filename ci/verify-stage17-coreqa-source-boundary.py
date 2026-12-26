@@ -27,6 +27,11 @@ LOCAL_STAGE_FILES = {
 LOCAL_STAGE_CALLS = re.compile(
     r"\b(?:createFreshLocalStagingDirectory|stageVerifiedLocalPackage|extractVerifiedLocalPackage)\s*\("
 )
+# Strict journal APIs are implementation-only until a scoped owner is approved.
+LOCAL_JOURNAL_FILE = MAIN + "ModelInstallJournalStore.kt"
+LOCAL_JOURNAL_CALLS = re.compile(
+    r"\b(?:readLocalProductInstallRecords|beginLocalProductInstall|advanceLocalProductInstall)\b"
+)
 # Match executable-looking direct references, including qualified constructor calls.
 PRODUCT_FORBIDDEN = re.compile(
     r"\b(?:AppContainer|AppLocalLlmRuntime|LiteRtLocalLlmRuntime|LocalLlmRuntimeCoordinator|"
@@ -46,7 +51,10 @@ POLICY_DENIALS = (
 def validate(sources):
     assert HOST_FILES <= sources.keys(), "Missing CoreQA scoped host source"
     assert LOCAL_STAGE_FILES <= sources.keys(), "Missing scoped local storage implementation"
+    assert LOCAL_JOURNAL_FILE in sources, "Missing strict local journal implementation"
     for path, text in sources.items():
+        if path != LOCAL_JOURNAL_FILE:
+            assert LOCAL_JOURNAL_CALLS.search(text) is None, f"Local journal path outside reviewed implementation: {path}"
         if path not in LOCAL_STAGE_FILES:
             match = LOCAL_STAGE_CALLS.search(text)
             assert match is None, f"Local staging path outside reviewed implementation: {path}"

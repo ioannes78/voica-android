@@ -44,3 +44,15 @@ A3：在既有 ModelStorage/Journal 内设计严格 scope 的真实事务实现�
 - 其他 A3 工作仍待完成：现有 journal CAS 与上述代码的真实 scoped 编排/持久恢复、严格原子迁移及 confirmation/activation 提交、已激活版本的重新验证；A4 实际业务资源准入、B/C 产品执行接入仍关闭，不得把暂存成功视为可执行。
 
 本机仅完成选取相关源码的 7 项 Python lexical gate mutation tests、CI YAML 解析和 JDK21 NIO create-new/no-follow/file+directory force probe；无本地 Kotlin/Gradle，真实 Kotlin 回归待精确新 HEAD CI。本机 NIO 结果不是 Android filesystem 证据。当前为代码版本，未运行真实模型、未实际安装/激活，P6 CLOSED，不触发 APK handoff。
+
+
+A3 暂存实现实际测试 HEAD `a3c8a22c287873d0d0d370f45e1d360bf3ffea43`：Android PR CI #3336 / 51812800826 / Fast job 160181503716 SUCCESS；已读实际日志，具名 XML 门禁输出 `COREQA_LOCAL_PACKAGE_DATA_STAGE tests=4 existingModelStorage=true activation=false actualWeights=false`、R19 及 R8 compile-only / no-publish / no-device 输出均在。Quality #524 / 51812800910 SUCCESS；Cloud #169 / 51812800873 SUCCESS；Production #1937 SKIPPED；以上不是模型/真机验收。
+
+## A3 产品日志事务：现有 ModelInstallJournalStore 的受控持久事务
+
+- 不新增数据库、目录、schema 或替代 store，保留 legacy API 与 R10–R18 host-only 实现；新增 strict local-product API，未来调用方必须持有跨操作的 app-private 独占 storage/intent lease 并提供从固定发布元数据重新验证的完整 inventory。任何 legacy owner、后台清理或 worker 并存均不获准。当前尚未接入业务入口，不能绕过现有 CoreQA deny。
+- 每个 modelId 首次安装使用固定 `cq6-product-local-<modelId>` 事务身份；现有 journal 文件必须全部可严格读取且属于当前 inventory。未知、foreign/host-only、历史记录、链接、重复属性、非规范属性、pin 不一致、残留 temp 一律拒绝且保留。不同模型记录可以在同一既有目录共存，但没有自动批量执行。
+- 同一事务通过 prior CAS 只允许 REQUESTED → EXTRACT → FILE_VERIFY，以及从已知工作阶段到 INTERRUPTED。FILE_VERIFY 由未来编排在成功暂存后写入，不表示安装、确认、激活或可执行。取消仍写 INTERRUPTED（requiresUserResume / cancelRequested），保留 transient protection；不允许 READY/自动重试。
+- create-new 同目录 temp、force journal parent / data / journal directory、仅 ATOMIC_MOVE、原 schema 严格再读回；取消或不确定提交后保留 temp 与当前目标，不假定回滚。固定模型首次安装 scope，不允许盲目覆盖、删除或恢复。严格 CAS 的跨实例并发保证依赖尚待接线的外部 exclusive lease，现有 legacy writer 并未变成 strict writer；设备文件系统支持仍需独立验证。
+- 四项真实 strict store API 的小型元数据测试：重开/CAS/拒绝 READY、取消保护及拒绝自动重试、duplicate/pin/foreign fail-closed、force 后取消保留原记录及 temp。CI 要求对应具名测试 XML，新增 lexical tripwire 禁止任何其他生产代码引用这三个 API。实际 Kotlin/Android CI 待本次提交，非真机证据。
+- 下一个代码增量：将上述 strict journal 和已验证的 package staging 置于同一个 scoped owner/lease 内，补充 verified staging → installed 的无覆盖原子迁移和中断判定，然后再实现独立确认与 activation。此次没有实际权重、安装、激活、推理、APK handoff 或真机操作；P6 CLOSED，历史限制全部不变。
