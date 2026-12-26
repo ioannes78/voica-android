@@ -77,6 +77,28 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     boundary.validate(mutated)
 
+    def test_product_confirmation_is_fixture_gated_and_has_no_app_caller(self):
+        for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.LOCAL_OWNER, boundary.MAIN + "Injected.kt"):
+            for name in ("CoreQaProductConfirmationTransaction", "CoreQaProductConfirmationReview",
+                         "fromPinnedProductConfirmationManifest", "forProductConfirmationFixture",
+                         "reviewProductConfirmation", "confirmProductModelAfterValidation",
+                         "activateConfirmedProductModel", "recoverProductActivation"):
+                mutated = dict(self.sources)
+                mutated[path] = mutated.get(path, "") + f"\nfun bypass() = {name}()"
+                with self.assertRaises(AssertionError):
+                    boundary.validate(mutated)
+        for original, replacement in (("check(fixtureWriteScope)", "check(true)"),
+                                      ("inventory, fixtureWriteScope = false)", "inventory, fixtureWriteScope = true)")):
+            mutated = dict(self.sources)
+            mutated[boundary.PRODUCT_CONFIRM_FILE] = mutated[boundary.PRODUCT_CONFIRM_FILE].replace(original, replacement)
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+        for name in ("beginLocalProductInstall", "advanceLocalProductInstall"):
+            mutated = dict(self.sources)
+            mutated[boundary.PRODUCT_CONFIRM_FILE] += f"\nfun bypass() = {name}()"
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+
     def test_product_cpu_policy_not_admitted_to_execution(self):
         for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.LOCAL_OWNER, boundary.MAIN + "Injected.kt"):
             for name in ("CoreQaProductCpuAdmission", "CoreQaProductHeavyArbiter", "fromPinnedProductCpuManifest",

@@ -536,6 +536,80 @@ class ModelInstallJournalStoreTest {
         }
     }
 
+    @Test
+    fun productConfirmationTransactionSeparatesWritesAndRejectsStaleOrReadOnlyCalls() {
+        val candidate = localProductFixture()
+        val id = candidate.descriptor.modelId
+        val inventory = mapOf(id to candidate)
+        val owner = CoreQaProductConfirmationTransaction.forProductConfirmationFixture(root, inventory)
+        val readOnly = CoreQaProductConfirmationTransaction.forProductConfirmationFixture(root, inventory, writes = false)
+        assertNull(owner.reviewProductConfirmation(id) {}.evidence)
+        assertFalse(root.resolve("models").exists())
+        CoreQaProductInstallTransaction.forLocalProductTestFixture(root, candidate).installUnconfirmedLocalProduct {}
+        val initial = owner.reviewProductConfirmation(id) {}
+        assertEquals(LocalConfirmationJournalEvidence.UNCONFIRMED, initial.evidence)
+        assertEquals(initial, readOnly.reviewProductConfirmation(id) {})
+        assertThrows(IllegalStateException::class.java) { readOnly.confirmProductModelAfterValidation(initial) {} }
+        assertThrows(IllegalStateException::class.java) { owner.activateConfirmedProductModel(initial) {} }
+        assertEquals(initial, owner.reviewProductConfirmation(id) {})
+        val confirmed = owner.confirmProductModelAfterValidation(initial) {}
+        assertEquals(LocalConfirmationJournalEvidence.CONFIRMED_PENDING_INTENT, confirmed.evidence)
+        assertEquals(ModelInstallPhase.RUNTIME_VALIDATE, confirmed.record?.phase)
+        assertTrue(root.resolve("models/installed/$id/2-v2/.confirmed-good").isFile)
+        assertFalse(root.resolve("models/state/$id.properties").exists())
+        assertThrows(IllegalStateException::class.java) { owner.confirmProductModelAfterValidation(initial) {} }
+        assertThrows(IllegalStateException::class.java) { readOnly.activateConfirmedProductModel(confirmed) {} }
+        val ready = owner.activateConfirmedProductModel(confirmed) {}
+        assertEquals(LocalConfirmationJournalEvidence.READY_DISK_MATCH, ready.evidence)
+        assertEquals(ModelInstallPhase.READY, ready.record?.phase)
+        assertEquals(ready, readOnly.reviewProductConfirmation(id) {})
+        assertThrows(IllegalStateException::class.java) { owner.activateConfirmedProductModel(confirmed) {} }
+        assertThrows(IllegalStateException::class.java) { owner.recoverProductActivation(ready) {} }
+    }
+
+    @Test
+    fun productConfirmationTransactionRecoveryRequiresFreshExplicitReview() {
+        val candidate = localProductFixture()
+        val id = candidate.descriptor.modelId
+        val inventory = mapOf(id to candidate)
+        CoreQaProductInstallTransaction.forLocalProductTestFixture(root, candidate).installUnconfirmedLocalProduct {}
+        val owner = CoreQaProductConfirmationTransaction.forProductConfirmationFixture(root, inventory)
+        val confirmed = owner.confirmProductModelAfterValidation(owner.reviewProductConfirmation(id) {}) {}
+        val pointer = root.resolve("models/state/$id.properties")
+        // First interruption after durable activation intent but before pointer creation.
+        val journal = ModelInstallJournalStore(root.resolve("model-install-journal"))
+        assertThrows(java.util.concurrent.CancellationException::class.java) {
+            owner.activateConfirmedProductModel(confirmed) {
+                val committed = journal.read(confirmed.record!!.operationId)
+                if (committed?.phase == ModelInstallPhase.ATOMIC_ACTIVATE) throw java.util.concurrent.CancellationException()
+            }
+        }
+        assertFalse(pointer.exists())
+        val pending = owner.reviewProductConfirmation(id) {}
+        assertEquals(LocalConfirmationJournalEvidence.ACTIVATION_PENDING, pending.evidence)
+        assertThrows(IllegalStateException::class.java) { owner.activateConfirmedProductModel(confirmed) {} }
+        // Second interruption after pointer publication but before READY.
+        assertThrows(java.util.concurrent.CancellationException::class.java) {
+            owner.recoverProductActivation(pending) {
+                if (pointer.isFile) throw java.util.concurrent.CancellationException()
+            }
+        }
+        val originalPointer = pointer.readBytes()
+        val pointed = owner.reviewProductConfirmation(id) {}
+        assertEquals(LocalConfirmationJournalEvidence.POINTER_PENDING_READY, pointed.evidence)
+        assertEquals(ModelInstallPhase.ATOMIC_ACTIVATE, pointed.record?.phase)
+        val reopened = CoreQaProductConfirmationTransaction.forProductConfirmationFixture(root, inventory)
+        val readOnly = CoreQaProductConfirmationTransaction.forProductConfirmationFixture(root, inventory, writes = false)
+        assertEquals(pointed, reopened.reviewProductConfirmation(id) {})
+        assertThrows(IllegalStateException::class.java) { readOnly.recoverProductActivation(pointed) {} }
+        assertThrows(IllegalStateException::class.java) { reopened.recoverProductActivation(pending) {} }
+        assertTrue(originalPointer.contentEquals(pointer.readBytes()))
+        val ready = reopened.recoverProductActivation(pointed) {}
+        assertEquals(LocalConfirmationJournalEvidence.READY_DISK_MATCH, ready.evidence)
+        assertTrue(originalPointer.contentEquals(pointer.readBytes()))
+        assertEquals(ModelInstallPhase.READY, ready.record?.phase)
+    }
+
     private fun localProductFixture(): ModelDescriptorSnapshot {
         val payload = "local-data".toByteArray()
         val digest = java.security.MessageDigest.getInstance("SHA-256").digest(payload)

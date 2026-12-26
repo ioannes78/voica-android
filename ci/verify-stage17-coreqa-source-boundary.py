@@ -38,7 +38,9 @@ LOCAL_JOURNAL_FILE = MAIN + "ModelInstallJournalStore.kt"
 LOCAL_JOURNAL_CALLS = re.compile(
     r"\b(?:readLocalProductInstallRecords|beginLocalProductInstall|advanceLocalProductInstall)\b"
 )
-# Separate disk confirmation primitives are not wired to a product owner.
+# Separate disk confirmation primitives only admitted inside the fixture-gated transaction.
+PRODUCT_CONFIRM_FILE = MAIN + "CoreQaProductConfirmationTransaction.kt"
+PRODUCT_CONFIRM_SYMBOLS = re.compile(r"\b(?:CoreQaProductConfirmationTransaction|CoreQaProductConfirmationReview|fromPinnedProductConfirmationManifest|forProductConfirmationFixture|reviewProductConfirmation|confirmProductModelAfterValidation|activateConfirmedProductModel|recoverProductActivation)\b")
 LOCAL_CONFIRM_STORAGE = "core/model/src/main/kotlin/io/github/ioannes78/voica/model/ModelStorage.kt"
 LOCAL_CONFIRM_WRITE = re.compile(r"\b(?:writeLocalConfirmationMarker|writeLocalActivationPointer)\b")
 LOCAL_CONFIRM_READ = re.compile(r"\b(?:inspectLocalConfirmationState|matchesLocalConfirmationRoot)\b")
@@ -79,8 +81,14 @@ def validate(sources):
     assert LOCAL_JOURNAL_FILE in sources, "Missing strict local journal implementation"
     assert LOCAL_OWNER in sources, "Missing scoped local product owner"
     assert PRODUCT_CPU_FILE in sources, "Missing product CPU policy"
+    assert PRODUCT_CONFIRM_FILE in sources, "Missing scoped product confirmation transaction"
+    confirm = sources[PRODUCT_CONFIRM_FILE]
+    assert "check(fixtureWriteScope)" in confirm, "Confirmation fixture write guard missing"
+    assert "inventory, fixtureWriteScope = false)" in confirm, "Real pinned confirmation factory must be read-only"
     assert PRODUCT_EVIDENCE_FILE in sources and PRODUCT_TASK_FILE in sources, "Missing product model evidence/task plan"
     for path, text in sources.items():
+        if path != PRODUCT_CONFIRM_FILE:
+            assert PRODUCT_CONFIRM_SYMBOLS.search(text) is None, f"Product confirmation outside reviewed scope: {path}"
         if path not in (PRODUCT_CPU_FILE, PRODUCT_EVIDENCE_FILE, PRODUCT_STORAGE_LEASE_FILE):
             assert PRODUCT_STORAGE_LEASE_SYMBOLS.search(text) is None, f"Product protected storage outside reviewed scope: {path}"
         if path not in (PRODUCT_CPU_FILE, PRODUCT_EVIDENCE_FILE):
@@ -89,21 +97,21 @@ def validate(sources):
             assert PRODUCT_TASK_SYMBOLS.search(text) is None, f"Product task request outside reviewed scope: {path}"
         if path != PRODUCT_CPU_FILE:
             assert PRODUCT_CPU_SYMBOLS.search(text) is None, f"Product CPU policy outside reviewed implementation: {path}"
-        if path != LOCAL_CONFIRM_STORAGE:
+        if path not in (LOCAL_CONFIRM_STORAGE, PRODUCT_CONFIRM_FILE):
             assert LOCAL_CONFIRM_WRITE.search(text) is None, f"Local confirmation write outside storage: {path}"
         if path not in (LOCAL_CONFIRM_STORAGE, LOCAL_JOURNAL_FILE):
             assert LOCAL_CONFIRM_READ.search(text) is None, f"Local confirmation read outside storage/journal: {path}"
         if path in (PRODUCT_EVIDENCE_FILE, LOCAL_OWNER):
             assert not re.search(r"\badvanceLocalProductConfirmationJournal\b", text), "Read-only confirmation access must not write confirmation journal"
-        elif path != LOCAL_JOURNAL_FILE:
+        elif path not in (LOCAL_JOURNAL_FILE, PRODUCT_CONFIRM_FILE):
             assert LOCAL_CONFIRM_JOURNAL.search(text) is None, f"Local confirmation journal outside store: {path}"
         if path != LOCAL_OWNER:
             assert LOCAL_OWNER_SYMBOLS.search(text) is None, f"Local install owner outside reviewed scope: {path}"
         for symbol, implementation in LOCAL_OWNER_HELPERS.items():
-            if path not in (LOCAL_OWNER, implementation) and not (path == PRODUCT_CPU_FILE and symbol == "readProductInstallSnapshots"):
+            if path not in (LOCAL_OWNER, implementation) and not (path in (PRODUCT_CPU_FILE, PRODUCT_CONFIRM_FILE) and symbol == "readProductInstallSnapshots"):
                 assert not re.search(r"\b" + symbol + r"\b", text), f"Local install helper outside reviewed scope: {path}"
-        if path == PRODUCT_EVIDENCE_FILE:
-            assert not re.search(r"\b(?:beginLocalProductInstall|advanceLocalProductInstall)\b", text), "Evidence reader must not write installation journal"
+        if path in (PRODUCT_EVIDENCE_FILE, PRODUCT_CONFIRM_FILE):
+            assert not re.search(r"\b(?:beginLocalProductInstall|advanceLocalProductInstall)\b", text), "Evidence or confirmation owner must not write installation journal"
         elif path not in (LOCAL_JOURNAL_FILE, LOCAL_OWNER):
             assert LOCAL_JOURNAL_CALLS.search(text) is None, f"Local journal path outside reviewed implementation: {path}"
         if path not in LOCAL_STAGE_FILES and path != LOCAL_OWNER:

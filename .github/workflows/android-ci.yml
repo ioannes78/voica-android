@@ -294,6 +294,11 @@ jobs:
           assert speech_install_expected <= local_journal_cases.keys(), "local speech package coverage missing"
           assert all(local_journal_cases[name].find(k) is None for name in speech_install_expected for k in ("skipped","failure","error"))
           print("COREQA_LOCAL_SPEECH_INSTALL tests=2 separateImport=true existingStorage=true multiModel=true actualWeights=false")
+          confirmation_owner_expected = {"productConfirmationTransactionSeparatesWritesAndRejectsStaleOrReadOnlyCalls",
+                                          "productConfirmationTransactionRecoveryRequiresFreshExplicitReview"}
+          assert confirmation_owner_expected <= local_journal_cases.keys(), "confirmation transaction coverage missing"
+          assert all(local_journal_cases[name].find(k) is None for name in confirmation_owner_expected for k in ("skipped","failure","error"))
+          print("COREQA_PRODUCT_CONFIRMATION_OWNER tests=2 fixtureWritesOnly=true separateActivation=true explicitRecovery=true nativeReceipt=false")
           quarantine = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaModelQuarantineTest.xml")
           qroot = ET.parse(quarantine).getroot()
           expected = {
