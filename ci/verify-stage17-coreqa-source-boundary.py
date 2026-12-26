@@ -38,6 +38,11 @@ LOCAL_JOURNAL_FILE = MAIN + "ModelInstallJournalStore.kt"
 LOCAL_JOURNAL_CALLS = re.compile(
     r"\b(?:readLocalProductInstallRecords|beginLocalProductInstall|advanceLocalProductInstall)\b"
 )
+# Separate disk confirmation primitives are not wired to a product owner.
+LOCAL_CONFIRM_STORAGE = "core/model/src/main/kotlin/io/github/ioannes78/voica/model/ModelStorage.kt"
+LOCAL_CONFIRM_WRITE = re.compile(r"\b(?:writeLocalConfirmationMarker|writeLocalActivationPointer)\b")
+LOCAL_CONFIRM_READ = re.compile(r"\b(?:inspectLocalConfirmationState|matchesLocalConfirmationRoot)\b")
+LOCAL_CONFIRM_JOURNAL = re.compile(r"\b(?:advanceLocalProductConfirmationJournal|inspectLocalProductConfirmationJournal)\b")
 # Match executable-looking direct references, including qualified constructor calls.
 PRODUCT_FORBIDDEN = re.compile(
     r"\b(?:AppContainer|AppLocalLlmRuntime|LiteRtLocalLlmRuntime|LocalLlmRuntimeCoordinator|"
@@ -60,6 +65,12 @@ def validate(sources):
     assert LOCAL_JOURNAL_FILE in sources, "Missing strict local journal implementation"
     assert LOCAL_OWNER in sources, "Missing scoped local product owner"
     for path, text in sources.items():
+        if path != LOCAL_CONFIRM_STORAGE:
+            assert LOCAL_CONFIRM_WRITE.search(text) is None, f"Local confirmation write outside storage: {path}"
+        if path not in (LOCAL_CONFIRM_STORAGE, LOCAL_JOURNAL_FILE):
+            assert LOCAL_CONFIRM_READ.search(text) is None, f"Local confirmation read outside storage/journal: {path}"
+        if path != LOCAL_JOURNAL_FILE:
+            assert LOCAL_CONFIRM_JOURNAL.search(text) is None, f"Local confirmation journal outside store: {path}"
         if path != LOCAL_OWNER:
             assert LOCAL_OWNER_SYMBOLS.search(text) is None, f"Local install owner outside reviewed scope: {path}"
         for symbol, implementation in LOCAL_OWNER_HELPERS.items():

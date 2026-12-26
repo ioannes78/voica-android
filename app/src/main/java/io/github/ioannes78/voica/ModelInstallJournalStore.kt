@@ -1,6 +1,8 @@
 package io.github.ioannes78.voica
 
 import io.github.ioannes78.voica.model.ModelDescriptorSnapshot
+import io.github.ioannes78.voica.model.LocalModelConfirmationState
+import io.github.ioannes78.voica.model.ModelStorage
 import io.github.ioannes78.voica.model.ModelDescriptorSnapshotCodec
 import io.github.ioannes78.voica.model.ModelInstallTransientProtection
 import io.github.ioannes78.voica.model.modelInstallPackagePartName
@@ -53,6 +55,12 @@ enum class ModelInstallPhase {
 
     val protectsTransientStorage: Boolean
         get() = !terminal
+}
+
+/** Exact disk/journal classification; even READY_DISK_MATCH is not runtime authorization. */
+internal enum class LocalConfirmationJournalEvidence {
+    UNCONFIRMED, VALIDATION_PENDING, CONFIRMED_PENDING_INTENT,
+    ACTIVATION_PENDING, POINTER_PENDING_READY, READY_DISK_MATCH, REVIEW_REQUIRED,
 }
 
 enum class ModelInstallExecutorKind {
@@ -211,6 +219,76 @@ class ModelInstallJournalStore(
         commitLocalRecordLocked(inventory, records, updated, checkCancelled)
     }
 
+    /**
+     * Persist confirmation/activation milestones only after fresh strict disk
+     * readback. This is NOT proof of runtime validation or consent. The future
+     * scoped owner must independently authorize and validate CPU before marker
+     * publication, and independently authorize pointer publication. No app or
+     * worker caller is currently permitted. READY must never be used alone.
+     */
+    internal fun advanceLocalProductConfirmationJournal(
+        inventory: Map<String, ModelDescriptorSnapshot>,
+        prior: ModelInstallJournalRecord,
+        next: ModelInstallPhase,
+        storage: ModelStorage,
+        checkCancelled: () -> Unit,
+    ): ModelInstallJournalRecord = synchronized(lock) {
+        checkCancelled()
+        val records = readLocalRecordsLocked(inventory)
+        check(records.singleOrNull { it.operationId == prior.operationId } == prior)
+        val expectedDisk = when {
+            prior.phase == ModelInstallPhase.FILE_VERIFY && next == ModelInstallPhase.RUNTIME_VALIDATE ->
+                LocalModelConfirmationState.UNCONFIRMED
+            prior.phase == ModelInstallPhase.RUNTIME_VALIDATE && next == ModelInstallPhase.ATOMIC_ACTIVATE ->
+                LocalModelConfirmationState.CONFIRMED
+            prior.phase == ModelInstallPhase.ATOMIC_ACTIVATE && next == ModelInstallPhase.READY ->
+                LocalModelConfirmationState.POINTED
+            else -> error("local confirmation journal transition denied")
+        }
+        // Resolve the existing journal's sibling model root, never a new store.
+        check(storage.matchesLocalConfirmationRoot(root.resolveSibling("models")))
+        check(storage.inspectLocalConfirmationState(prior.snapshot, checkCancelled) == expectedDisk)
+        val updated = prior.copy(phase = next,
+            updatedAtMs = maxOf(nowMs(), Math.addExact(prior.updatedAtMs, 1L)))
+        validateLocalRecord(updated, inventory)
+        commitLocalRecordLocked(inventory, records, updated, checkCancelled)
+    }
+
+    /** Explicit non-mutating recovery classification. No automatic confirmation,
+     * pointer write, READY commit, retry, cleanup or model execution. */
+    internal fun inspectLocalProductConfirmationJournal(
+        inventory: Map<String, ModelDescriptorSnapshot>,
+        modelId: String,
+        storage: ModelStorage,
+        checkCancelled: () -> Unit,
+    ): LocalConfirmationJournalEvidence = synchronized(lock) {
+        try {
+            checkCancelled()
+            check(storage.matchesLocalConfirmationRoot(root.resolveSibling("models")))
+            val record = readLocalRecordsLocked(inventory).single { it.modelId == modelId }
+            val disk = storage.inspectLocalConfirmationState(record.snapshot, checkCancelled)
+            when (record.phase to disk) {
+                ModelInstallPhase.FILE_VERIFY to LocalModelConfirmationState.UNCONFIRMED ->
+                    LocalConfirmationJournalEvidence.UNCONFIRMED
+                ModelInstallPhase.RUNTIME_VALIDATE to LocalModelConfirmationState.UNCONFIRMED ->
+                    LocalConfirmationJournalEvidence.VALIDATION_PENDING
+                ModelInstallPhase.RUNTIME_VALIDATE to LocalModelConfirmationState.CONFIRMED ->
+                    LocalConfirmationJournalEvidence.CONFIRMED_PENDING_INTENT
+                ModelInstallPhase.ATOMIC_ACTIVATE to LocalModelConfirmationState.CONFIRMED ->
+                    LocalConfirmationJournalEvidence.ACTIVATION_PENDING
+                ModelInstallPhase.ATOMIC_ACTIVATE to LocalModelConfirmationState.POINTED ->
+                    LocalConfirmationJournalEvidence.POINTER_PENDING_READY
+                ModelInstallPhase.READY to LocalModelConfirmationState.POINTED ->
+                    LocalConfirmationJournalEvidence.READY_DISK_MATCH
+                else -> LocalConfirmationJournalEvidence.REVIEW_REQUIRED
+            }
+        } catch (cancelled: java.util.concurrent.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            LocalConfirmationJournalEvidence.REVIEW_REQUIRED
+        }
+    }
+
     private fun localOperationId(modelId: String): String {
         require(Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$").matches(modelId))
         return "cq6-product-local-$modelId"
@@ -226,11 +304,12 @@ class ModelInstallJournalStore(
         check(record.createdAtMs >= 0L && record.updatedAtMs >= record.createdAtMs)
         check(record.totalBytes == record.snapshot.descriptor.downloadSizeBytes && requireNotNull(record.totalBytes) > 0L)
         check(record.lastFailureCode == null && record.lastFailureMessage == null)
-        check(record.phase in LOCAL_WORK_PHASES || record.phase == ModelInstallPhase.INTERRUPTED)
+        check(record.phase in LOCAL_WORK_PHASES || record.phase == ModelInstallPhase.INTERRUPTED || record.phase == ModelInstallPhase.READY)
         check(record.requiresUserResume == (record.phase == ModelInstallPhase.INTERRUPTED))
         check(!record.cancelRequested || record.phase == ModelInstallPhase.INTERRUPTED)
         check(when (record.phase) {
-            ModelInstallPhase.FILE_VERIFY -> record.downloadedBytes == record.totalBytes
+            ModelInstallPhase.FILE_VERIFY, ModelInstallPhase.RUNTIME_VALIDATE, ModelInstallPhase.ATOMIC_ACTIVATE, ModelInstallPhase.READY ->
+                record.downloadedBytes == record.totalBytes
             ModelInstallPhase.INTERRUPTED -> record.downloadedBytes == 0L || record.downloadedBytes == record.totalBytes
             else -> record.downloadedBytes == 0L
         })
@@ -381,7 +460,8 @@ class ModelInstallJournalStore(
     private companion object {
         const val JOURNAL_SUFFIX = ".properties"
         const val LOCAL_MAX_BYTES = 128 * 1024
-        val LOCAL_WORK_PHASES = setOf(ModelInstallPhase.REQUESTED, ModelInstallPhase.EXTRACT, ModelInstallPhase.FILE_VERIFY)
+        val LOCAL_WORK_PHASES = setOf(ModelInstallPhase.REQUESTED, ModelInstallPhase.EXTRACT, ModelInstallPhase.FILE_VERIFY,
+            ModelInstallPhase.RUNTIME_VALIDATE, ModelInstallPhase.ATOMIC_ACTIVATE)
     }
 }
 

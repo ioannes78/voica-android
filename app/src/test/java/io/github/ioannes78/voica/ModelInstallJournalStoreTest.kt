@@ -1,5 +1,7 @@
 package io.github.ioannes78.voica
 
+import io.github.ioannes78.voica.model.LocalModelConfirmationState
+import io.github.ioannes78.voica.model.ModelStorage
 import io.github.ioannes78.voica.model.ModelCapabilities
 import io.github.ioannes78.voica.model.ModelDescriptor
 import io.github.ioannes78.voica.model.ModelDescriptorSnapshot
@@ -242,6 +244,74 @@ class ModelInstallJournalStoreTest {
         assertEquals(CoreQaProductInstallEvidence.REVIEW_REQUIRED, owner.inspectUnconfirmedLocalProduct {})
         assertThrows(IllegalStateException::class.java) { owner.installUnconfirmedLocalProduct {} }
         assertTrue(partial.exists())
+    }
+
+    @Test
+    fun productConfirmationAndActivationJournalRequireOrderedDiskEvidence() {
+        val candidate = localProductFixture()
+        val owner = CoreQaProductInstallTransaction.forLocalProductTestFixture(root, candidate)
+        owner.installUnconfirmedLocalProduct {}
+        // Tiny fixture only: the disk/metadata primitives are not a runtime validation or consent.
+        val inventory = mapOf(candidate.descriptor.modelId to candidate)
+        val journal = ModelInstallJournalStore(root.resolve("model-install-journal"))
+        val storage = ModelStorage(root.resolve("models"))
+        val staged = journal.readLocalProductInstallRecords(inventory).single()
+        assertEquals(LocalModelConfirmationState.UNCONFIRMED, storage.inspectLocalConfirmationState(candidate) {})
+        assertThrows(IllegalStateException::class.java) {
+            journal.advanceLocalProductConfirmationJournal(inventory, staged, ModelInstallPhase.READY, storage) {}
+        }
+        assertThrows(IllegalStateException::class.java) { storage.writeLocalActivationPointer(candidate) {} }
+        val validating = journal.advanceLocalProductConfirmationJournal(inventory, staged,
+            ModelInstallPhase.RUNTIME_VALIDATE, storage) {}
+        assertThrows(IllegalStateException::class.java) {
+            journal.advanceLocalProductConfirmationJournal(inventory, validating, ModelInstallPhase.ATOMIC_ACTIVATE, storage) {}
+        }
+        assertEquals(LocalModelConfirmationState.CONFIRMED, storage.writeLocalConfirmationMarker(candidate) {})
+        assertNull(storage.activeDirectory(candidate.descriptor.modelId))
+        assertEquals(LocalConfirmationJournalEvidence.CONFIRMED_PENDING_INTENT,
+            journal.inspectLocalProductConfirmationJournal(inventory, candidate.descriptor.modelId, storage) {})
+        val activating = journal.advanceLocalProductConfirmationJournal(inventory, validating,
+            ModelInstallPhase.ATOMIC_ACTIVATE, storage) {}
+        assertThrows(IllegalStateException::class.java) {
+            journal.advanceLocalProductConfirmationJournal(inventory, activating, ModelInstallPhase.READY, storage) {}
+        }
+        assertEquals(LocalModelConfirmationState.POINTED, storage.writeLocalActivationPointer(candidate) {})
+        assertEquals(ModelInstallPhase.ATOMIC_ACTIVATE, journal.readLocalProductInstallRecords(inventory).single().phase)
+        assertEquals(LocalConfirmationJournalEvidence.POINTER_PENDING_READY,
+            journal.inspectLocalProductConfirmationJournal(inventory, candidate.descriptor.modelId, storage) {})
+        val ready = journal.advanceLocalProductConfirmationJournal(inventory, activating, ModelInstallPhase.READY, storage) {}
+        assertEquals(listOf(ready), ModelInstallJournalStore(root.resolve("model-install-journal")).readLocalProductInstallRecords(inventory))
+        assertEquals(ModelInstallPhase.READY, ready.phase)
+        assertEquals(LocalConfirmationJournalEvidence.READY_DISK_MATCH,
+            journal.inspectLocalProductConfirmationJournal(inventory, candidate.descriptor.modelId, storage) {})
+        assertEquals(CoreQaProductInstallEvidence.REVIEW_REQUIRED, owner.inspectUnconfirmedLocalProduct {})
+        assertEquals("local-data", root.resolve("coreqa-model-quarantine/candidate.quarantine").readText())
+        assertThrows(IllegalStateException::class.java) { storage.writeLocalActivationPointer(candidate) {} }
+    }
+
+    @Test
+    fun productConfirmationAndActivationRejectAbandonedTempWithoutCleanup() {
+        val candidate = localProductFixture()
+        CoreQaProductInstallTransaction.forLocalProductTestFixture(root, candidate).installUnconfirmedLocalProduct {}
+        val models = root.resolve("models")
+        val markerTemp = models.resolve("installed/${candidate.descriptor.modelId}/2-v2/.confirmed-good.tmp")
+        val storage = ModelStorage(models)
+        var afterTemporary = false
+        assertThrows(java.util.concurrent.CancellationException::class.java) {
+            storage.writeLocalConfirmationMarker(candidate) {
+                if (markerTemp.isFile) {
+                    afterTemporary = true
+                    throw java.util.concurrent.CancellationException()
+                }
+            }
+        }
+        assertTrue(afterTemporary)
+        assertTrue(markerTemp.isFile)
+        assertFalse(markerTemp.resolveSibling(".confirmed-good").exists())
+        assertThrows(IllegalStateException::class.java) { storage.inspectLocalConfirmationState(candidate) {} }
+        assertThrows(IllegalStateException::class.java) { storage.writeLocalActivationPointer(candidate) {} }
+        assertTrue(markerTemp.isFile)
+        assertTrue(models.resolve("state").listFiles().orEmpty().isEmpty())
     }
 
     private fun localProductFixture(): ModelDescriptorSnapshot {

@@ -63,6 +63,16 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     boundary.validate(mutated)
 
+    def test_local_confirmation_is_not_admitted_to_product_owner(self):
+        for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.LOCAL_OWNER, boundary.MAIN + "Injected.kt"):
+            for name in ("writeLocalConfirmationMarker", "writeLocalActivationPointer",
+                         "inspectLocalConfirmationState", "matchesLocalConfirmationRoot",
+                         "advanceLocalProductConfirmationJournal", "inspectLocalProductConfirmationJournal"):
+                mutated = dict(self.sources)
+                mutated[path] = mutated.get(path, "") + f"\nfun bypass() = {name}()"
+                with self.assertRaises(AssertionError):
+                    boundary.validate(mutated)
+
     def test_policy_relaxation_rejected(self):
         mutated = dict(self.sources)
         path = boundary.MAIN + "CoreQaPolicy.kt"

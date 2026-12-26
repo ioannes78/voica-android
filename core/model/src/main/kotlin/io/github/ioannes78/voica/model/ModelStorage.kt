@@ -47,6 +47,9 @@ data class ModelActivationState(
 /** Verified data location only; never an active/usable runtime state. */
 enum class LocalUnconfirmedModelLocation { ABSENT, STAGED, INSTALLED }
 
+/** Disk evidence only. POINTED is not READY or native execution admission. */
+enum class LocalModelConfirmationState { UNCONFIRMED, CONFIRMED, POINTED }
+
 data class StoredModelVersion(
     val snapshot: ModelDescriptorSnapshot,
     val directory: File,
@@ -247,10 +250,130 @@ class ModelStorage(
         return LocalUnconfirmedModelLocation.INSTALLED
     }
 
+    /** Confine the strict journal to its existing sibling model root. */
+    fun matchesLocalConfirmationRoot(expectedRoot: File): Boolean =
+        expectedRoot.absoluteFile == root && Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+            root.canonicalFile == root
+
+    /**
+     * Exact first-install marker/pointer evidence, independent of journal and
+     * runtime permission. Unknown entries, old versions, temp files and a
+     * pointer without the matching marker fail closed.
+     * Caller must own the same exclusive lease as the existing journal.
+     */
+    fun inspectLocalConfirmationState(
+        snapshot: ModelDescriptorSnapshot,
+        checkCancelled: () -> Unit,
+    ): LocalModelConfirmationState {
+        checkCancelled()
+        val descriptor = snapshot.descriptor
+        val target = versionDirectory(descriptor.modelId, descriptor.version, descriptor.revision)
+        val stage = File(stagingRoot, "${descriptor.modelId}-${descriptor.revision}-${descriptor.version}")
+        for (dir in listOf(root, stagingRoot, installedRoot, stateRoot, requireNotNull(target.parentFile), target)) {
+            check(Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                dir.canonicalFile == dir.absoluteFile) { "unsafe local confirmation layout" }
+        }
+        check(Files.notExists(stage.toPath(), LinkOption.NOFOLLOW_LINKS))
+        Files.newDirectoryStream(requireNotNull(target.parentFile).toPath()).use { entries ->
+            check(entries.toSet() == setOf(target.toPath())) { "unexpected local installed version" }
+        }
+        val marker = confirmedMarker(target).toPath()
+        val pointer = stateFile(descriptor.modelId).toPath()
+        check(Files.notExists(pointer.resolveSibling(pointer.fileName.toString() + ".tmp"), LinkOption.NOFOLLOW_LINKS))
+        val hasMarker = !Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)
+        val hasPointer = !Files.notExists(pointer, LinkOption.NOFOLLOW_LINKS)
+        check(!hasPointer || hasMarker) { "local activation pointer without confirmation" }
+        verifyExactLocalTree(snapshot, target, checkCancelled, includeConfirmation = hasMarker)
+        if (hasMarker) requireExactLocalControlFile(marker, localConfirmationBytes(descriptor))
+        if (hasPointer) requireExactLocalControlFile(pointer, localActivationBytes(descriptor))
+        checkCancelled()
+        return when {
+            hasPointer -> LocalModelConfirmationState.POINTED
+            hasMarker -> LocalModelConfirmationState.CONFIRMED
+            else -> LocalModelConfirmationState.UNCONFIRMED
+        }
+    }
+
+    /**
+     * Data-only durable confirmation primitive. NOT a runtime validation API.
+     * A future scoped owner must first verify a real CPU validation receipt,
+     * independent confirmation consent and durable journal intent under the
+     * lease. This source is not called by that owner yet.
+     */
+    fun writeLocalConfirmationMarker(
+        snapshot: ModelDescriptorSnapshot,
+        checkCancelled: () -> Unit,
+    ): LocalModelConfirmationState {
+        check(inspectLocalConfirmationState(snapshot, checkCancelled) == LocalModelConfirmationState.UNCONFIRMED)
+        val descriptor = snapshot.descriptor
+        val target = versionDirectory(descriptor.modelId, descriptor.version, descriptor.revision)
+        publishExactLocalControlFile(confirmedMarker(target).toPath(), localConfirmationBytes(descriptor), checkCancelled)
+        check(inspectLocalConfirmationState(snapshot, checkCancelled) == LocalModelConfirmationState.CONFIRMED)
+        return LocalModelConfirmationState.CONFIRMED
+    }
+
+    /**
+     * Data-only first-activation pointer primitive. The future owner needs
+     * separate activation authorization plus exact journal CAS and marker
+     * readback before calling it. Does not declare READY or expose a handle.
+     */
+    fun writeLocalActivationPointer(
+        snapshot: ModelDescriptorSnapshot,
+        checkCancelled: () -> Unit,
+    ): LocalModelConfirmationState {
+        check(inspectLocalConfirmationState(snapshot, checkCancelled) == LocalModelConfirmationState.CONFIRMED)
+        val descriptor = snapshot.descriptor
+        publishExactLocalControlFile(stateFile(descriptor.modelId).toPath(), localActivationBytes(descriptor), checkCancelled)
+        check(inspectLocalConfirmationState(snapshot, checkCancelled) == LocalModelConfirmationState.POINTED)
+        return LocalModelConfirmationState.POINTED
+    }
+
+    private fun localConfirmationBytes(descriptor: ModelDescriptor): ByteArray =
+        "confirmed=${descriptor.modelId}:${descriptor.revision}:${descriptor.version}\n".toByteArray(Charsets.UTF_8)
+
+    private fun localActivationBytes(descriptor: ModelDescriptor): ByteArray =
+        "activeVersion=${descriptor.version}\nactiveRevision=${descriptor.revision}\n".toByteArray(Charsets.UTF_8)
+
+    private fun requireExactLocalControlFile(path: java.nio.file.Path, expected: ByteArray) {
+        check(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) &&
+            path.toFile().canonicalFile == path.toFile().absoluteFile &&
+            Files.size(path) == expected.size.toLong())
+        Files.newInputStream(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { input ->
+            for (byte in expected) check(input.read() == (byte.toInt() and 0xff))
+            check(input.read() == -1)
+        }
+    }
+
+    private fun publishExactLocalControlFile(
+        target: java.nio.file.Path,
+        content: ByteArray,
+        checkCancelled: () -> Unit,
+    ) {
+        val temporary = target.resolveSibling(target.fileName.toString() + ".tmp")
+        check(Files.notExists(target, LinkOption.NOFOLLOW_LINKS) &&
+            Files.notExists(temporary, LinkOption.NOFOLLOW_LINKS))
+        checkCancelled()
+        FileChannel.open(temporary, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS).use { channel ->
+            val bytes = ByteBuffer.wrap(content)
+            while (bytes.hasRemaining()) check(channel.write(bytes) > 0)
+            channel.force(true)
+        }
+        requireExactLocalControlFile(temporary, content)
+        checkCancelled()
+        // Exclusive cooperative lease is mandatory. No fallback, replacement,
+        // or cleanup of uncertain writes; leave the temp/target for review.
+        check(Files.notExists(target, LinkOption.NOFOLLOW_LINKS))
+        Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE)
+        FileChannel.open(target.parent, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { it.force(true) }
+        requireExactLocalControlFile(target, content)
+    }
+
     private fun verifyExactLocalTree(
         snapshot: ModelDescriptorSnapshot,
         directory: File,
         checkCancelled: () -> Unit,
+        includeConfirmation: Boolean = false,
     ) {
         val base = directory.toPath()
         check(Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS) && directory.canonicalFile == directory.absoluteFile)
@@ -263,7 +386,9 @@ class ModelStorage(
         }.toSet()
         val metadata = base.resolve(DESCRIPTOR_SNAPSHOT)
         check(files.size == descriptors.size && metadata !in files)
-        val expectedFiles = files + setOf(metadata)
+        val marker = base.resolve(".confirmed-good")
+        check(marker !in files)
+        val expectedFiles = files + setOf(metadata) + (if (includeConfirmation) setOf(marker) else emptySet())
         val expectedDirectories = mutableSetOf(base)
         for (file in expectedFiles) {
             var parent = file.parent

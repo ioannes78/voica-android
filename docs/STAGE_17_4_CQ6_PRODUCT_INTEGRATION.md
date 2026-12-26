@@ -67,3 +67,15 @@ A3 暂存实现实际测试 HEAD `a3c8a22c287873d0d0d370f45e1d360bf3ffea43`：An
 - ModelStorage 的 `inspectLocalUnconfirmedModel` 检查精确 descriptor snapshot（原 codec、bounded、无 duplicate/unknown keys）、全文件 SHA/长度、所有目录/普通文件 exact whitelist；禁止现有 active/state temp、confirmed marker、重叠 staging/installed 或未知版本。新 `promoteLocalUnconfirmedModel` 仅在严格核验的 first-install staging + 空目标下 ATOMIC_MOVE，force 两侧目录，独立重复 readback。无 legacy promote/confirmGood 回退，无覆盖或删除；不防非合作同 UID writer 的 TOCTOU，Android filesystem 支持须独立真机验证。
 - 成功迁移后 journal 仍 FILE_VERIFY、无 confirmed marker/active pointer/READY；重新打开通过 source 与 journal/实际树 shape 区分 VERIFIED_STAGING / INSTALLED_UNCONFIRMED / REVIEW_REQUIRED。仅显式只读分类，不自动重试、回滚、恢复、确认、激活或推理。当前 scope 仅一个首次安装，多个模型共存的正式编排、可信 speech source 与升级/重试授权待下一增量。
 - 具名测试：完整 data-only 事务/重开/非法 marker、取消保留中断记录及源、core 原子迁移目标冲突与篡改拒绝（小型 fixture）。R19 lexical tripwire 仅放行新 owner 对上述严格接口的引用，仍拒绝全部其他生产调用；独立 CI XML 门禁。历史 R10–R18、CoreQA policy、Room17/version97、P6/M4B/P7B 限制未变。本机无 Kotlin/Gradle，待新 HEAD CI。实际安装、权重、激活、推理、APK 交付或真机执行均未发生。
+
+
+A3 统一编排实际测试 HEAD `c4978e4901221f1aafd4f6883815ae474efbf41f`：Android PR CI #3339 / 51957048313 / Fast job 160641627440 SUCCESS；实际日志 `COREQA_LOCAL_INSTALL_TRANSACTION tests=3 existingLease=true unconfirmedOnly=true activation=false actualWeights=false` 与前置 journal、R19/R8 marker 均存在。Quality #527 / 51957048301 SUCCESS，Cloud #172 / 51957048260 在本次核查时仍运行；Production #1940、三个 APK gate SKIPPED。非真机证据。
+
+## A3 确认、激活与 READY 磁盘事务基础
+
+- 在原 ModelStorage 中新增精确首次安装 confirmation 读回、marker 单独写入、pointer 单独写入。复用 legacy .confirmed-good 和 state/<modelId>.properties 字节契约，但不调用旧 confirmGood（它将两个步骤耦合）。对每个操作重新验证 exact pinned descriptor + 全文件 SHA/size + tree shape、唯一 model version、stage absent、temp absent、marker/pointer exact contents；不能覆盖已有指针/marker。
+- marker/pointer 采用同目录 CREATE_NEW temp、force、独立 bounded readback、ATOMIC_MOVE、force directory、再次 exact readback；任何不确定提交保留 temp 与数据，除合作 lease 外不能声称抗非合作同 UID TOCTOU；不做升级/rollback pointer。
+- 既有 journal schema v1 与 enum 不变；严格 API 按 FILE_VERIFY → RUNTIME_VALIDATE（未确认）→ ATOMIC_ACTIVATE（已确认、未指向）→ READY（marker/pointer exact）做 CAS。新增 API 必须对应既有 journal 的 sibling models root；正常 staging API 不能直接写 READY。实际 native CPU 验证必须由未来 A4 owner 提供独立可信结果，独立确认和激活授权必须在写入前取得；现阶段没有生产调用者，磁盘 READY 不等于运行时可用。
+- 读回恢复分类区分 validation pending、confirmed pending intent、activation pending、pointer pending READY、READY_DISK_MATCH 或 REVIEW_REQUIRED。任何损坏、marker/pointer 状态与日志不一致、abandoned temp 均拒绝，不自动修复、续跑、确认、激活或发布。当前 data-only owner 原 inspect 仍严格拒绝全部确认/激活状态，未接入新写入.
+- 两项具名小型 fixture 回归验证顺序、独立 marker/pointer、CAS、重开证据及取消后保留 marker temp；不使用真实权重或 native session。CI 要求具名 XML；R19 tripwire 只允许 storage 写 marker/pointer、journal 读磁盘并提交阶段，明确拒绝现有 product install owner、UI、startup、worker 等引用新增接口。真实 Kotlin 验证待新 HEAD CI。
+- 下一步 A4 实际专用 CPU 资源/owner 准入、隔离运行时验证 receipt、串行授权的确认/激活编排；B/C 非执行型接口可并行。多模型共存导入/安装、升级和明确恢复授权未完成。未修改 Room17/version97、Direct/Long、历史 Poison、P6、M4B 或 P7B NO-GO，无真实权重安装、激活、推理、APK handoff、真机执行。
