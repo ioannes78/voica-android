@@ -3,6 +3,13 @@ package io.github.ioannes78.voica
 import java.io.File
 import java.io.ByteArrayInputStream
 import io.github.ioannes78.voica.model.ModelCatalogCodec
+import io.github.ioannes78.voica.model.ModelEnvironment
+import io.github.ioannes78.voica.localllm.LiteRtLmRuntimeContract
+import io.github.ioannes78.voica.localllm.LocalLlmBackendPolicy
+import io.github.ioannes78.voica.localllm.LocalLlmResourceSnapshot
+import io.github.ioannes78.voica.localllm.LocalLlmRuntimeConfig
+import io.github.ioannes78.voica.localllm.LocalLlmRuntimeState
+import io.github.ioannes78.voica.localllm.LocalLlmThermalLevel
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -171,6 +178,124 @@ class CoreQaPolicyTest {
         }
         println("COREQA_PRODUCT_MODEL_INVENTORY pinned=true speechCount=9 funasrR2=true metadataOnly=true execution=false")
     }
+
+    @Test fun productCpuBudgetUsesPinnedMatrixAndPreservesStructuredCpuContract() {
+        val asset = cpuAdmissionAsset() ?: return
+        val gate = CoreQaProductCpuAdmission.forPinnedProductCpuTest(asset.inputStream())
+        val summary = summaryCpuRequest()
+        val observation = cpuObservation(summary.modelIds)
+        val budget = gate.reviewProductCpuBudget(summary, observation)
+        assertTrue(budget.minimumAvailableMemoryBytes > CoreQaPolicy.GEMMA_BYTES)
+        assertFalse(budget.executionAllowed)
+        for (bad in listOf(
+            observation.copy(resources = observation.resources.copy(thermalLevel = LocalLlmThermalLevel.SEVERE)),
+            observation.copy(resources = observation.resources.copy(availableMemoryBytes = 100L)),
+            observation.copy(usablePrivateBytes = 0L),
+            observation.copy(packagedAbi = "x86_64"),
+            observation.copy(historicalSafety = CoreQaPriorSafetyState.UNKNOWN),
+            observation.copy(llm = LocalLlmRuntimeState.POISONED),
+            observation.copy(modelEvidence = emptyMap()),
+        )) {
+            assertThrows(IllegalStateException::class.java) { gate.reviewProductCpuBudget(summary, bad) }
+        }
+        for (bad in listOf(summary.effectiveSummaryConfig!!.copy(backendPolicy = LocalLlmBackendPolicy.AUTO),
+            requireNotNull(summary.effectiveSummaryConfig).copy(responseJsonSchema = null))) {
+            assertThrows(IllegalStateException::class.java) {
+                gate.reviewProductCpuBudget(summary.copy(effectiveSummaryConfig = bad), observation)
+            }
+        }
+        val asr = CoreQaProductCpuRequest(CoreQaCpuTask.FILE_ASR, "asr", listOf(
+            "sensevoice-2024-int8", "silero-vad-int8", "ct-transformer-zh-en-int8"))
+        val diarization = CoreQaProductCpuRequest(CoreQaCpuTask.DIARIZATION, "speaker", listOf(
+            "silero-vad-int8", "pyannote-segmentation-3-int8", "3dspeaker-campplus-zh-cn-16k"))
+        for (request in listOf(asr, diarization)) {
+            assertFalse(gate.reviewProductCpuBudget(request, cpuObservation(request.modelIds)).executionAllowed)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            gate.reviewProductCpuBudget(diarization.copy(modelIds = diarization.modelIds.dropLast(1)),
+                cpuObservation(diarization.modelIds))
+        }
+        val validate = CoreQaProductCpuRequest(CoreQaCpuTask.MODEL_VALIDATION, "validate", summary.modelIds)
+        assertThrows(IllegalStateException::class.java) { gate.reviewProductCpuBudget(validate, observation) }
+        assertFalse(gate.reviewProductCpuBudget(validate, observation.copy(modelEvidence =
+            validate.modelIds.associateWith { CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED })).executionAllowed)
+        assertFalse(CoreQaPolicy.allowsLocalLlmExecution(CoreQaPolicy.PACKAGE))
+    }
+
+    @Test fun productCpuAdmissionSerializesTasksAndRetainsUncertainRelease() {
+        val asset = cpuAdmissionAsset() ?: return
+        val gate = CoreQaProductCpuAdmission.forPinnedProductCpuTest(asset.inputStream())
+        val request = summaryCpuRequest()
+        val observe = { cpuObservation(request.modelIds) }
+        val validation = CoreQaProductCpuRequest(CoreQaCpuTask.MODEL_VALIDATION, "validate", request.modelIds)
+        val validationObserve = { cpuObservation(validation.modelIds).copy(modelEvidence =
+            validation.modelIds.associateWith { CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED }) }
+        val unused = checkNotNull(gate.reserveProductCpuTask(request, observe))
+        assertFalse(unused.executionAllowed)
+        assertNull(gate.reserveProductCpuTask(validation, validationObserve))
+        val asr = CoreQaProductCpuRequest(CoreQaCpuTask.FILE_ASR, "asr", listOf(
+            "sensevoice-2024-int8", "silero-vad-int8", "ct-transformer-zh-en-int8"))
+        assertNull(gate.reserveProductCpuTask(asr) { cpuObservation(asr.modelIds) })
+        assertTrue(gate.releaseUnusedProductCpuTask(unused))
+        assertThrows(IllegalStateException::class.java) {
+            gate.reserveProductCpuTask(request) { observe().copy(usablePrivateBytes = 0L) }
+        }
+        val lease = checkNotNull(gate.reserveProductCpuTask(validation, validationObserve))
+        assertFalse(gate.releaseUnusedProductCpuTask(unused))
+        gate.recordProductCpuOwnershipAttempt(lease, validationObserve)
+        assertFalse(gate.releaseUnusedProductCpuTask(lease))
+        assertTrue(gate.finishProductCpuTask(lease, releaseConfirmed = true))
+        val active = checkNotNull(gate.reserveProductCpuTask(request, observe))
+        gate.recordProductCpuOwnershipAttempt(active, observe)
+        assertFalse(gate.finishProductCpuTask(active, releaseConfirmed = false))
+        assertFalse(gate.finishProductCpuTask(active, releaseConfirmed = true))
+        assertNull(gate.reserveProductCpuTask(validation, validationObserve))
+        assertNull(gate.reserveProductCpuTask(request, observe))
+        assertNull(gate.reserveProductCpuTask(asr) { cpuObservation(asr.modelIds) })
+    }
+
+    @Test fun productCpuFactorySharesProcessOwnershipAcrossInstances() {
+        val asset = cpuAdmissionAsset() ?: return
+        val first = CoreQaProductCpuAdmission.fromPinnedProductCpuManifest(CoreQaPolicy.PACKAGE, asset.inputStream())
+        val second = CoreQaProductCpuAdmission.fromPinnedProductCpuManifest(CoreQaPolicy.PACKAGE, asset.inputStream())
+        val request = summaryCpuRequest()
+        val observe = { cpuObservation(request.modelIds) }
+        val lease = checkNotNull(first.reserveProductCpuTask(request, observe))
+        try {
+            assertNull(second.reserveProductCpuTask(request, observe))
+        } finally {
+            assertTrue(first.releaseUnusedProductCpuTask(lease))
+        }
+        val next = checkNotNull(second.reserveProductCpuTask(request, observe))
+        assertFalse(first.releaseUnusedProductCpuTask(lease))
+        assertTrue(second.releaseUnusedProductCpuTask(next))
+    }
+
+    private fun cpuAdmissionAsset(): File? {
+        val file = System.getenv("WENZHI_COREQA_PINNED_MANIFEST")
+        if (System.getenv("WENZHI_COREQA_REQUIRE_PINNED_MANIFEST") == "1") {
+            assertNotNull("CI requires pinned metadata", file)
+        }
+        return file?.let(::File)
+    }
+
+    private fun summaryCpuRequest() = CoreQaProductCpuRequest(CoreQaCpuTask.STRUCTURED_SUMMARY,
+        "summary", listOf(STAGE17_GEMMA_4_E2B_CANDIDATE_ID),
+        LocalLlmRuntimeConfig(backendPolicy = LocalLlmBackendPolicy.CPU, responseJsonSchema = "{}"))
+
+    private fun cpuObservation(ids: List<String>) = CoreQaProductCpuObservation(
+        environment = ModelEnvironment(LiteRtLmRuntimeContract.RUNTIME_ID, "0.18.0", "arm64-v8a", 35, 97,
+            additionalRuntimes = mapOf("sherpa-onnx" to "1.13.8")),
+        packagedAbi = "arm64-v8a",
+        resources = LocalLlmResourceSnapshot(12L * 1024 * 1024 * 1024, 16L * 1024 * 1024 * 1024,
+            false, 512L * 1024 * 1024, LocalLlmThermalLevel.NONE),
+        usablePrivateBytes = 16L * 1024 * 1024 * 1024,
+        audio = CoreQaHeavyOwnerState.IDLE,
+        speech = CoreQaHeavyOwnerState.IDLE,
+        llm = LocalLlmRuntimeState.IDLE,
+        historicalSafety = CoreQaPriorSafetyState.CLEAR,
+        modelEvidence = ids.associateWith { CoreQaRuntimeModelEvidence.VERIFIED_READY },
+    )
 
     @Test fun offlineCatalogReaderRejectsTruncatedOversizedAndBadDigestAndClosesStream() {
         for (length in listOf(0, CoreQaPinnedModelCatalog.MANIFEST_BYTES - 1,

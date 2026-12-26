@@ -234,6 +234,13 @@ jobs:
           inventory_marker = "COREQA_PRODUCT_MODEL_INVENTORY pinned=true speechCount=9 funasrR2=true metadataOnly=true execution=false"
           assert inventory_marker in output, "CoreQA product inventory positive-path evidence missing"
           print(inventory_marker)
+          cpu_expected = {"productCpuBudgetUsesPinnedMatrixAndPreservesStructuredCpuContract",
+                          "productCpuAdmissionSerializesTasksAndRetainsUncertainRelease",
+                          "productCpuFactorySharesProcessOwnershipAcrossInstances"}
+          cpu_cases = {c.get("name"): c for c in root.findall(".//testcase")}
+          assert cpu_expected <= cpu_cases.keys(), "product CPU admission coverage missing"
+          assert all(cpu_cases[name].find(k) is None for name in cpu_expected for k in ("skipped","failure","error"))
+          print("COREQA_PRODUCT_CPU_ADMISSION tests=3 pinnedMetadata=true sharedOwner=true nativeExecution=false")
           local_stage = ET.parse(Path("core/model/build/test-results/test/TEST-io.github.ioannes78.voica.model.ModelPackageExtractorTest.xml")).getroot()
           local_stage_expected = {
               "scopedLocalPackageStagesExactFilesAndSnapshotWithoutActivationOrSourceDeletion",

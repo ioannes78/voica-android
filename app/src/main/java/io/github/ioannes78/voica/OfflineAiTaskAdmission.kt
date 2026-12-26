@@ -4,7 +4,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Whole product task ownership, independent of native engine ownership. Never queues or preempts. */
 internal class OfflineAiTaskAdmission {
-    enum class Kind { SUMMARY, QA }
+    enum class Kind { SUMMARY, QA, ASR, DIARIZATION, MODEL_VALIDATION }
 
     class Lease internal constructor(val kind: Kind, val recordingId: String)
 

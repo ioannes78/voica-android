@@ -43,6 +43,13 @@ LOCAL_CONFIRM_STORAGE = "core/model/src/main/kotlin/io/github/ioannes78/voica/mo
 LOCAL_CONFIRM_WRITE = re.compile(r"\b(?:writeLocalConfirmationMarker|writeLocalActivationPointer)\b")
 LOCAL_CONFIRM_READ = re.compile(r"\b(?:inspectLocalConfirmationState|matchesLocalConfirmationRoot)\b")
 LOCAL_CONFIRM_JOURNAL = re.compile(r"\b(?:advanceLocalProductConfirmationJournal|inspectLocalProductConfirmationJournal)\b")
+# Product CPU policy is code-only, not an app/native admission entrance.
+PRODUCT_CPU_FILE = MAIN + "CoreQaProductCpuAdmission.kt"
+PRODUCT_CPU_SYMBOLS = re.compile(
+    r"\b(?:CoreQaProductCpuAdmission|CoreQaProductHeavyArbiter|fromPinnedProductCpuManifest|"
+    r"forPinnedProductCpuTest|reviewProductCpuBudget|reserveProductCpuTask|recordProductCpuOwnershipAttempt|"
+    r"releaseUnusedProductCpuTask|finishProductCpuTask|readProductCpuDeviceResources)\b"
+)
 # Match executable-looking direct references, including qualified constructor calls.
 PRODUCT_FORBIDDEN = re.compile(
     r"\b(?:AppContainer|AppLocalLlmRuntime|LiteRtLocalLlmRuntime|LocalLlmRuntimeCoordinator|"
@@ -64,7 +71,10 @@ def validate(sources):
     assert LOCAL_STAGE_FILES <= sources.keys(), "Missing scoped local storage implementation"
     assert LOCAL_JOURNAL_FILE in sources, "Missing strict local journal implementation"
     assert LOCAL_OWNER in sources, "Missing scoped local product owner"
+    assert PRODUCT_CPU_FILE in sources, "Missing product CPU policy"
     for path, text in sources.items():
+        if path != PRODUCT_CPU_FILE:
+            assert PRODUCT_CPU_SYMBOLS.search(text) is None, f"Product CPU policy outside reviewed implementation: {path}"
         if path != LOCAL_CONFIRM_STORAGE:
             assert LOCAL_CONFIRM_WRITE.search(text) is None, f"Local confirmation write outside storage: {path}"
         if path not in (LOCAL_CONFIRM_STORAGE, LOCAL_JOURNAL_FILE):
@@ -74,7 +84,7 @@ def validate(sources):
         if path != LOCAL_OWNER:
             assert LOCAL_OWNER_SYMBOLS.search(text) is None, f"Local install owner outside reviewed scope: {path}"
         for symbol, implementation in LOCAL_OWNER_HELPERS.items():
-            if path not in (LOCAL_OWNER, implementation):
+            if path not in (LOCAL_OWNER, implementation) and not (path == PRODUCT_CPU_FILE and symbol == "readProductInstallSnapshots"):
                 assert not re.search(r"\b" + symbol + r"\b", text), f"Local install helper outside reviewed scope: {path}"
         if path not in (LOCAL_JOURNAL_FILE, LOCAL_OWNER):
             assert LOCAL_JOURNAL_CALLS.search(text) is None, f"Local journal path outside reviewed implementation: {path}"
