@@ -344,7 +344,7 @@ class ModelPackageExtractor {
         checkCancelled()
     }
 
-    private fun verifyLocalFile(file: File, expectedSize: Long, expectedSha: String, checkCancelled: () -> Unit) {
+    internal fun verifyLocalFile(file: File, expectedSize: Long, expectedSha: String, checkCancelled: () -> Unit) {
         val path = file.toPath()
         check(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) &&
             file.canonicalFile == file.absoluteFile && Files.size(path) == expectedSize) {

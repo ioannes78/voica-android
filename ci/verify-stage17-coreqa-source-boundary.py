@@ -19,13 +19,19 @@ HOST_SYMBOLS = re.compile(
     r"forSyntheticRecoveryFixture|beginSyntheticRetry|copySyntheticRetry|"
     r"releaseSyntheticStaging|promoteSyntheticStaging|exerciseSyntheticCpuLifecycle)\b"
 )
-# Product local staging code is not reachable from application or workers yet.
+# Product data-only owner is not reachable from application or workers yet.
+LOCAL_OWNER = MAIN + "CoreQaProductInstallTransaction.kt"
+LOCAL_OWNER_SYMBOLS = re.compile(r"\b(?:CoreQaProductInstallTransaction|installUnconfirmedLocalProduct|inspectUnconfirmedLocalProduct|fromPinnedLocalProductManifest|forLocalProductTestFixture)\b")
+LOCAL_OWNER_HELPERS = {
+    "withVerifiedLocalPackageLease": MAIN + "CoreQaModelQuarantine.kt",
+    "readProductInstallSnapshots": MAIN + "CoreQaPinnedModelCatalog.kt",
+}
 LOCAL_STAGE_FILES = {
     "core/model/src/main/kotlin/io/github/ioannes78/voica/model/ModelStorage.kt",
     "core/model/src/main/kotlin/io/github/ioannes78/voica/model/ModelPackageIO.kt",
 }
 LOCAL_STAGE_CALLS = re.compile(
-    r"\b(?:createFreshLocalStagingDirectory|stageVerifiedLocalPackage|extractVerifiedLocalPackage)\s*\("
+    r"\b(?:createFreshLocalStagingDirectory|stageVerifiedLocalPackage|extractVerifiedLocalPackage|inspectLocalUnconfirmedModel|promoteLocalUnconfirmedModel)\b"
 )
 # Strict journal APIs are implementation-only until a scoped owner is approved.
 LOCAL_JOURNAL_FILE = MAIN + "ModelInstallJournalStore.kt"
@@ -52,10 +58,16 @@ def validate(sources):
     assert HOST_FILES <= sources.keys(), "Missing CoreQA scoped host source"
     assert LOCAL_STAGE_FILES <= sources.keys(), "Missing scoped local storage implementation"
     assert LOCAL_JOURNAL_FILE in sources, "Missing strict local journal implementation"
+    assert LOCAL_OWNER in sources, "Missing scoped local product owner"
     for path, text in sources.items():
-        if path != LOCAL_JOURNAL_FILE:
+        if path != LOCAL_OWNER:
+            assert LOCAL_OWNER_SYMBOLS.search(text) is None, f"Local install owner outside reviewed scope: {path}"
+        for symbol, implementation in LOCAL_OWNER_HELPERS.items():
+            if path not in (LOCAL_OWNER, implementation):
+                assert not re.search(r"\b" + symbol + r"\b", text), f"Local install helper outside reviewed scope: {path}"
+        if path not in (LOCAL_JOURNAL_FILE, LOCAL_OWNER):
             assert LOCAL_JOURNAL_CALLS.search(text) is None, f"Local journal path outside reviewed implementation: {path}"
-        if path not in LOCAL_STAGE_FILES:
+        if path not in LOCAL_STAGE_FILES and path != LOCAL_OWNER:
             match = LOCAL_STAGE_CALLS.search(text)
             assert match is None, f"Local staging path outside reviewed implementation: {path}"
         if path not in HOST_FILES:

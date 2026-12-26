@@ -198,6 +198,65 @@ class ModelInstallJournalStoreTest {
         assertTrue(temporary.isFile)
     }
 
+    @Test
+    fun productInstallTransactionPromotesAndReopensWithoutActivation() {
+        val candidate = localProductFixture()
+        val owner = CoreQaProductInstallTransaction.forLocalProductTestFixture(root, candidate)
+        assertEquals(CoreQaProductInstallEvidence.NO_INTENT, owner.inspectUnconfirmedLocalProduct {})
+        assertEquals(CoreQaProductInstallEvidence.INSTALLED_UNCONFIRMED, owner.installUnconfirmedLocalProduct {})
+        val reopened = CoreQaProductInstallTransaction.forLocalProductTestFixture(root, candidate)
+        assertEquals(CoreQaProductInstallEvidence.INSTALLED_UNCONFIRMED, reopened.inspectUnconfirmedLocalProduct {})
+        val models = root.resolve("models")
+        val installed = models.resolve("installed/${candidate.descriptor.modelId}/2-v2")
+        assertEquals("local-data", installed.resolve("model.onnx").readText())
+        assertFalse(installed.resolve(".confirmed-good").exists())
+        assertTrue(models.resolve("state").listFiles().orEmpty().isEmpty())
+        assertTrue(models.resolve(".staging").listFiles().orEmpty().isEmpty())
+        assertEquals("local-data", root.resolve("coreqa-model-quarantine/candidate.quarantine").readText())
+        val record = ModelInstallJournalStore(root.resolve("model-install-journal"))
+            .readLocalProductInstallRecords(mapOf(candidate.descriptor.modelId to candidate)).single()
+        assertEquals(ModelInstallPhase.FILE_VERIFY, record.phase)
+        assertThrows(IllegalStateException::class.java) { reopened.installUnconfirmedLocalProduct {} }
+        // A marker/unknown file is not trusted just because the journal exists.
+        installed.resolve(".confirmed-good").writeText("not a valid confirmation")
+        assertEquals(CoreQaProductInstallEvidence.REVIEW_REQUIRED, reopened.inspectUnconfirmedLocalProduct {})
+        assertTrue(installed.resolve(".confirmed-good").exists())
+    }
+
+    @Test
+    fun productInstallTransactionCancellationKeepsSourceAndNeverResumes() {
+        val candidate = localProductFixture()
+        val owner = CoreQaProductInstallTransaction.forLocalProductTestFixture(root, candidate)
+        val partial = root.resolve("models/.staging/${candidate.descriptor.modelId}-2-v2/model.onnx")
+        assertThrows(java.util.concurrent.CancellationException::class.java) {
+            owner.installUnconfirmedLocalProduct {
+                if (partial.length() > 0L) throw java.util.concurrent.CancellationException()
+            }
+        }
+        assertTrue(partial.exists())
+        assertEquals("local-data", root.resolve("coreqa-model-quarantine/candidate.quarantine").readText())
+        val record = ModelInstallJournalStore(root.resolve("model-install-journal"))
+            .readLocalProductInstallRecords(mapOf(candidate.descriptor.modelId to candidate)).single()
+        assertEquals(ModelInstallPhase.INTERRUPTED, record.phase)
+        assertTrue(record.cancelRequested)
+        assertEquals(CoreQaProductInstallEvidence.REVIEW_REQUIRED, owner.inspectUnconfirmedLocalProduct {})
+        assertThrows(IllegalStateException::class.java) { owner.installUnconfirmedLocalProduct {} }
+        assertTrue(partial.exists())
+    }
+
+    private fun localProductFixture(): ModelDescriptorSnapshot {
+        val payload = "local-data".toByteArray()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(payload)
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        val original = snapshot()
+        val candidate = original.copy(descriptor = original.descriptor.copy(
+            modelId = "cq6-product-install-fixture", packageSha256 = digest,
+            files = original.descriptor.files.map { it.copy(sha256 = digest) },
+        ))
+        CoreQaQuarantineWriter(root, payload.size.toLong(), digest).stage({ payload.inputStream() }, {}, { _, _ -> })
+        return candidate
+    }
+
     private fun snapshot(): ModelDescriptorSnapshot =
         ModelDescriptorSnapshot(
             descriptor =

@@ -37,7 +37,7 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
         for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt",
                      "engine/local-llm/src/main/kotlin/Injected.kt"):
             for name in ("createFreshLocalStagingDirectory", "stageVerifiedLocalPackage",
-                         "extractVerifiedLocalPackage"):
+                         "extractVerifiedLocalPackage", "inspectLocalUnconfirmedModel", "promoteLocalUnconfirmedModel"):
                 mutated = dict(self.sources)
                 mutated[path] = f"fun bypass() = {name}()"
                 with self.assertRaises(AssertionError):
@@ -47,6 +47,17 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
         for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt",
                      "engine/local-llm/src/main/kotlin/Injected.kt"):
             for name in ("readLocalProductInstallRecords", "beginLocalProductInstall", "advanceLocalProductInstall"):
+                mutated = dict(self.sources)
+                mutated[path] = f"fun bypass() = {name}()"
+                with self.assertRaises(AssertionError):
+                    boundary.validate(mutated)
+
+    def test_product_install_owner_and_helpers_are_not_admitted(self):
+        for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt",
+                     "engine/local-llm/src/main/kotlin/Injected.kt"):
+            for name in ("CoreQaProductInstallTransaction", "installUnconfirmedLocalProduct",
+                         "inspectUnconfirmedLocalProduct", "fromPinnedLocalProductManifest",
+                         "forLocalProductTestFixture", "withVerifiedLocalPackageLease", "readProductInstallSnapshots"):
                 mutated = dict(self.sources)
                 mutated[path] = f"fun bypass() = {name}()"
                 with self.assertRaises(AssertionError):

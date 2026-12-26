@@ -231,6 +231,34 @@ class ModelPackageExtractorTest {
         assertTrue(stageFile.exists())
     }
 
+    @Test
+    fun scopedLocalPromotionRejectsTamperingAndTargetConflictsWithoutDeletion() {
+        val payload = "promotion fixture".toByteArray()
+        val packageFile = File(root, "promotion.bin").apply { writeBytes(payload) }
+        val candidate = descriptor(ModelPackageFormat.SINGLE_FILE, packageFile, payload, packageFile.name)
+        val snapshot = ModelDescriptorSnapshot(candidate, "e".repeat(64))
+        val models = File(root, "promotion-models")
+        val storage = ModelStorage(models)
+        val stage = storage.stageVerifiedLocalPackage(snapshot, packageFile) {}
+        assertEquals(LocalUnconfirmedModelLocation.STAGED, storage.inspectLocalUnconfirmedModel(snapshot) {})
+        val target = File(models, "installed/fixture/1-v1")
+        assertTrue(target.mkdirs())
+        assertThrows(IllegalStateException::class.java) { storage.promoteLocalUnconfirmedModel(snapshot) {} }
+        assertTrue(stage.isDirectory)
+        assertTrue(target.isDirectory)
+        assertTrue(target.delete()) // fixture removes its own empty conflict
+        File(stage, "model.onnx").writeBytes(ByteArray(payload.size))
+        assertThrows(IllegalStateException::class.java) { storage.promoteLocalUnconfirmedModel(snapshot) {} }
+        assertTrue(stage.isDirectory)
+        assertTrue(packageFile.isFile)
+        File(stage, "model.onnx").writeBytes(payload)
+        assertEquals(LocalUnconfirmedModelLocation.INSTALLED, storage.promoteLocalUnconfirmedModel(snapshot) {})
+        assertFalse(stage.exists())
+        assertFalse(File(target, ".confirmed-good").exists())
+        assertEquals(null, storage.activeDirectory(candidate.modelId))
+        assertEquals(payload.toList(), packageFile.readBytes().toList())
+    }
+
     private fun descriptor(
         packageFormat: ModelPackageFormat,
         packageFile: File,

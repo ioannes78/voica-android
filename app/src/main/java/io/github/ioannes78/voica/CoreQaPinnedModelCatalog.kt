@@ -93,6 +93,14 @@ internal object CoreQaPinnedModelCatalog {
         return ModelDescriptorSnapshot(requireProductSpeechDescriptor(catalog, modelId), catalog.manifestDigest)
     }
 
+    /** Full exact-pin snapshots for the scoped product install transaction, not authorization. */
+    internal fun readProductInstallSnapshots(input: InputStream): Map<String, ModelDescriptorSnapshot> {
+        val catalog = readPinnedCatalog(input)
+        val speech = allowedModelIdsForManifest(productionManifestPinned = true).map { requireProductSpeechDescriptor(catalog, it) }
+        val gemma = requireNotNull(catalog.model(STAGE17_GEMMA_4_E2B_CANDIDATE_ID))
+        return (speech + gemma).associate { it.modelId to ModelDescriptorSnapshot(it, catalog.manifestDigest) }
+    }
+
     private fun requireProductSpeechDescriptor(catalog: ModelCatalog, modelId: String): ModelDescriptor {
         require(modelId in allowedModelIdsForManifest(productionManifestPinned = true)) {
             "CoreQA speech model outside production allowlist"

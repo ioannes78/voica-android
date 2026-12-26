@@ -256,6 +256,13 @@ jobs:
           assert local_journal_expected <= local_journal_cases.keys(), "local product journal coverage missing"
           assert all(local_journal_cases[name].find(k) is None for name in local_journal_expected for k in ("skipped","failure","error"))
           print("COREQA_LOCAL_INSTALL_JOURNAL tests=4 existingSchema=true strictCAS=true activation=false actualWeights=false")
+          owner_expected = {"productInstallTransactionPromotesAndReopensWithoutActivation",
+                            "productInstallTransactionCancellationKeepsSourceAndNeverResumes"}
+          assert owner_expected <= local_journal_cases.keys(), "local product owner coverage missing"
+          assert all(local_journal_cases[name].find(k) is None for name in owner_expected for k in ("skipped","failure","error"))
+          promotion = "scopedLocalPromotionRejectsTamperingAndTargetConflictsWithoutDeletion"
+          assert promotion in local_stage_cases and all(local_stage_cases[promotion].find(k) is None for k in ("skipped","failure","error"))
+          print("COREQA_LOCAL_INSTALL_TRANSACTION tests=3 existingLease=true unconfirmedOnly=true activation=false actualWeights=false")
           quarantine = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaModelQuarantineTest.xml")
           qroot = ET.parse(quarantine).getroot()
           expected = {

@@ -207,6 +207,17 @@ internal class CoreQaQuarantineWriter(
         }
     }
 
+    /** Product data transaction uses the existing lease and exact retained leaf. */
+    internal fun <T> withVerifiedLocalPackageLease(
+        checkCancelled: () -> Unit,
+        block: (Path, File) -> T,
+    ): T = withIntegrityReviewLease(checkCancelled) { base, presence, integrity ->
+        check(presence == CoreQaQuarantinePresence.UNTRUSTED_BYTES_PRESENT &&
+            integrity == CoreQaQuarantineIntegrity.VERIFIED_DATA_ONLY)
+        val directory = checkNotNull(quarantineDirectory(base, create = false))
+        block(base, directory.resolve(ENTRY_NAME).toFile())
+    }
+
     private fun <T> transaction(block: () -> T): T = synchronized(processLock) {
         check(!transactionActive) { "CoreQA quarantine transaction already active" }
         transactionActive = true

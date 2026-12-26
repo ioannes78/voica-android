@@ -56,3 +56,14 @@ A3 暂存实现实际测试 HEAD `a3c8a22c287873d0d0d370f45e1d360bf3ffea43`：An
 - create-new 同目录 temp、force journal parent / data / journal directory、仅 ATOMIC_MOVE、原 schema 严格再读回；取消或不确定提交后保留 temp 与当前目标，不假定回滚。固定模型首次安装 scope，不允许盲目覆盖、删除或恢复。严格 CAS 的跨实例并发保证依赖尚待接线的外部 exclusive lease，现有 legacy writer 并未变成 strict writer；设备文件系统支持仍需独立验证。
 - 四项真实 strict store API 的小型元数据测试：重开/CAS/拒绝 READY、取消保护及拒绝自动重试、duplicate/pin/foreign fail-closed、force 后取消保留原记录及 temp。CI 要求对应具名测试 XML，新增 lexical tripwire 禁止任何其他生产代码引用这三个 API。实际 Kotlin/Android CI 待本次提交，非真机证据。
 - 下一个代码增量：将上述 strict journal 和已验证的 package staging 置于同一个 scoped owner/lease 内，补充 verified staging → installed 的无覆盖原子迁移和中断判定，然后再实现独立确认与 activation。此次没有实际权重、安装、激活、推理、APK handoff 或真机操作；P6 CLOSED，历史限制全部不变。
+
+
+实际验证 HEAD `9af8da6160138c52f1031c6338732b69a028053c`：Android PR CI #3338 / 51912169421 / Fast job 160499741001 SUCCESS；日志实际输出 `COREQA_LOCAL_INSTALL_JOURNAL tests=4 existingSchema=true strictCAS=true activation=false actualWeights=false`、R19/R8 与暂存四项 marker。Quality #526 / 51912169418 SUCCESS、Cloud #171 / 51912169405 SUCCESS、Production #1939 SKIPPED，三条 QA APK gate SKIPPED；非真机证据。
+
+## A3 产品安装事务编排及未确认原子迁移
+
+- 新增唯一 data-only 编排 `CoreQaProductInstallTransaction`，复用原 quarantine 的稳定锁文件及 process/OS cooperative lease；从同一 exact raw pin 读取全产品 inventory，首次入口仅 Gemma 原有固定 quarantine leaf（无任意文件路径入口）。本增量未接产品 UI/worker/startup、未开放任何真实权限；语音包正式源接入仍独立待开发。
+- 严格首次安装：安全 private root（未来 Android adapter 必须核验）、既有 model-install-journal/models；拒绝所有既有 journal 或非空/未知模型结构，先写 REQUESTED、再 EXTRACT、再启动既有 ModelStorage 验证暂存。FILE_VERIFY 只在暂存成功后提交，持有同一个 lease 到迁移及回读结束。挂起或取消时尝试 CAS 写 INTERRUPTED；若日志提交不确定则保留 temp/原记录，拒绝自动恢复。原始 quarantine 不移动、不删除。
+- ModelStorage 的 `inspectLocalUnconfirmedModel` 检查精确 descriptor snapshot（原 codec、bounded、无 duplicate/unknown keys）、全文件 SHA/长度、所有目录/普通文件 exact whitelist；禁止现有 active/state temp、confirmed marker、重叠 staging/installed 或未知版本。新 `promoteLocalUnconfirmedModel` 仅在严格核验的 first-install staging + 空目标下 ATOMIC_MOVE，force 两侧目录，独立重复 readback。无 legacy promote/confirmGood 回退，无覆盖或删除；不防非合作同 UID writer 的 TOCTOU，Android filesystem 支持须独立真机验证。
+- 成功迁移后 journal 仍 FILE_VERIFY、无 confirmed marker/active pointer/READY；重新打开通过 source 与 journal/实际树 shape 区分 VERIFIED_STAGING / INSTALLED_UNCONFIRMED / REVIEW_REQUIRED。仅显式只读分类，不自动重试、回滚、恢复、确认、激活或推理。当前 scope 仅一个首次安装，多个模型共存的正式编排、可信 speech source 与升级/重试授权待下一增量。
+- 具名测试：完整 data-only 事务/重开/非法 marker、取消保留中断记录及源、core 原子迁移目标冲突与篡改拒绝（小型 fixture）。R19 lexical tripwire 仅放行新 owner 对上述严格接口的引用，仍拒绝全部其他生产调用；独立 CI XML 门禁。历史 R10–R18、CoreQA policy、Room17/version97、P6/M4B/P7B 限制未变。本机无 Kotlin/Gradle，待新 HEAD CI。实际安装、权重、激活、推理、APK 交付或真机执行均未发生。

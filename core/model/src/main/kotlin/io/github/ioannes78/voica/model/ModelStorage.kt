@@ -44,6 +44,9 @@ data class ModelActivationState(
     val previousRevision: Long?,
 )
 
+/** Verified data location only; never an active/usable runtime state. */
+enum class LocalUnconfirmedModelLocation { ABSENT, STAGED, INSTALLED }
+
 data class StoredModelVersion(
     val snapshot: ModelDescriptorSnapshot,
     val directory: File,
@@ -176,6 +179,138 @@ class ModelStorage(
         check(ModelDescriptorSnapshotCodec.decode(stored) == snapshot) { "local snapshot readback mismatch" }
         checkCancelled()
         return stage
+    }
+
+    /**
+     * Strict first-install data inspection. Caller owns the same private lease
+     * as the journal and source. Invalid, partial or conflicting trees throw;
+     * no marker, state pointer, extra file or previous version is accepted.
+     */
+    fun inspectLocalUnconfirmedModel(
+        snapshot: ModelDescriptorSnapshot,
+        checkCancelled: () -> Unit,
+    ): LocalUnconfirmedModelLocation {
+        checkCancelled()
+        val descriptor = snapshot.descriptor
+        val target = versionDirectory(descriptor.modelId, descriptor.version, descriptor.revision)
+        val stage = File(stagingRoot, "${descriptor.modelId}-${descriptor.revision}-${descriptor.version}")
+        for (dir in listOf(root, stagingRoot, installedRoot, stateRoot)) {
+            check(Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                dir.canonicalFile == dir.absoluteFile) { "unsafe local model layout" }
+        }
+        val state = stateFile(descriptor.modelId)
+        check(Files.notExists(state.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+            Files.notExists(File(stateRoot, "${state.name}.tmp").toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            "local activation state is not absent"
+        }
+        val parent = requireNotNull(target.parentFile)
+        if (!Files.notExists(parent.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            check(Files.isDirectory(parent.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                parent.canonicalFile == parent.absoluteFile)
+            Files.newDirectoryStream(parent.toPath()).use { entries ->
+                for (entry in entries) check(entry == target.toPath()) { "unexpected installed version" }
+            }
+        }
+        val staged = !Files.notExists(stage.toPath(), LinkOption.NOFOLLOW_LINKS)
+        val installed = !Files.notExists(target.toPath(), LinkOption.NOFOLLOW_LINKS)
+        check(!staged || !installed) { "conflicting local data locations" }
+        if (!staged && !installed) return LocalUnconfirmedModelLocation.ABSENT
+        verifyExactLocalTree(snapshot, if (staged) stage else target, checkCancelled)
+        return if (staged) LocalUnconfirmedModelLocation.STAGED else LocalUnconfirmedModelLocation.INSTALLED
+    }
+
+    /** Data-only atomic promotion, never invokes legacy confirmGood/activation. */
+    fun promoteLocalUnconfirmedModel(
+        snapshot: ModelDescriptorSnapshot,
+        checkCancelled: () -> Unit,
+    ): LocalUnconfirmedModelLocation {
+        check(inspectLocalUnconfirmedModel(snapshot, checkCancelled) == LocalUnconfirmedModelLocation.STAGED)
+        val descriptor = snapshot.descriptor
+        val stage = File(stagingRoot, "${descriptor.modelId}-${descriptor.revision}-${descriptor.version}")
+        val target = versionDirectory(descriptor.modelId, descriptor.version, descriptor.revision)
+        val parent = requireNotNull(target.parentFile)
+        checkCancelled()
+        if (Files.notExists(parent.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            Files.createDirectory(parent.toPath())
+            FileChannel.open(installedRoot.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { it.force(true) }
+        }
+        check(Files.isDirectory(parent.toPath(), LinkOption.NOFOLLOW_LINKS) && parent.canonicalFile == parent.absoluteFile)
+        check(Files.newDirectoryStream(parent.toPath()).use { !it.iterator().hasNext() })
+        checkCancelled()
+        // Under the cooperative exclusive lease; no fallback, no overwrite,
+        // no recursive cleanup. A possible move is never assumed rolled back.
+        check(Files.notExists(target.toPath(), LinkOption.NOFOLLOW_LINKS))
+        Files.move(stage.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        FileChannel.open(parent.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { it.force(true) }
+        FileChannel.open(stagingRoot.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { it.force(true) }
+        check(inspectLocalUnconfirmedModel(snapshot, checkCancelled) == LocalUnconfirmedModelLocation.INSTALLED)
+        return LocalUnconfirmedModelLocation.INSTALLED
+    }
+
+    private fun verifyExactLocalTree(
+        snapshot: ModelDescriptorSnapshot,
+        directory: File,
+        checkCancelled: () -> Unit,
+    ) {
+        val base = directory.toPath()
+        check(Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS) && directory.canonicalFile == directory.absoluteFile)
+        val descriptors = snapshot.descriptor.files
+        val files = descriptors.map { file ->
+            check(file.relativePath.split('/').none { it.isBlank() || it == "." || it == ".." })
+            val path = base.resolve(file.relativePath)
+            check(path.startsWith(base) && path != base)
+            path
+        }.toSet()
+        val metadata = base.resolve(DESCRIPTOR_SNAPSHOT)
+        check(files.size == descriptors.size && metadata !in files)
+        val expectedFiles = files + setOf(metadata)
+        val expectedDirectories = mutableSetOf(base)
+        for (file in expectedFiles) {
+            var parent = file.parent
+            while (parent != base) {
+                expectedDirectories.add(parent)
+                parent = parent.parent
+            }
+        }
+        val seen = mutableSetOf<java.nio.file.Path>()
+        Files.walk(base).use { tree ->
+            val entries = tree.iterator()
+            while (entries.hasNext()) {
+                checkCancelled()
+                val entry = entries.next()
+                check((entry in expectedDirectories && Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) ||
+                    (entry in expectedFiles && Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS))) {
+                    "unexpected local model tree entry"
+                }
+                seen.add(entry)
+            }
+        }
+        check(seen == expectedFiles + expectedDirectories)
+        for (file in descriptors) {
+            ModelPackageExtractor().verifyLocalFile(base.resolve(file.relativePath).toFile(), file.sizeBytes, file.sha256, checkCancelled)
+        }
+        check(Files.size(metadata) in 1L..(128L * 1024))
+        val raw = ByteArrayOutputStream()
+        Files.newInputStream(metadata, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { input ->
+            val buffer = ByteArray(4096)
+            while (true) {
+                checkCancelled()
+                val count = input.read(buffer)
+                if (count == -1) break
+                check(count > 0 && count <= 128 * 1024 - raw.size())
+                raw.write(buffer, 0, count)
+            }
+        }
+        val properties = object : Properties() {
+            override fun put(key: Any, value: Any): Any? {
+                check(!containsKey(key)) { "duplicate local descriptor property" }
+                return super.put(key, value)
+            }
+        }
+        ByteArrayInputStream(raw.toByteArray()).use(properties::load)
+        check(ModelDescriptorSnapshotCodec.decode(properties) == snapshot &&
+            ModelDescriptorSnapshotCodec.encode(snapshot) == properties) { "local descriptor snapshot mismatch" }
+        checkCancelled()
     }
 
     fun verifyDirectory(
