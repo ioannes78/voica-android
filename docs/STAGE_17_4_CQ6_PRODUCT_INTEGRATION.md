@@ -1,0 +1,123 @@
+# CQ6 正式产品集成 — A1/A2 首批产品入口
+
+批准：用户于 2026-12-25 明确批准 A–E 规划及允许的并行代码开发。实际权重获取、导入/安装、确认/激活、推理、APK 交付、设备执行分别另行授权。本增量不开放任何上述行为。
+基线 `b3c500f791365885866fcdbf32e56dff605c2bb3`；main `28ec9a837c5b0debac8e6d32ab99e0cf8d80be12`；PR #37 OPEN/DRAFT/UNMERGED。R20 是文档审查；R19 才是原测试 HEAD。
+
+## A1 组件及权限矩阵（本次拟提交的源码范围）
+| 组件 | 现有入口 / 依赖 | 本次决策 |
+|---|---|---|
+| Room17、录音库、canonical WAV | CoreQaLibraryContainer / RecordingLibraryRepository | 保持现有受限本地导入、前台播放、目录标签和默认导出；不迁移数据库 |
+| 模型目录 | CoreQaPinnedModelCatalog / ModelCatalogCodec / 生产 model ID 白名单 | 统一显示固定清单内 Gemma + 9 项产品语音模型；仅元数据 |
+| 隔离暂存 | CoreQaAndroidModelImport / ForegroundModelImport / Quarantine | 原 Gemma-only 文件选择、临时只读授权、现有隔离 lease 与取消行为不变；未执行真实导入 |
+| 正式安装 | 现有 ModelStorage / ModelInstallJournalStore | 待 A3；不构造完整 manager，不接线 host-only 类，不删除原有 deny |
+| ASR/说话人 | TranscriptionCoordinator / DiarizationCoordinator / Stage16BLocalFile provider | B 的依赖清单；当前只提供 pin-derived descriptor review，禁止构造或调用实际 owner |
+| Direct/Long | AppLocalLlmRuntime / OfflineSummaryCoordinator / OfflineSummaryLongRunner | C 的依赖清单；仍禁止构造；原 structured CPU 契约和 R18 host-only 不变 |
+| 版本与全文搜索 | Stage12CContentRepository / UnifiedSearchRepository | B/C 后续共用 Room17；不提前运行自动重建或后台 reconciliation |
+| BLE/录音、FGS/Worker、验证 service、QA、云端 | 完整 AppContainer / main manifest | 当前不恢复；如后续需要最小组件或权限须独立审计与证据，不默认引入 |
+| 历史 .qa / .m4blab / production | 原包名及历史门禁 | 不修改，不清理 Poison，不复用旧数据 |
+
+保持现有 CoreQA manifest（无互联网、录音、BLE、后台 job 或 active service；只保留 scoped launcher），禁止任意 SAF 写入、持久 URI grant、自动更新。R19 lexical tripwire 新增 ASR/diarization owner 和既有工厂直接引用拒绝；非完整调用图或设备隔离证明。
+
+## A2 产品模型目录与 B/C 依赖准备
+沿用 CI 打包的 29,589 bytes 固定发布元数据（SHA256 `58c6399afdc9898482d040abb585f74d8437b4a5eaaaf6728d471c212318614a`），即 candidate-stage17-gemma-p1-r1 的 release asset 673771980。模型通道 main 核验 `6aa111fd973f87254ac7edbcae7260ac17d4b5d1`，候选 tag 目标 `9b36a8ae7b5be331a524286fc147536bc86fbc94`；两份 source manifest 的 10 项语音 descriptor identity 一致（发布资产本身以 CI 原始字节 pin 为准，不等同源文件）。实际产品 allowlist 是现有 `allowedModelIdsForManifest(true)` 的 9 项，排除历史 ERes2Net、debug TEN VAD，不新增/改变生产默认选择；CAM++ 继续为生产 speaker embedding。
+
+- `readProductInventory` 通过一次 bounded raw SHA + 原有 catalog codec/strict Gemma identity 检查读取；缺失任一产品语音身份或 deprecated 条目 fail closed。UI 显示 model kind、版本/R、runtime、单项声明安装大小和文件数量；不显示 URL、路径，不假定任何模型就绪。
+- `readSpeechInstallReviewSnapshot` 为下一步 scoped installer 提供原有 `ModelDescriptorSnapshot` 与原 catalog models digest；不是获取权重/写入/安装许可。明确排除非产品、历史或 debug 模型，保留 Gemma-only `readInstallReviewSnapshot` 给原安全链。
+- 原 UI 暂存入口仍只针对 Gemma。语音模型只读展示；没有语音导入、安装、确认、激活、ASR、LLM、问答或自动更新的新增执行入口。
+- 实际发布元数据正向测试在 CI 验证产品 9 项身份、FunASR R2 精确包/9 文件元数据、原 Gemma pin、非产品拒绝与同长度篡改拒绝；必须看到具名 test + stdout marker。R5–R19 原证据门禁保留。
+- 本次不改变 version 97、Room17、runtime、模型通道、manifest、权限、P6 或 APK 发布条件。仅 normal CI 编译，不生成可交付 APK，不修改 PR 标题。
+
+## 下一步（一直保持独立真实授权）
+A3：在既有 ModelStorage/Journal 内设计严格 scope 的真实事务实现（源保留、create-new、无覆盖、持久 CAS、迁移回读、确认/指针/READY 之间的恢复、失败不自动启动）。不能直接调用 R17 synthetic-only 或原 full manager；不得改变既有 legacy 语义。A4 共用重型任务准入需结合真实 ASR/LLM 生命周期及 resource gate；R18 不支持 JSON schema 是 host-only 边界，正式结构化 CPU 路径需另审，不放宽原冻结契约。B/C 非执行型接口准备可并行，真实接线与设备操作须按审批串行。录音/BLE、扩展格式、大文件上限、后台权限未在本次恢复。Stage17.3 真机与 Freeze/Handoff、P7B holdout 两项 >=90% 仍未满足，P6 CLOSED，问答 NO-GO。
+
+首批已实际测试 HEAD `1148afc4d53ec8ef33436a01ebdff0bbc9381f67`：Android PR CI #3335 / 51811623659 / Fast PR Gate 160177736685 SUCCESS，实际日志 `COREQA_PRODUCT_MODEL_INVENTORY pinned=true speechCount=9 funasrR2=true metadataOnly=true execution=false`，R19 chain marker、R8 compile_only/no-publish/no-device 正向证据均存在。Quality Diagnostic #523 / 51811623589 SUCCESS；Production #1936 及全部 APK handoff 跳过。Cloud #168 独立结果以 GitHub run 51811623647 为准，不当成真机或 native evidence。此文件不是产品退出签署、真实验证或 APK handoff。
+
+## A3 产品数据路径：既有 ModelStorage 的新建暂存与受控本地包读取
+
+本次为正式产品安装**实现代码**，不是新的 R 系列模拟阶段。正常生产 downloader/installer 调用和既有 legacy extraction writer 保持原有行为；共享原有 SINGLE_FILE / ZIP / TAR_BZ2 归档映射。新增的 local 路径仍不由 app、worker、startup 或任何实际运行入口调用，独立真实权重、安装等授权未开放。
+
+- `ModelStorage.createFreshLocalStagingDirectory`：校验既有真实布局，不允许 redirect/symlink、activation/state.tmp、已有版本或目标 staging；仅 createDirectory、force parent；禁止覆盖、递归删除或自动重试。仅首次安装语义；其他模型 ID 保持独立，旧版本升级需另审。
+- `ModelStorage.stageVerifiedLocalPackage`：复用原 storage 目录和 descriptor codec；校验空间预算（非 reservation），新建唯一 scope 暂存，在同一数据路径中调用本地包提取。snapshot CREATE_NEW、force、目录 force、受限独立原始字节读回及 codec equality；不生成 installed、confirmed 或 active pointer。
+- `ModelPackageExtractor.extractVerifiedLocalPackage`：真实产品 data-only 提取方法，复用 legacy 格式分派与 packagePath mapping；源包长度/SHA 前后校验；严格文件 whitelist，重复路径拒绝，不跟随链接，目标 CREATE_NEW；有界 buffer、精确长度+EOF、每文件 SHA、周期空间检查、取消、fsync、重新读回及 staging tree shape；原包不被移动或删除；错误后保留已写字节，不自动清理。固定 archive metadata 必须由 caller 事先 pin，调用方必须持有完整性 lease 和安装事务，方法本身不是许可。
+- 四项针对实际新 storage/extractor API 的自动化回归（仅小型测试文件）：ZIP 真实映射/快照/重复调用拒绝、SINGLE_FILE/TAR_BZ2、重复归档路径/坏包保留、取消时保留 partial/拒绝盲目重试。保留原 legacy 测试；Fast PR Gate 要求独立 XML 具名测试通过。无真实权重。
+- R19 lexical tripwire 仅允许两个既有 core/model 实现文件引用新数据路径，app/core 其他层/engine 未接线；新 mutation 测试验证调用拒绝。此检查不是完整调用图，设备 filesystem/目录 force/取消时延及空间仍须独立测试。ModelStorage 构造器旧行为不变，未来 scoped caller 在构造前必须审核 private root、父链、lease 和 journal；不可直接实例化 full manager。
+- 其他 A3 工作仍待完成：现有 journal CAS 与上述代码的真实 scoped 编排/持久恢复、严格原子迁移及 confirmation/activation 提交、已激活版本的重新验证；A4 实际业务资源准入、B/C 产品执行接入仍关闭，不得把暂存成功视为可执行。
+
+本机仅完成选取相关源码的 7 项 Python lexical gate mutation tests、CI YAML 解析和 JDK21 NIO create-new/no-follow/file+directory force probe；无本地 Kotlin/Gradle，真实 Kotlin 回归待精确新 HEAD CI。本机 NIO 结果不是 Android filesystem 证据。当前为代码版本，未运行真实模型、未实际安装/激活，P6 CLOSED，不触发 APK handoff。
+
+
+A3 暂存实现实际测试 HEAD `a3c8a22c287873d0d0d370f45e1d360bf3ffea43`：Android PR CI #3336 / 51812800826 / Fast job 160181503716 SUCCESS；已读实际日志，具名 XML 门禁输出 `COREQA_LOCAL_PACKAGE_DATA_STAGE tests=4 existingModelStorage=true activation=false actualWeights=false`、R19 及 R8 compile-only / no-publish / no-device 输出均在。Quality #524 / 51812800910 SUCCESS；Cloud #169 / 51812800873 SUCCESS；Production #1937 SKIPPED；以上不是模型/真机验收。
+
+## A3 产品日志事务：现有 ModelInstallJournalStore 的受控持久事务
+
+- 不新增数据库、目录、schema 或替代 store，保留 legacy API 与 R10–R18 host-only 实现；新增 strict local-product API，未来调用方必须持有跨操作的 app-private 独占 storage/intent lease 并提供从固定发布元数据重新验证的完整 inventory。任何 legacy owner、后台清理或 worker 并存均不获准。当前尚未接入业务入口，不能绕过现有 CoreQA deny。
+- 每个 modelId 首次安装使用固定 `cq6-product-local-<modelId>` 事务身份；现有 journal 文件必须全部可严格读取且属于当前 inventory。未知、foreign/host-only、历史记录、链接、重复属性、非规范属性、pin 不一致、残留 temp 一律拒绝且保留。不同模型记录可以在同一既有目录共存，但没有自动批量执行。
+- 同一事务通过 prior CAS 只允许 REQUESTED → EXTRACT → FILE_VERIFY，以及从已知工作阶段到 INTERRUPTED。FILE_VERIFY 由未来编排在成功暂存后写入，不表示安装、确认、激活或可执行。取消仍写 INTERRUPTED（requiresUserResume / cancelRequested），保留 transient protection；不允许 READY/自动重试。
+- create-new 同目录 temp、force journal parent / data / journal directory、仅 ATOMIC_MOVE、原 schema 严格再读回；取消或不确定提交后保留 temp 与当前目标，不假定回滚。固定模型首次安装 scope，不允许盲目覆盖、删除或恢复。严格 CAS 的跨实例并发保证依赖尚待接线的外部 exclusive lease，现有 legacy writer 并未变成 strict writer；设备文件系统支持仍需独立验证。
+- 四项真实 strict store API 的小型元数据测试：重开/CAS/拒绝 READY、取消保护及拒绝自动重试、duplicate/pin/foreign fail-closed、force 后取消保留原记录及 temp。CI 要求对应具名测试 XML，新增 lexical tripwire 禁止任何其他生产代码引用这三个 API。实际 Kotlin/Android CI 待本次提交，非真机证据。
+- 下一个代码增量：将上述 strict journal 和已验证的 package staging 置于同一个 scoped owner/lease 内，补充 verified staging → installed 的无覆盖原子迁移和中断判定，然后再实现独立确认与 activation。此次没有实际权重、安装、激活、推理、APK handoff 或真机操作；P6 CLOSED，历史限制全部不变。
+
+
+实际验证 HEAD `9af8da6160138c52f1031c6338732b69a028053c`：Android PR CI #3338 / 51912169421 / Fast job 160499741001 SUCCESS；日志实际输出 `COREQA_LOCAL_INSTALL_JOURNAL tests=4 existingSchema=true strictCAS=true activation=false actualWeights=false`、R19/R8 与暂存四项 marker。Quality #526 / 51912169418 SUCCESS、Cloud #171 / 51912169405 SUCCESS、Production #1939 SKIPPED，三条 QA APK gate SKIPPED；非真机证据。
+
+## A3 产品安装事务编排及未确认原子迁移
+
+- 新增唯一 data-only 编排 `CoreQaProductInstallTransaction`，复用原 quarantine 的稳定锁文件及 process/OS cooperative lease；从同一 exact raw pin 读取全产品 inventory，首次入口仅 Gemma 原有固定 quarantine leaf（无任意文件路径入口）。本增量未接产品 UI/worker/startup、未开放任何真实权限；语音包正式源接入仍独立待开发。
+- 严格首次安装：安全 private root（未来 Android adapter 必须核验）、既有 model-install-journal/models；拒绝所有既有 journal 或非空/未知模型结构，先写 REQUESTED、再 EXTRACT、再启动既有 ModelStorage 验证暂存。FILE_VERIFY 只在暂存成功后提交，持有同一个 lease 到迁移及回读结束。挂起或取消时尝试 CAS 写 INTERRUPTED；若日志提交不确定则保留 temp/原记录，拒绝自动恢复。原始 quarantine 不移动、不删除。
+- ModelStorage 的 `inspectLocalUnconfirmedModel` 检查精确 descriptor snapshot（原 codec、bounded、无 duplicate/unknown keys）、全文件 SHA/长度、所有目录/普通文件 exact whitelist；禁止现有 active/state temp、confirmed marker、重叠 staging/installed 或未知版本。新 `promoteLocalUnconfirmedModel` 仅在严格核验的 first-install staging + 空目标下 ATOMIC_MOVE，force 两侧目录，独立重复 readback。无 legacy promote/confirmGood 回退，无覆盖或删除；不防非合作同 UID writer 的 TOCTOU，Android filesystem 支持须独立真机验证。
+- 成功迁移后 journal 仍 FILE_VERIFY、无 confirmed marker/active pointer/READY；重新打开通过 source 与 journal/实际树 shape 区分 VERIFIED_STAGING / INSTALLED_UNCONFIRMED / REVIEW_REQUIRED。仅显式只读分类，不自动重试、回滚、恢复、确认、激活或推理。当前 scope 仅一个首次安装，多个模型共存的正式编排、可信 speech source 与升级/重试授权待下一增量。
+- 具名测试：完整 data-only 事务/重开/非法 marker、取消保留中断记录及源、core 原子迁移目标冲突与篡改拒绝（小型 fixture）。R19 lexical tripwire 仅放行新 owner 对上述严格接口的引用，仍拒绝全部其他生产调用；独立 CI XML 门禁。历史 R10–R18、CoreQA policy、Room17/version97、P6/M4B/P7B 限制未变。本机无 Kotlin/Gradle，待新 HEAD CI。实际安装、权重、激活、推理、APK 交付或真机执行均未发生。
+
+
+A3 统一编排实际测试 HEAD `c4978e4901221f1aafd4f6883815ae474efbf41f`：Android PR CI #3339 / 51957048313 / Fast job 160641627440 SUCCESS；实际日志 `COREQA_LOCAL_INSTALL_TRANSACTION tests=3 existingLease=true unconfirmedOnly=true activation=false actualWeights=false` 与前置 journal、R19/R8 marker 均存在。Quality #527 / 51957048301 SUCCESS，Cloud #172 / 51957048260 在本次核查时仍运行；Production #1940、三个 APK gate SKIPPED。非真机证据。
+
+## A3 确认、激活与 READY 磁盘事务基础
+
+- 在原 ModelStorage 中新增精确首次安装 confirmation 读回、marker 单独写入、pointer 单独写入。复用 legacy .confirmed-good 和 state/<modelId>.properties 字节契约，但不调用旧 confirmGood（它将两个步骤耦合）。对每个操作重新验证 exact pinned descriptor + 全文件 SHA/size + tree shape、唯一 model version、stage absent、temp absent、marker/pointer exact contents；不能覆盖已有指针/marker。
+- marker/pointer 采用同目录 CREATE_NEW temp、force、独立 bounded readback、ATOMIC_MOVE、force directory、再次 exact readback；任何不确定提交保留 temp 与数据，除合作 lease 外不能声称抗非合作同 UID TOCTOU；不做升级/rollback pointer。
+- 既有 journal schema v1 与 enum 不变；严格 API 按 FILE_VERIFY → RUNTIME_VALIDATE（未确认）→ ATOMIC_ACTIVATE（已确认、未指向）→ READY（marker/pointer exact）做 CAS。新增 API 必须对应既有 journal 的 sibling models root；正常 staging API 不能直接写 READY。实际 native CPU 验证必须由未来 A4 owner 提供独立可信结果，独立确认和激活授权必须在写入前取得；现阶段没有生产调用者，磁盘 READY 不等于运行时可用。
+- 读回恢复分类区分 validation pending、confirmed pending intent、activation pending、pointer pending READY、READY_DISK_MATCH 或 REVIEW_REQUIRED。任何损坏、marker/pointer 状态与日志不一致、abandoned temp 均拒绝，不自动修复、续跑、确认、激活或发布。当前 data-only owner 原 inspect 仍严格拒绝全部确认/激活状态，未接入新写入.
+- 两项具名小型 fixture 回归验证顺序、独立 marker/pointer、CAS、重开证据及取消后保留 marker temp；不使用真实权重或 native session。CI 要求具名 XML；R19 tripwire 只允许 storage 写 marker/pointer、journal 读磁盘并提交阶段，明确拒绝现有 product install owner、UI、startup、worker 等引用新增接口。真实 Kotlin 验证待新 HEAD CI。
+- 下一步 A4 实际专用 CPU 资源/owner 准入、隔离运行时验证 receipt、串行授权的确认/激活编排；B/C 非执行型接口可并行。多模型共存导入/安装、升级和明确恢复授权未完成。未修改 Room17/version97、Direct/Long、历史 Poison、P6、M4B 或 P7B NO-GO，无真实权重安装、激活、推理、APK handoff、真机执行。
+
+
+实际验证 HEAD `0c41b3dff9ba6765c95c3da86498733f17ed4f51`：Android PR CI #3340 / 51958405582 / Fast job 160645871468 SUCCESS，日志 `COREQA_LOCAL_CONFIRMATION tests=2 fixtureOnly=true runtimeAdmission=false productCaller=false actualWeights=false`、R19/R8 marker 均有。Quality #528 / 51958405535 SUCCESS；Cloud #173 / 51958405583 本次核查时运行中；Production #1941 与三个 APK gate SKIPPED。非设备证据。
+
+## A4 产品 CPU 资源准入与重型任务互斥（代码基础）
+
+- 新增 `CoreQaProductCpuAdmission`，复用原 exact raw pinned inventory、ModelEnvironment/compatibilityWith、AndroidLocalLlmResourceProbe、LocalLlmResourceGate、显式 CPU backend resolver 及现有 OfflineAiTaskAdmission 租约（扩展任务种类，不更改旧 SUMMARY/QA 语义）。无新引擎、数据库、模型目录。原 R18 host-only review 与 CoreQaPolicy deny 保持；未接入业务/工作线程/启动入口。
+- 产品请求仅包括 file ASR（单 ASR+VAD，依模型标点能力处理外部标点依赖）、diarization（VAD+segmentation+embedding）、结构化 Summary（固定 Gemma E2B + 0.18.0 + 冻结有效 CPU config）、单模型 validation。禁止 QA 路线和 GPU/AUTO fallback；冻结 Direct/Long 原 AUTO contract 和历史 CPU containment 保持不变，A4 仅接受经过原 containment 后的有效 CPU config，不生成/修改 schema。非 validation 需严格已验证 READY 或符合原 descriptor 的 verified builtin asset；validation 需 verified unconfirmed。当前证据来自未来 adapter 输入，不是持久日志、签名或 native receipt，必须独立构建真实证据链而不能拿普通布尔值给产品执行。
+- 明确要求 arm64 process/packaged ABI、版本97、现有 descriptor compatibility、Gemma exact runtime，历史 safety CLEAR、全部其他 owner IDLE、known thermal <= MODERATE、非系统 low-memory、可用内存阈值一致且满足基于所有选定模型的保守累加预算（模型字节+margin 或现有 manifest peak estimate 取大，再加系统低内存阈值；Gemma margin max(512MiB, half size)，speech max(128MiB, half size)）。private storage reserve max(128MiB, 最大单模型 10%)。以上为 provisional screening，不是实际 native PSS/KV cache 测量、资源 reservation 或正式设备最低配置。新 read-only Android probe 复用现有内存/thermal probe 与 app-private StatFs；架构只接受已知 64-bit ARM，packaged runtime 版本/ABI/owner 仍须独立核验。
+- 同一进程 exact-pin factory 共用单一逻辑 arbiter，先占现有 task lease，再刷新资源；ASR/diarization/summary/model-validation 互斥、不排队、不抢占、不自动切换。未开始 ownership attempt 才可取消释放；attempt 后仅显式确认 release 才可交还；uncertain release sticky poison 保持 owner，一律禁止后续任务，无 reset。这里的生命周期 bookkeeping/释放参数并非可靠 native evidence，未来专用 CPU adapter 必须从现有 engine-specific coordinator/实际 close 证据接入，不改变或清理历史 Poison；进程内互斥不等于跨进程设备锁。
+- 三项实际 pinned metadata 具名回归（无需实际 weights）：完整产品预算、依赖/故障拒绝/冻结 effective CPU；共享 owner/取消/uncertain release；两个 product factory 共享 process admission。CI 要求具名 XML；R19 lexical gate 拒绝其他全部生产代码引用新 policy/owner/Android probe，只允许此实现读取现有 exact pin。代码 no executionAllowed，实际 native receipt 和 A3 独立确认/激活未接线，B/C 尚未接业务。未改变 Room17/version97、manifest、P6/M4B/P7B、模型 channel 或 APK 条件。
+
+
+A4 实际验证 HEAD `14c949ca3506b61dadc5ac662e1da385318aa867`：Android PR CI #3341 / 51960040856 / Fast job 160650991334 SUCCESS，日志实际 `COREQA_PRODUCT_CPU_ADMISSION tests=3 pinnedMetadata=true sharedOwner=true nativeExecution=false` + R19/R8 marker。Quality #529 / 51960040858 SUCCESS、Cloud #174 / 51960040848 SUCCESS、Production #1942 与三个 APK gate SKIPPED。非设备证据。
+
+## A4/B/C：真实存储证据与产品任务依赖接入基础
+
+- 新增 `CoreQaProductModelEvidenceReader`：在原 quarantine cooperative metadata lease 内检查既有 private models/journal 根（不创建模型/日志目录、不修改记录），严格读取全 inventory 日志/已知目录名称，拒绝 orphan/unknown/temp/symlink/不完整状态；仅被检查模型的 full descriptor/file SHA 及控制文件与对应 journal 一致时，映射 VERIFIED_UNCONFIRMED（FILE_VERIFY 且安装未确认）或 VERIFIED_READY（READY 且 strict marker/pointer/tree 一致）。RUNTIME_VALIDATE/ATOMIC_ACTIVATE/INTERRUPTED 等状态不能派发真实任务。未建立第二套存储。其他未请求模型不宣称已逐字节验证。
+- BUILTIN/BUILTIN_WITH_OVERRIDE 仅在无该模型安装记录且布局安全时，以 pin 的唯一 builtinAssetPath+文件长度+SHA-256 重新读取，禁止缺失/不确定 override 静默 fallback。开放的是编译期代码接口，实际 asset/文件读取及设备验证未执行。
+- 新增 storage-backed `reserveProductCpuTaskFromStorage`：先取得 A4 既有唯一逻辑租约再核验模型，替换 caller-provided evidence 并刷新资源；失败释放未开始的 reservation；无 native 执行能力，storage cooperative lease 在此 review 回调后结束，因此真实 runtime owner 仍需在打开模型前重新核验并持有既有 model use lease/安装互斥，独立 CPU 执行、真实释放凭证和授权待接入。旧 metadata-only review 仍只作 policy 代码，不能用作真实执行权限。
+- B 复用 `LocalSpeechSettings` 的既定 preferredModelIds 与 Stage8/9 IDs，抽取原生产 TranscriptionCoordinator 的 external punctuation 规则为共享 helper（FAST 外部标点；HIGH_QUALITY SenseVoice ITN off 外部标点；ITN on / FunASR 不额外要求外部标点；旧 coordinator 仍只在 HIGH_QUALITY 计算其原 externalPunctuationRequired）。新增 B 依赖 plan 生成真实 VAD+FAST/高质量 ASR+按需标点、固定 CAM++/Pyannote/VAD diarization 请求；不重写 ASR pipeline、Room、timeline 或既有 settings。实际 storage-backed ASR 必须携带该选择 plan。C 接受原 frozen runner effective config 形成 Gemma summary request，未触碰 Direct/Long schema/prompt/runner 或 P7B 问答。
+- 两项 product evidence fixture 回归（unconfirmed→READY 的真实磁盘/日志接口，指针未READY拒绝、SHA 损坏、builtin exact asset/未知 override 拒绝）及两项真实 pin 元数据回归（FAST/ITN/FunASR/CAM++/effective config、伪造 readiness 拒绝且 unused lease 释放）。CI 具名 XML 证据待测；R19 只放行 evidence reader 的现有 journal read/inspect，不开放任何写入、main/app/worker/startup/actual validation/inference调用。实际 weights、安装、多模型 importer/安装、激活、CPU inference、APK handoff、真机操作均未发生，Room17/version97 与所有历史门禁保持。
+
+
+A4/B/C 存储证据实际验证 HEAD `f8e6aeebe5b372b211c80d90d305c9cd7fc7b4ac`：Android PR CI #3342 / 51963425327 / Fast job 160661657115 SUCCESS，实际日志 `COREQA_PRODUCT_MODEL_EVIDENCE tests=4 existingStorage=true existingSpeechRules=true execution=false`，R8 compile-only/no publish/device，三个 APK gate SKIPPED；Quality #530 / 51963425339 SUCCESS。Cloud #175 / 51963425395 上次核查仍运行，不能视为已完成；Production #1943 SKIPPED。
+
+## A4：跨线程存储/模型使用保护与任务生命周期
+
+- 复用现有 CoreQA quarantine stable file lock 与 process transaction flag，新增非线程绑定的显式长租约：持有整个 protected task 生命周期，协调其他现有 quarantine/journal 操作，不在协程切换期间持有 JVM monitor。获取操作仍需非 UI 线程，拒绝并发、无等待抢占。所有实际读取仍受独立授权；无实际模型操作。
+- 在长租约内重新核验 exact pinned journal/model tree 或 builtin bytes，再按精确 model ID/version/revision 取得现有 ModelUseRegistry 的 use leases；不返回模型路径或 native handle。复用 arbiter 内的 registry，未接入旧生产/QA runtime owner，不能声称覆盖不合作进程/同 UID 文件操作，也不替换历史 Poison。
+- Protected task 先取得单一重型任务 ownership，再核验与观察资源；record attempt 前在保护仍持有时刷新资源。未开始的 explicit cancellation 可释放；attempt 后要求独立真实 release receipt，uncertain 则 sticky poison，保留保护对象与 ownership，无重置、强制释放或自动 fallback。当前布尔参数仅是 code-only bookkeeping，不是 native receipt；所有 production app/worker/entry 调用仍被 lexical guard 拒绝。
+- 两项具名 JVM 回归覆盖真实 fixture 文件锁跨线程、精确版本 use lease、并发拒绝与确认释放，以及隔离 fixture scope 的不确定 release retention；不接触真实权重，不重置全局 poison。新的 XML marker 与 lexical boundary mutation 测试待新 HEAD CI；不属于 P6/真机证据。后续需要串行接入真实引擎释放证明、共享资源观察与授权链；B/C 开发可复用此保护接口但不得开放实际执行。Room17/version97、Direct/Long、P6、M4B、P7B NO-GO 和 APK 条件不变。
+
+A4 protected-task 实际验证 HEAD `e4cd553a4390d4d66ee79d287298f966cca00e49`：Android PR CI #3343 / 51966526254 / Fast job 160671444812 SUCCESS，实际日志 `COREQA_PRODUCT_PROTECTED_LEASE tests=2 crossThread=true stickyUncertainty=true execution=false`、R8 compile-only/no publish/device；三个 APK gate SKIPPED。Quality #531 / 51966526313 SUCCESS；Cloud #176 / 51966526255 核验时运行中；Production #1944 SKIPPED。上轮 Cloud #175 后续已 SUCCESS。非真机证据。
+
+## A/B：受控语音本地包导入、首装多模型共存
+
+- 延伸既有 CoreQaProductInstallTransaction，不建立新引擎、数据库、模型存储或缓存。正式 factory 仅接受 CoreQA application context、exact raw pinned inventory 的非 LLM 可管理语音 descriptor；根路径从现有 app.noBackupFilesDir 与 app.cacheDir 派生。Gemma 仍沿既有单一 quarantine leaf，不使用新语音入口。
+- 两个独立显式 API：importLocalSpeechPackage 仅读取由未来独立授权适配器提供的本地 stream，使用原 cacheDir/model-packages 和既有 modelInstallPackagePartName；先检查空间及当前稳定模型布局，CREATE_NEW 同目录 temp，长度/SHA-256、force、readback、ATOMIC_MOVE、force、再读回；失败残留不覆盖、不自动清理/续传。installUnconfirmedLocalSpeechPackage 仅接 exact 已发布 part 且无遗留 temp，重新验证长度/SHA-256，再调用既有持久化日志与原子迁移。导入不是安装授权，两者均未接入产品入口。
+- 既有 noBackupFilesDir/models 与 model-install-journal 接受不同 exact model ID 的稳定 FILE_VERIFY installed-unconfirmed 或 READY strict disk match 共存；每次新首装前在同一 cooperative lease 严格检查已存在记录/完整模型 tree/控制文件，拒绝重复同 ID、未知根、abandoned stage、相关残留 temp、过渡/INTERRUPTED journal。既有记录不写、不清理，无版本升级或 rollback pointer。新安装仅到 FILE_VERIFY + installed-unconfirmed，绝不 READY。
+- 同样可按模型单独检查未确认状态；已有其它模型不会再导致 single() 拒绝，有冲突则 REVIEW_REQUIRED。缓存可被系统回收，缓存缺失/错误不删除、修复或重新安装持久模型；没有自动重导入路径。该方案当前仅是合作式锁和代码级 first-install 路径，非设备文件系统原子性或存储性能证明。严格重新哈希全部已有模型可能较慢，后续需真机独立评估；无模型权重、实际安装、确认激活、推理或设备运行。
+- 两项具名 tiny fixture JVM 回归涵盖导入与安装分离、缓存路径、双模型共存、已有模型/日志保护、取消/错误 SHA/temp/未知目录及缓存缺失；CI XML 检查待新 HEAD。R19 lexical gate 仅允许现有 owner 读 confirmation journal，不允许写确认/激活或新增 app/worker/startup 调用。保持 Room17/version97、Direct/Long、历史 Poison、M4B、P6、P7B NO-GO、无云 fallback 及 APK 门禁。未来真实本地 SAF 来源选择、用户逐项授权、恢复流程与 B/C 运行时 owner 尚未接通。

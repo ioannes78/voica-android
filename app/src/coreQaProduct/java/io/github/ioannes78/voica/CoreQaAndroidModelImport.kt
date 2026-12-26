@@ -1,0 +1,101 @@
+package io.github.ioannes78.voica
+
+import android.app.Application
+import android.net.Uri
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import android.system.Os
+import android.system.OsConstants
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+/** No provider open, URI persistence, download, extraction or native runtime until a deliberate stage action. */
+internal class CoreQaAndroidModelImportBackend(application: Application) : CoreQaModelImportBackend {
+    private val catalog = CoreQaPinnedModelCatalog.read(
+        application.assets.open(CoreQaPinnedModelCatalog.ASSET_NAME),
+    )
+    private val quarantine = CoreQaPinnedModelQuarantine(
+        application.packageName, application.noBackupFilesDir, catalog,
+    )
+
+    override fun inspect() = quarantine.inspect()
+    override fun stage(source: CoreQaModelImportSource, cancellation: CoreQaImportCancellation,
+        progress: (Long, Long) -> Unit): CoreQaQuarantineReceipt =
+        quarantine.stage({ source.open(cancellation) }, cancellation::check, progress)
+    override fun discard() = quarantine.discard()
+}
+
+/**
+ * Single-use read-only local document. Provider metadata is only an early reject,
+ * not provenance or integrity proof. The R6 writer verifies the actual bytes.
+ */
+internal class CoreQaAndroidLocalModelSource(
+    private val application: Application,
+    private val uri: Uri,
+    private val scope: CoroutineScope,
+) : CoreQaModelImportSource {
+    private val used = AtomicBoolean(false)
+
+    override fun open(cancellation: CoreQaImportCancellation): InputStream {
+        check(used.compareAndSet(false, true)) { "CoreQA source already consumed" }
+        cancellation.check()
+        check(CoreQaPolicy.allowsModelDocument(application.packageName, uri.scheme, uri.authority) &&
+            DocumentsContract.isDocumentUri(application, uri)) { "CoreQA local document required" }
+        val resolver = application.contentResolver
+        val signal = CancellationSignal()
+        val opened = AtomicReference<InputStream?>(null)
+        val registration = cancellation.attachCancellation {
+            // Binder cancellation and descriptor closure must never happen on Main.
+            scope.launch(Dispatchers.IO) {
+                runCatching { signal.cancel() }
+                runCatching { opened.get()?.close() }
+            }
+        }
+        try {
+            cancellation.check()
+            val projection = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+            val cursor = checkNotNull(resolver.query(uri, projection, null, null, null, signal))
+            cursor.use {
+                check(it.moveToFirst()) { "CoreQA document metadata missing" }
+                val nameIndex = it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)
+                val sizeIndex = it.getColumnIndexOrThrow(OpenableColumns.SIZE)
+                check(!it.isNull(nameIndex) && it.getString(nameIndex) == "gemma-4-E2B-it.litertlm")
+                check(!it.isNull(sizeIndex) && it.getLong(sizeIndex) == CoreQaPolicy.GEMMA_BYTES)
+            }
+            cancellation.check()
+            val descriptor = checkNotNull(resolver.openFileDescriptor(uri, "r", signal))
+            try {
+                val stat = Os.fstat(descriptor.fileDescriptor)
+                check(OsConstants.S_ISREG(stat.st_mode) && stat.st_size == CoreQaPolicy.GEMMA_BYTES) {
+                    "CoreQA requires a regular local file of exact pinned length"
+                }
+                val stream = object : FilterInputStream(ParcelFileDescriptor.AutoCloseInputStream(descriptor)) {
+                    private val closed = AtomicBoolean(false)
+                    override fun close() {
+                        if (closed.compareAndSet(false, true)) {
+                            try { super.close() } finally { registration.close() }
+                        }
+                    }
+                }
+                opened.set(stream)
+                cancellation.check()
+                return stream
+            } catch (error: Throwable) {
+                val stream = opened.get()
+                if (stream != null) runCatching { stream.close() }
+                else runCatching { descriptor.close() }
+                throw error
+            }
+        } catch (error: Throwable) {
+            registration.close()
+            throw error
+        }
+    }
+}

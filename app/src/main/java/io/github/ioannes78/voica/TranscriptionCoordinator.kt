@@ -597,15 +597,9 @@ class TranscriptionCoordinator(
             }
         }
 
-        val externalPunctuationRequired =
-            when (secondPassSelection?.descriptor?.modelId) {
-                Stage13AOfflineModelIds.SENSEVOICE ->
-                    !settings.senseVoice.useInverseTextNormalization
-                Stage13AOfflineModelIds.FUNASR_NANO,
-                Stage13AOfflineModelIds.QWEN3_ASR,
-                -> false
-                else -> false
-            }
+        val externalPunctuationRequired = mode == TranscriptionMode.HIGH_QUALITY && fileAsrNeedsExternalPunctuation(
+            mode, secondPassSelection?.descriptor?.modelId, settings.senseVoice.useInverseTextNormalization,
+        )
 
         val missing =
             buildList {

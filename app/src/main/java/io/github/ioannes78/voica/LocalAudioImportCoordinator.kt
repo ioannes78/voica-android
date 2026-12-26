@@ -62,6 +62,7 @@ class LocalAudioImportCoordinator(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
+    private val applicationId = context.applicationContext.packageName
     private val resolver = context.applicationContext.contentResolver
     private val serial = Mutex()
     private val stagingDir = File(recordingsRoot, "import-staging")
@@ -91,7 +92,13 @@ class LocalAudioImportCoordinator(
         uri: Uri,
         allowDuplicate: Boolean,
     ): LocalAudioImportOutcome {
+        if (!CoreQaPolicy.allowsImportProvider(applicationId, uri.scheme, uri.authority)) {
+            return LocalAudioImportOutcome.Failed(null, "CoreQA 仅接受本地系统文件提供方")
+        }
         val metadata = readMetadata(uri)
+        if (metadata.sizeBytes?.let { !CoreQaPolicy.allowsImportSize(applicationId, it) } == true) {
+            return LocalAudioImportOutcome.Failed(metadata.displayName, "CoreQA 测试文件超过 64 MiB")
+        }
         val originalFilename = sanitizeMetadataName(
             metadata.displayName ?: "audio-${nowMs()}",
         )
@@ -230,6 +237,9 @@ class LocalAudioImportCoordinator(
                     val read = source.read(buffer)
                     if (read < 0) break
                     if (read == 0) continue
+                    check(CoreQaPolicy.allowsImportSize(applicationId, total + read)) {
+                        "CoreQA 测试文件超过 64 MiB"
+                    }
                     output.write(buffer, 0, read)
                     digest.update(buffer, 0, read)
                     total += read
@@ -265,6 +275,7 @@ class LocalAudioImportCoordinator(
             if (read <= 0) byteArrayOf() else buffer.copyOf(read)
         }
         val detected = AudioContainerDetector.detect(prefix)
+        if (!CoreQaPolicy.allowsImportContainer(applicationId, detected == AudioContainerKind.WAV)) return null
 
         if (detected == AudioContainerKind.WAV) {
             val wav = WavPcmParser.parse(file)

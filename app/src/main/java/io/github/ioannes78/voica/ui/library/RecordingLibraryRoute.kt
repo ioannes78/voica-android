@@ -24,6 +24,7 @@ fun RecordingLibraryRoute(
     viewModel: RecordingLibraryViewModel,
     onOpenRecording: (String) -> Unit,
     onOpenUnifiedSearch: () -> Unit,
+    localLibraryOnly: Boolean = false,
 ) {
     val state by viewModel.uiState.collectAsState()
     val exportInProgress by viewModel.exportInProgress.collectAsState()
@@ -38,7 +39,7 @@ fun RecordingLibraryRoute(
         }
 
     LaunchedEffect(Unit) {
-        if (SearchReturnRuntime.consumePendingReturn()) {
+        if (!localLibraryOnly && SearchReturnRuntime.consumePendingReturn()) {
             onOpenUnifiedSearch()
         }
     }
@@ -48,7 +49,7 @@ fun RecordingLibraryRoute(
     // unified search instead of leaving the user in the legacy recording-only filter surface.
     LaunchedEffect(state.query) {
         val query = state.query.trim()
-        if (query.isNotEmpty()) {
+        if (!localLibraryOnly && query.isNotEmpty()) {
             delay(450L)
             if (viewModel.uiState.value.query.trim() == query) {
                 SearchReturnRuntime.requestSearchLaunch(query)
@@ -70,11 +71,8 @@ fun RecordingLibraryRoute(
             state = state,
             onImportAudio = {
                 importLauncher.launch(
-                    arrayOf(
-                        "audio/*",
-                        "application/ogg",
-                        "application/octet-stream",
-                    ),
+                    if (localLibraryOnly) arrayOf("audio/wav", "audio/x-wav", "audio/wave")
+                    else arrayOf("audio/*", "application/ogg", "application/octet-stream"),
                 )
             },
             onCancelImport = viewModel::cancelImport,
@@ -83,7 +81,7 @@ fun RecordingLibraryRoute(
             onQueryChange = viewModel::setQuery,
             onOpenUnifiedSearch = {
                 val query = state.query.trim()
-                if (query.isNotEmpty()) {
+                if (!localLibraryOnly && query.isNotEmpty()) {
                     SearchReturnRuntime.requestSearchLaunch(query)
                     viewModel.setQuery("")
                 }
@@ -111,7 +109,7 @@ fun RecordingLibraryRoute(
             onExportSelected = {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     viewModel.exportSelectedToDownloads()
-                } else {
+                } else if (!localLibraryOnly) {
                     exportTreeLauncher.launch(null)
                 }
             },

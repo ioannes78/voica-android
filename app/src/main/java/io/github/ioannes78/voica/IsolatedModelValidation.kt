@@ -10,6 +10,10 @@ import android.content.ServiceConnection
 import android.os.Binder
 import android.os.IBinder
 import android.os.SystemClock
+import io.github.ioannes78.voica.localllm.LiteRtLmModelCandidateValidator
+import io.github.ioannes78.voica.localllm.LiteRtLmModelValidationException
+import io.github.ioannes78.voica.localllm.LiteRtLmModelValidationStage
+import io.github.ioannes78.voica.localllm.LiteRtLmRuntimeContract
 import io.github.ioannes78.voica.model.ModelCandidateValidator
 import io.github.ioannes78.voica.model.ModelDescriptor
 import io.github.ioannes78.voica.model.ModelStorage
@@ -49,6 +53,9 @@ internal class AndroidIsolatedModelCandidateValidator(
         descriptor: ModelDescriptor,
         installedDirectory: File,
     ) {
+        check(CoreQaPolicy.allowsNativeModelValidation(application.packageName)) {
+            CoreQaPolicy.EXECUTION_DENIED
+        }
         validationMutex.withLock {
             require(installedDirectory.isDirectory) {
                 "STATIC_VALIDATION_FAILED · 模型安装目录不存在"
@@ -178,7 +185,8 @@ class IsolatedModelValidationService : Service() {
     private val binder = Binder()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    override fun onBind(intent: Intent?): IBinder {
+    override fun onBind(intent: Intent?): IBinder? {
+        if (!CoreQaPolicy.allowsNativeModelValidation(packageName)) return null
         val request = ValidationRequest.fromIntent(intent)
         scope.launch {
             validate(request)
@@ -218,6 +226,15 @@ class IsolatedModelValidationService : Service() {
                     status = IsolatedModelValidationStatus.OUT_OF_MEMORY,
                     message = oom.message ?: "模型加载或推理时内存不足",
                 )
+            } catch (error: LiteRtLmModelValidationException) {
+                ValidationResult(
+                    status =
+                        when (error.stage) {
+                            LiteRtLmModelValidationStage.NATIVE_INIT ->
+                                IsolatedModelValidationStatus.NATIVE_INIT_FAILED
+                        },
+                    message = error.cause?.message ?: error.message.orEmpty(),
+                )
             } catch (error: SherpaModelValidationException) {
                 ValidationResult(
                     status =
@@ -244,10 +261,10 @@ class IsolatedModelValidationService : Service() {
 }
 
 private fun modelCandidateValidatorFor(descriptor: ModelDescriptor): ModelCandidateValidator =
-    if (descriptor.runtimeId == Stage16BCandidateRuntimes.FSMN_VAD_ID) {
-        createFsmnValidator()
-    } else {
-        SherpaModelCandidateValidator()
+    when (descriptor.runtimeId) {
+        LiteRtLmRuntimeContract.RUNTIME_ID -> LiteRtLmModelCandidateValidator()
+        Stage16BCandidateRuntimes.FSMN_VAD_ID -> createFsmnValidator()
+        else -> SherpaModelCandidateValidator()
     }
 
 private fun createFsmnValidator(): ModelCandidateValidator {
