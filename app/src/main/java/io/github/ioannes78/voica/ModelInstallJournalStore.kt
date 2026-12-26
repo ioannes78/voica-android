@@ -243,10 +243,11 @@ class ModelInstallJournalStore(
         check(inventory.all { (id, snapshot) -> id == snapshot.descriptor.modelId && localOperationId(id).isNotEmpty() })
         check(requestedRoot == root && Files.isDirectory(root.toPath(), NOFOLLOW_LINKS) &&
             root.toPath().toRealPath() == root.toPath()) { "unsafe local journal directory" }
+        val allowedNames = inventory.keys.mapTo(hashSetOf()) { localOperationId(it) + JOURNAL_SUFFIX }
         val records = mutableListOf<ModelInstallJournalRecord>()
         Files.newDirectoryStream(root.toPath()).use { entries ->
             for (entry in entries) {
-                check(records.size < inventory.size && entry.fileName.toString().endsWith(JOURNAL_SUFFIX))
+                check(records.size < inventory.size && entry.fileName.toString() in allowedNames)
                 check(Files.isRegularFile(entry, NOFOLLOW_LINKS) && Files.size(entry) in 1L..LOCAL_MAX_BYTES.toLong())
                 val raw = ByteArrayOutputStream()
                 Files.newInputStream(entry, READ, NOFOLLOW_LINKS).use { input ->
