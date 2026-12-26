@@ -78,7 +78,8 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
             for name in ("CoreQaProductCpuAdmission", "CoreQaProductHeavyArbiter", "fromPinnedProductCpuManifest",
                          "forPinnedProductCpuTest", "reviewProductCpuBudget", "reserveProductCpuTask",
                          "recordProductCpuOwnershipAttempt", "releaseUnusedProductCpuTask", "finishProductCpuTask",
-                         "readProductCpuDeviceResources"):
+                         "readProductCpuDeviceResources", "CoreQaProtectedCpuTask", "reserveProtectedProductCpuTask",
+                         "recordProtectedCpuOwnershipAttempt", "cancelUnusedProtectedCpuTask", "completeProtectedCpuTask"):
                 mutated = dict(self.sources)
                 mutated[path] = mutated.get(path, "") + f"\nfun bypass() = {name}()"
                 with self.assertRaises(AssertionError):
@@ -88,7 +89,9 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
         for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.LOCAL_OWNER, boundary.MAIN + "Injected.kt"):
             for name in ("CoreQaProductModelEvidenceReader", "withVerifiedProductModelEvidence",
                          "buildProductFileAsrRequest", "buildProductDiarizationRequest",
-                         "buildProductSummaryRequest", "reserveProductCpuTaskFromStorage"):
+                         "buildProductSummaryRequest", "reserveProductCpuTaskFromStorage", "CoreQaProtectedModelUse",
+                         "acquireVerifiedProductModelUse", "CoreQaProductStorageLease", "acquireProductModelStorageLease",
+                         "CoreQaProductStorageReleaseUnconfirmed"):
                 mutated = dict(self.sources)
                 mutated[path] = mutated.get(path, "") + f"\nfun bypass() = {name}()"
                 with self.assertRaises(AssertionError):

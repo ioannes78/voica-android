@@ -3,6 +3,8 @@ package io.github.ioannes78.voica
 import io.github.ioannes78.voica.model.ModelDescriptorSnapshot
 import io.github.ioannes78.voica.model.ModelSourceType
 import io.github.ioannes78.voica.model.ModelStorage
+import io.github.ioannes78.voica.model.ModelUseRegistry
+import io.github.ioannes78.voica.model.ModelLease
 import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
@@ -35,6 +37,47 @@ internal class CoreQaProductModelEvidenceReader(
         checkCancelled: () -> Unit,
         consume: (Map<String, CoreQaRuntimeModelEvidence>) -> T,
     ): T = lease.withMetadataLease { base, presence ->
+        consume(inspectProductModelEvidenceLocked(base, presence, modelIds, openBuiltinAsset, checkCancelled))
+    }
+
+    /** Verify once while holding the same non-thread-affine storage lock, then
+     * acquire the existing per-version use leases before returning the scope. */
+    internal fun acquireVerifiedProductModelUse(
+        modelIds: List<String>,
+        openBuiltinAsset: (String) -> InputStream,
+        checkCancelled: () -> Unit,
+        registry: ModelUseRegistry,
+    ): CoreQaProtectedModelUse {
+        val storageLease = lease.acquireProductModelStorageLease(checkCancelled)
+        val leases = mutableListOf<ModelLease>()
+        try {
+            val evidence = inspectProductModelEvidenceLocked(storageLease.base, storageLease.presence,
+                modelIds, openBuiltinAsset, checkCancelled)
+            for (id in modelIds) {
+                checkCancelled()
+                val descriptor = requireNotNull(inventory[id]).descriptor
+                leases.add(registry.acquire(id, descriptor.version, descriptor.revision))
+            }
+            checkCancelled()
+            return CoreQaProtectedModelUse(storageLease, leases.toList(), evidence)
+        } catch (failure: Throwable) {
+            try {
+                leases.asReversed().forEach { it.close() }
+                storageLease.close()
+            } catch (closeFailure: Throwable) {
+                throw CoreQaProductStorageReleaseUnconfirmed(closeFailure).also { it.addSuppressed(failure) }
+            }
+            throw failure
+        }
+    }
+
+    private fun inspectProductModelEvidenceLocked(
+        base: Path,
+        presence: CoreQaQuarantinePresence,
+        modelIds: List<String>,
+        openBuiltinAsset: (String) -> InputStream,
+        checkCancelled: () -> Unit,
+    ): Map<String, CoreQaRuntimeModelEvidence> {
         checkCancelled()
         check(presence != CoreQaQuarantinePresence.UNSAFE_ENTRY)
         check(modelIds.isNotEmpty() && modelIds.size == modelIds.toSet().size)
@@ -84,7 +127,7 @@ internal class CoreQaProductModelEvidenceReader(
             }
         }
         checkCancelled()
-        consume(evidence.toMap())
+        return evidence.toMap()
     }
 
     private fun requireDirectory(path: Path) {
@@ -129,5 +172,31 @@ internal class CoreQaProductModelEvidenceReader(
         }
         check(digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == file.sha256.lowercase())
         checkCancelled()
+    }
+}
+
+
+/** No model path or runnable handle. Release only through the protected task
+ * lifecycle; a native uncertain release retains this scope, not merely a flag. */
+internal class CoreQaProtectedModelUse internal constructor(
+    private val storageLease: CoreQaProductStorageLease,
+    private val modelLeases: List<ModelLease>,
+    internal val evidence: Map<String, CoreQaRuntimeModelEvidence>,
+) : AutoCloseable {
+    private var closed = false
+    private var uncertain = false
+
+    @Synchronized
+    override fun close() {
+        if (closed) return
+        check(!uncertain) { "CoreQA model use release unconfirmed" }
+        try {
+            modelLeases.asReversed().forEach { it.close() }
+            storageLease.close()
+            closed = true
+        } catch (failure: Throwable) {
+            uncertain = true
+            throw CoreQaProductStorageReleaseUnconfirmed(failure)
+        }
     }
 }

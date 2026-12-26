@@ -4,6 +4,7 @@ import java.io.File
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.channels.FileLock
 import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -28,6 +29,32 @@ internal data class CoreQaQuarantineReceipt(val bytes: Long, val sha256: String)
 
 /** Readback evidence under the current lease; never a durable receipt or activation. */
 internal enum class CoreQaQuarantineIntegrity { ABSENT, VERIFIED_DATA_ONLY, INVALID_OR_UNREADABLE }
+
+/** Cooperative storage lock spanning coroutine/thread switches. No native permission. */
+internal class CoreQaProductStorageLease internal constructor(
+    internal val base: Path,
+    internal val presence: CoreQaQuarantinePresence,
+    private val release: () -> Unit,
+) : AutoCloseable {
+    private var completed = false
+    private var uncertain = false
+
+    @Synchronized
+    override fun close() {
+        if (completed) return
+        check(!uncertain) { "CoreQA storage release was not confirmed" }
+        try {
+            release()
+            completed = true
+        } catch (failure: Throwable) {
+            uncertain = true
+            throw CoreQaProductStorageReleaseUnconfirmed(failure)
+        }
+    }
+}
+
+internal class CoreQaProductStorageReleaseUnconfirmed(cause: Throwable) :
+    IllegalStateException("CoreQA storage release unconfirmed", cause)
 
 /**
  * CoreQA data-only quarantine foundation. R7 has a compile-only foreground adapter.
@@ -230,7 +257,56 @@ internal class CoreQaQuarantineWriter(
      * No blocking OS lock wait, no truncating open, no fallback on unsupported FS.
      * An absent lock is allowed only for read-only legacy inspection.
      */
-    private fun <T> withFileLease(base: Path, create: Boolean, block: () -> T): T {
+    private fun <T> withFileLease(base: Path, create: Boolean, block: () -> T): T =
+        acquireQuarantineFileLease(base, create).use { block() }
+
+    /**
+     * The same process exclusion and same stable OS lock as all existing
+     * quarantine operations. Unlike a synchronized block, this lease may
+     * survive a thread switch. Explicit acquisition only, no native owner.
+     */
+    internal fun acquireProductModelStorageLease(checkCancelled: () -> Unit): CoreQaProductStorageLease =
+        synchronized(processLock) {
+            checkCancelled()
+            check(!transactionActive) { "CoreQA quarantine transaction already active" }
+            transactionActive = true
+            var held: QuarantineFileLease? = null
+            try {
+                val base = privateBase()
+                held = acquireQuarantineFileLease(base, create = true)
+                val presence = inspectLocked(base)
+                check(presence != CoreQaQuarantinePresence.UNSAFE_ENTRY)
+                checkCancelled()
+                val stable = checkNotNull(held)
+                CoreQaProductStorageLease(base, presence) {
+                    synchronized(processLock) {
+                        // No reset if the OS release is uncertain.
+                        stable.close()
+                        transactionActive = false
+                    }
+                }
+            } catch (failure: Throwable) {
+                try {
+                    held?.close()
+                } catch (closeFailure: Throwable) {
+                    throw CoreQaProductStorageReleaseUnconfirmed(closeFailure).also { it.addSuppressed(failure) }
+                }
+                if (failure is CoreQaProductStorageReleaseUnconfirmed) throw failure
+                transactionActive = false
+                throw failure
+            }
+        }
+
+    private class QuarantineFileLease(
+        private val channel: FileChannel,
+        private val lock: FileLock,
+    ) : AutoCloseable {
+        override fun close() {
+            channel.use { lock.close() }
+        }
+    }
+
+    private fun acquireQuarantineFileLease(base: Path, create: Boolean): QuarantineFileLease {
         val lockPath = base.resolve(LOCK_NAME)
         if (Files.exists(lockPath, NOFOLLOW_LINKS)) {
             check(Files.isRegularFile(lockPath, NOFOLLOW_LINKS) &&
@@ -240,17 +316,23 @@ internal class CoreQaQuarantineWriter(
         }
         val options = if (create) arrayOf<OpenOption>(CREATE, WRITE, NOFOLLOW_LINKS)
             else arrayOf<OpenOption>(WRITE, NOFOLLOW_LINKS)
-        return FileChannel.open(lockPath, *options).use { channel ->
+        val channel = FileChannel.open(lockPath, *options)
+        try {
             check(Files.isRegularFile(lockPath, NOFOLLOW_LINKS) &&
                 channel.size() == 0L) { "CoreQA unsafe quarantine lock" }
-            val lease = try {
+            val lock = try {
                 channel.tryLock()
             } catch (busy: OverlappingFileLockException) {
                 throw IllegalStateException("CoreQA quarantine lock busy", busy)
             }
-            checkNotNull(lease) { "CoreQA quarantine lock busy" }.use {
-                block()
+            return QuarantineFileLease(channel, checkNotNull(lock) { "CoreQA quarantine lock busy" })
+        } catch (failure: Throwable) {
+            try {
+                channel.close()
+            } catch (closeFailure: Throwable) {
+                throw CoreQaProductStorageReleaseUnconfirmed(closeFailure).also { it.addSuppressed(failure) }
             }
+            throw failure
         }
     }
 

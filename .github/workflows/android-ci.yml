@@ -284,6 +284,11 @@ jobs:
           assert evidence_expected <= local_journal_cases.keys(), "product model evidence coverage missing"
           assert all(local_journal_cases[name].find(k) is None for name in evidence_expected for k in ("skipped","failure","error"))
           print("COREQA_PRODUCT_MODEL_EVIDENCE tests=4 existingStorage=true existingSpeechRules=true execution=false")
+          protected_expected = {"protectedProductModelUseSpansThreadsAndReleasesExactVersion",
+                                "protectedProductUncertainReleaseRetainsUsageAndDeniesAnyNewOwner"}
+          assert protected_expected <= local_journal_cases.keys(), "protected product lease coverage missing"
+          assert all(local_journal_cases[name].find(k) is None for name in protected_expected for k in ("skipped","failure","error"))
+          print("COREQA_PRODUCT_PROTECTED_LEASE tests=2 crossThread=true stickyUncertainty=true execution=false")
           quarantine = Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaModelQuarantineTest.xml")
           qroot = ET.parse(quarantine).getroot()
           expected = {

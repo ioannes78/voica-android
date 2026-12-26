@@ -12,7 +12,10 @@ import io.github.ioannes78.voica.model.ModelSourceType
 import io.github.ioannes78.voica.model.RedistributionPolicy
 import io.github.ioannes78.voica.model.modelInstallPackagePartName
 import io.github.ioannes78.voica.model.modelInstallStagingDirectoryName
+import io.github.ioannes78.voica.model.ModelUseRegistry
 import java.nio.file.Files
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -372,6 +375,72 @@ class ModelInstallJournalStoreTest {
             reader.withVerifiedProductModelEvidence(listOf(builtin.descriptor.modelId),
                 { error("unresolved override must deny before asset open") }, {}) { it }
         }
+    }
+
+    @Test
+    fun protectedProductModelUseSpansThreadsAndReleasesExactVersion() {
+        val candidate = localProductFixture()
+        CoreQaProductInstallTransaction.forLocalProductTestFixture(root, candidate).installUnconfirmedLocalProduct {}
+        val model = candidate.descriptor
+        val reader = CoreQaProductModelEvidenceReader(mapOf(model.modelId to candidate), root)
+        val arbiter = CoreQaProductHeavyArbiter()
+        val request = CoreQaProductCpuRequest(CoreQaCpuTask.MODEL_VALIDATION, "fixture", listOf(model.modelId))
+        val reservation = checkNotNull(arbiter.reserve(request))
+        val protection = reader.acquireVerifiedProductModelUse(request.modelIds, { error("managed model") }, {},
+            arbiter.modelUseRegistry)
+        arbiter.attachProtection(reservation, protection)
+        val scope = CoreQaProtectedCpuTask(arbiter, reservation, protection)
+        val writer = CoreQaQuarantineWriter(root, checkNotNull(model.downloadSizeBytes), checkNotNull(model.packageSha256))
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            assertTrue(arbiter.modelUseRegistry.isInUse(model.modelId, model.version, model.revision))
+            assertFalse(scope.executionAllowed)
+            assertNull(arbiter.reserve(request))
+            assertEquals(CoreQaQuarantinePresence.UNSAFE_ENTRY,
+                pool.submit<CoreQaQuarantinePresence> { writer.inspect() }.get(5, TimeUnit.SECONDS))
+            assertTrue(pool.submit<Boolean> {
+                runCatching { reader.acquireVerifiedProductModelUse(request.modelIds,
+                    { error("managed model") }, {}, ModelUseRegistry()).close() }.isFailure
+            }.get(5, TimeUnit.SECONDS))
+            pool.submit {
+                scope.recordAttempt { fixed, evidence ->
+                    assertEquals(request, fixed)
+                    assertEquals(CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED, evidence.getValue(model.modelId))
+                }
+            }.get(5, TimeUnit.SECONDS)
+            assertFalse(scope.cancelUnused())
+            assertTrue(pool.submit<Boolean> { scope.complete(true) }.get(5, TimeUnit.SECONDS))
+            assertFalse(arbiter.modelUseRegistry.isInUse(model.modelId, model.version, model.revision))
+            assertEquals(CoreQaQuarantinePresence.UNTRUSTED_BYTES_PRESENT, writer.inspect())
+            reader.acquireVerifiedProductModelUse(request.modelIds, { error("managed model") }, {},
+                arbiter.modelUseRegistry).close()
+            assertTrue(arbiter.releaseUnused(checkNotNull(arbiter.reserve(request))))
+        } finally {
+            protection.close()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun protectedProductUncertainReleaseRetainsUsageAndDeniesAnyNewOwner() {
+        // Isolated test-local scope: never poison the process-global real OS storage lock.
+        val arbiter = CoreQaProductHeavyArbiter()
+        val request = CoreQaProductCpuRequest(CoreQaCpuTask.MODEL_VALIDATION, "fixture", listOf("fixture"))
+        val reservation = checkNotNull(arbiter.reserve(request))
+        var storageReleased = false
+        val storage = CoreQaProductStorageLease(root.toPath(), CoreQaQuarantinePresence.ABSENT) { storageReleased = true }
+        val usage = arbiter.modelUseRegistry.acquire("fixture", "v1", 1L)
+        val protection = CoreQaProtectedModelUse(storage, listOf(usage),
+            mapOf("fixture" to CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED))
+        arbiter.attachProtection(reservation, protection)
+        val scope = CoreQaProtectedCpuTask(arbiter, reservation, protection)
+        scope.recordAttempt { _, _ -> }
+        assertFalse(scope.complete(false))
+        assertFalse(scope.complete(true))
+        assertFalse(scope.cancelUnused())
+        assertFalse(storageReleased)
+        assertTrue(arbiter.modelUseRegistry.isInUse("fixture", "v1", 1L))
+        assertNull(arbiter.reserve(request))
     }
 
     private fun localProductFixture(): ModelDescriptorSnapshot {

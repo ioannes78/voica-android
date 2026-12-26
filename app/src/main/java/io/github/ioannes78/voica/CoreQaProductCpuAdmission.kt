@@ -19,6 +19,7 @@ import io.github.ioannes78.voica.model.ModelEnvironment
 import io.github.ioannes78.voica.model.ModelKind
 import io.github.ioannes78.voica.model.ModelPunctuationMode
 import io.github.ioannes78.voica.model.ModelSourceType
+import io.github.ioannes78.voica.model.ModelUseRegistry
 import io.github.ioannes78.voica.model.SpeakerModelRole
 import io.github.ioannes78.voica.model.compatibilityWith
 import java.io.InputStream
@@ -218,6 +219,63 @@ internal class CoreQaProductCpuAdmission private constructor(
         }
     }
 
+    /**
+     * Protected product task scope: single heavy owner, exact evidence and
+     * existing per-model usage registry plus the same stable OS lock. All
+     * remain held until explicit no-open cancellation or confirmed release.
+     * No engine/model handle, permission or native call is provided.
+     */
+    fun reserveProtectedProductCpuTask(
+        request: CoreQaProductCpuRequest,
+        privateRoot: java.io.File,
+        openBuiltinAsset: (String) -> InputStream,
+        checkCancelled: () -> Unit,
+        observe: () -> CoreQaProductCpuObservation,
+    ): CoreQaProtectedCpuTask? {
+        val fixed = request.copy(modelIds = request.modelIds.toList())
+        if (fixed.task == CoreQaCpuTask.FILE_ASR) requireNotNull(fixed.fileAsrSelection)
+        val reservation = arbiter.reserve(fixed) ?: return null
+        var protection: CoreQaProtectedModelUse? = null
+        try {
+            val acquired = CoreQaProductModelEvidenceReader(inventory, privateRoot).acquireVerifiedProductModelUse(
+                fixed.modelIds, openBuiltinAsset, checkCancelled, arbiter.modelUseRegistry,
+            )
+            protection = acquired
+            arbiter.attachProtection(reservation, acquired)
+            reviewProductCpuBudget(fixed, observe().copy(modelEvidence = acquired.evidence))
+            checkCancelled()
+            return CoreQaProtectedCpuTask(arbiter, reservation, acquired)
+        } catch (failure: Throwable) {
+            if (failure is CoreQaProductStorageReleaseUnconfirmed) {
+                arbiter.poisonProtected(reservation, protection)
+                throw failure
+            }
+            try {
+                protection?.close()
+            } catch (closeFailure: Throwable) {
+                arbiter.poisonProtected(reservation, protection)
+                throw CoreQaProductStorageReleaseUnconfirmed(closeFailure).also { it.addSuppressed(failure) }
+            }
+            check(arbiter.releaseUnused(reservation))
+            throw failure
+        }
+    }
+
+    /** Bookkeeping only. Always refresh resource observations under the still
+     * held storage/use protection. Future native adapter must have independent authorization. */
+    fun recordProtectedCpuOwnershipAttempt(scope: CoreQaProtectedCpuTask, observe: () -> CoreQaProductCpuObservation) {
+        scope.recordAttempt { request, evidence ->
+            reviewProductCpuBudget(request, observe().copy(modelEvidence = evidence))
+        }
+    }
+
+    fun cancelUnusedProtectedCpuTask(scope: CoreQaProtectedCpuTask): Boolean = scope.cancelUnused()
+
+    /** A future adapter must supply genuine native-close evidence; this
+     * source-level boolean is not that evidence and no runtime caller is admitted. */
+    fun completeProtectedCpuTask(scope: CoreQaProtectedCpuTask, releaseConfirmed: Boolean): Boolean =
+        scope.complete(releaseConfirmed)
+
     /** Lifecycle bookkeeping for a future separately authorized adapter. Does
      * not call native code; a recorded ownership attempt cannot release unused. */
     fun recordProductCpuOwnershipAttempt(lease: CoreQaProductHeavyArbiter.Reservation, observe: () -> CoreQaProductCpuObservation) {
@@ -259,6 +317,8 @@ internal class CoreQaProductHeavyArbiter {
     }
 
     private val admission = OfflineAiTaskAdmission()
+    internal val modelUseRegistry = ModelUseRegistry()
+    private var retainedProtection: CoreQaProtectedModelUse? = null
     private var owner: Reservation? = null
     private var attempted = false
     private var poisoned = false
@@ -277,6 +337,19 @@ internal class CoreQaProductHeavyArbiter {
     }
 
     @Synchronized
+    internal fun attachProtection(lease: Reservation, protection: CoreQaProtectedModelUse) {
+        check(owner === lease && !attempted && !poisoned && retainedProtection == null)
+        retainedProtection = protection
+    }
+
+    @Synchronized
+    internal fun poisonProtected(lease: Reservation, protection: CoreQaProtectedModelUse?) {
+        check(owner === lease)
+        if (protection != null) retainedProtection = protection
+        poisoned = true
+    }
+
+    @Synchronized
     internal fun recordAttempt(lease: Reservation) {
         check(owner === lease && !attempted && !poisoned)
         attempted = true
@@ -287,6 +360,7 @@ internal class CoreQaProductHeavyArbiter {
         if (owner !== lease || attempted || poisoned) return false
         check(admission.release(lease.taskLease))
         owner = null
+        retainedProtection = null
         return true
     }
 
@@ -299,7 +373,62 @@ internal class CoreQaProductHeavyArbiter {
         }
         check(admission.release(lease.taskLease))
         owner = null
+        retainedProtection = null
         attempted = false
         return true
+    }
+}
+
+
+/** Holds real model-use and storage ownership, but never exposes a native
+ * session/permit. Sticky uncertainty retains the protection in the arbiter. */
+internal class CoreQaProtectedCpuTask internal constructor(
+    private val arbiter: CoreQaProductHeavyArbiter,
+    private val reservation: CoreQaProductHeavyArbiter.Reservation,
+    private val protection: CoreQaProtectedModelUse,
+) {
+    private enum class Phase { RESERVED, ATTEMPTED, RELEASED, POISONED }
+    private var phase = Phase.RESERVED
+    val executionAllowed: Boolean get() = false
+
+    @Synchronized
+    internal fun recordAttempt(review: (CoreQaProductCpuRequest, Map<String, CoreQaRuntimeModelEvidence>) -> Unit) {
+        check(phase == Phase.RESERVED)
+        review(reservation.request, protection.evidence)
+        arbiter.recordAttempt(reservation)
+        phase = Phase.ATTEMPTED
+    }
+
+    @Synchronized
+    internal fun cancelUnused(): Boolean {
+        if (phase != Phase.RESERVED) return false
+        releaseProtection()
+        check(arbiter.releaseUnused(reservation))
+        phase = Phase.RELEASED
+        return true
+    }
+
+    @Synchronized
+    internal fun complete(releaseConfirmed: Boolean): Boolean {
+        if (phase != Phase.ATTEMPTED) return false
+        if (!releaseConfirmed) {
+            arbiter.poisonProtected(reservation, protection)
+            phase = Phase.POISONED
+            return false
+        }
+        releaseProtection()
+        check(arbiter.finish(reservation, releaseConfirmed = true))
+        phase = Phase.RELEASED
+        return true
+    }
+
+    private fun releaseProtection() {
+        try {
+            protection.close()
+        } catch (failure: Throwable) {
+            arbiter.poisonProtected(reservation, protection)
+            phase = Phase.POISONED
+            throw failure
+        }
     }
 }
