@@ -14,6 +14,12 @@ import io.github.ioannes78.voica.localllm.LocalLlmResourceSnapshot
 import io.github.ioannes78.voica.localllm.LocalLlmRuntimeConfig
 import io.github.ioannes78.voica.localllm.LocalLlmRuntimeState
 import io.github.ioannes78.voica.localllm.LocalLlmThermalLevel
+import io.github.ioannes78.voica.model.CpuCandidateValidationObservation
+import io.github.ioannes78.voica.model.CpuCandidateValidationCoverage
+import io.github.ioannes78.voica.model.CpuCandidateBackendSelection
+import io.github.ioannes78.voica.model.CpuCandidateCloseObservation
+import io.github.ioannes78.voica.model.Stage16BCandidateRuntimes
+import io.github.ioannes78.voica.sherpa.SherpaRuntime
 import io.github.ioannes78.voica.model.ModelDescriptorSnapshot
 import io.github.ioannes78.voica.model.ModelEnvironment
 import io.github.ioannes78.voica.model.ModelKind
@@ -49,6 +55,12 @@ internal data class CoreQaProductCpuRequest(
     val effectiveSummaryConfig: LocalLlmRuntimeConfig? = null,
     val fileAsrSelection: CoreQaFileAsrSelection? = null,
 )
+
+/** Matched coverage only; it cannot release a protected owner or authorize confirmation. */
+internal data class CoreQaProductCpuValidationReview(val modelIds: List<String>) {
+    val requiresIndependentNativeRelease: Boolean get() = true
+    val allowsConfirmation: Boolean get() = false
+}
 
 internal data class CoreQaProductCpuBudget(val minimumAvailableMemoryBytes: Long, val minimumPrivateFreeBytes: Long) {
     // A resource result never opens a native/runtime gate in this code build.
@@ -131,7 +143,19 @@ internal class CoreQaProductCpuAdmission private constructor(
                     config.topK == 64 && config.topP == 0.95 && config.temperature == 1.0 &&
                     !config.responseJsonSchema.isNullOrBlank())
             }
-            CoreQaCpuTask.MODEL_VALIDATION -> check(models.size == 1)
+            CoreQaCpuTask.MODEL_VALIDATION -> {
+                check(models.size == 1 || models.size == 2)
+                if (models.size == 1) {
+                    check(models.single().speakerRole != SpeakerModelRole.DIARIZATION_SEGMENTATION) {
+                        "segmentation requires the existing diarization bundle"
+                    }
+                } else {
+                    check(models[0].kind == ModelKind.SPEAKER &&
+                        models[0].speakerRole == SpeakerModelRole.DIARIZATION_SEGMENTATION &&
+                        models[1].kind == ModelKind.SPEAKER && models[1].speakerRole == SpeakerModelRole.EMBEDDING &&
+                        models.all { it.runtimeId == SherpaRuntime.RUNTIME_ID })
+                }
+            }
         }
         if (request.task != CoreQaCpuTask.STRUCTURED_SUMMARY) check(request.effectiveSummaryConfig == null)
         if (request.task != CoreQaCpuTask.FILE_ASR) check(request.fileAsrSelection == null)
@@ -139,6 +163,8 @@ internal class CoreQaProductCpuAdmission private constructor(
             CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED else CoreQaRuntimeModelEvidence.VERIFIED_READY
         check(models.all { model ->
             observed.modelEvidence[model.modelId] == requiredEvidence ||
+                (request.task == CoreQaCpuTask.MODEL_VALIDATION && models.size == 2 &&
+                    model.modelId == models[1].modelId && observed.modelEvidence[model.modelId] == CoreQaRuntimeModelEvidence.VERIFIED_READY) ||
                 (request.task != CoreQaCpuTask.MODEL_VALIDATION &&
                     observed.modelEvidence[model.modelId] == CoreQaRuntimeModelEvidence.VERIFIED_BUILTIN &&
                     model.sourceType in setOf(ModelSourceType.BUILTIN, ModelSourceType.BUILTIN_WITH_OVERRIDE))
@@ -170,6 +196,50 @@ internal class CoreQaProductCpuAdmission private constructor(
         val resolution = LocalLlmBackendResolver().resolve(LocalLlmBackendPolicy.CPU, decision).single()
         check(resolution.resolvedBackend == LocalLlmBackend.CPU && !resolution.fallbackAttempted)
         return CoreQaProductCpuBudget(required, storageFloor)
+    }
+
+    /**
+     * Classify the concrete runtime's observation against exact pinned
+     * descriptors and packaged runtime contract. A matched observation is
+     * NOT release evidence, authorization, or a trusted worker receipt.
+     */
+    fun reviewProductCpuValidationObservation(
+        request: CoreQaProductCpuRequest,
+        observation: CpuCandidateValidationObservation,
+    ): CoreQaProductCpuValidationReview {
+        check(request.task == CoreQaCpuTask.MODEL_VALIDATION && request.taskId.isNotBlank())
+        val descriptors = request.modelIds.map { requireNotNull(inventory[it]).descriptor }
+        check(descriptors == observation.descriptors && descriptors.isNotEmpty())
+        check(observation.closeObservation == CpuCandidateCloseObservation.CLOSE_CALLS_RETURNED)
+        val runtime = observation.runtimeId
+        val expected = when (runtime) {
+            LiteRtLmRuntimeContract.RUNTIME_ID -> {
+                check(descriptors.size == 1 && descriptors.single().modelId == STAGE17_GEMMA_4_E2B_CANDIDATE_ID)
+                Triple(LiteRtLmRuntimeContract.RUNTIME_VERSION, CpuCandidateValidationCoverage.CONVERSATION_INITIALIZATION,
+                    CpuCandidateBackendSelection.EXPLICIT_CPU)
+            }
+            Stage16BCandidateRuntimes.FSMN_VAD_ID -> {
+                check(descriptors.size == 1 && descriptors.single().kind == ModelKind.VAD)
+                Triple(Stage16BCandidateRuntimes.FSMN_VAD_VERSION, CpuCandidateValidationCoverage.BOUNDED_INFERENCE,
+                    CpuCandidateBackendSelection.ORT_DEFAULT_CPU)
+            }
+            SherpaRuntime.RUNTIME_ID -> {
+                val coverage = if (descriptors.size == 2) {
+                    check(descriptors[0].speakerRole == SpeakerModelRole.DIARIZATION_SEGMENTATION &&
+                        descriptors[1].speakerRole == SpeakerModelRole.EMBEDDING)
+                    CpuCandidateValidationCoverage.DIARIZATION_BUNDLE_INFERENCE
+                } else {
+                    check(descriptors.size == 1 &&
+                        descriptors.single().speakerRole != SpeakerModelRole.DIARIZATION_SEGMENTATION)
+                    CpuCandidateValidationCoverage.BOUNDED_INFERENCE
+                }
+                Triple(SherpaRuntime.RUNTIME_VERSION, coverage, CpuCandidateBackendSelection.EXPLICIT_CPU)
+            }
+            else -> error("unsupported CPU validation runtime")
+        }
+        check(observation.packagedRuntimeVersion == expected.first && observation.coverage == expected.second &&
+            observation.backend == expected.third && !observation.confirmsNativeRelease && !observation.authorizesConfirmation)
+        return CoreQaProductCpuValidationReview(request.modelIds.toList())
     }
 
     /** Acquire process-wide logical ownership then take a fresh resource observation.

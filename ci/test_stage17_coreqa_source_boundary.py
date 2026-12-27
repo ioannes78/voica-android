@@ -104,12 +104,27 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
             for name in ("CoreQaProductCpuAdmission", "CoreQaProductHeavyArbiter", "fromPinnedProductCpuManifest",
                          "forPinnedProductCpuTest", "reviewProductCpuBudget", "reserveProductCpuTask",
                          "recordProductCpuOwnershipAttempt", "releaseUnusedProductCpuTask", "finishProductCpuTask",
-                         "readProductCpuDeviceResources", "CoreQaProtectedCpuTask", "reserveProtectedProductCpuTask",
+                         "readProductCpuDeviceResources", "CoreQaProductCpuValidationReview", "reviewProductCpuValidationObservation", "CoreQaProtectedCpuTask", "reserveProtectedProductCpuTask",
                          "recordProtectedCpuOwnershipAttempt", "cancelUnusedProtectedCpuTask", "completeProtectedCpuTask"):
                 mutated = dict(self.sources)
                 mutated[path] = mutated.get(path, "") + f"\nfun bypass() = {name}()"
                 with self.assertRaises(AssertionError):
                     boundary.validate(mutated)
+
+    def test_native_token_observations_are_not_admitted_to_app_or_policy_execution(self):
+        for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "IsolatedModelValidation.kt",
+                     boundary.MAIN + "Injected.kt", boundary.LOCAL_OWNER):
+            for name in ("CpuCandidateValidationObservation", "observeCpuCandidateValidation",
+                         "observeCpuDiarizationBundleValidation"):
+                mutated = dict(self.sources)
+                mutated[path] = mutated.get(path, "") + f"\nfun bypass() = {name}()"
+                with self.assertRaises(AssertionError):
+                    boundary.validate(mutated)
+        for name in ("observeCpuCandidateValidation", "observeCpuDiarizationBundleValidation"):
+            mutated = dict(self.sources)
+            mutated[boundary.PRODUCT_CPU_FILE] += f"\nfun bypass() = {name}()"
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
 
     def test_product_evidence_and_task_plans_do_not_open_app_or_write_paths(self):
         for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.LOCAL_OWNER, boundary.MAIN + "Injected.kt"):

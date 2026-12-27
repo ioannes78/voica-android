@@ -2,6 +2,14 @@ package io.github.ioannes78.voica
 
 import java.io.File
 import java.io.ByteArrayInputStream
+import io.github.ioannes78.voica.model.CpuCandidateValidationObservation
+import io.github.ioannes78.voica.model.CpuCandidateValidationCoverage
+import io.github.ioannes78.voica.model.CpuCandidateBackendSelection
+import io.github.ioannes78.voica.model.CpuCandidateCloseObservation
+import io.github.ioannes78.voica.sherpa.SherpaModelCandidateValidator
+import io.github.ioannes78.voica.sherpa.SherpaRuntime
+import kotlinx.coroutines.runBlocking
+import java.nio.file.Files
 import io.github.ioannes78.voica.model.ModelCatalogCodec
 import io.github.ioannes78.voica.model.ModelEnvironment
 import io.github.ioannes78.voica.transcript.TranscriptionMode
@@ -221,6 +229,59 @@ class CoreQaPolicyTest {
         assertFalse(gate.reviewProductCpuBudget(validate, observation.copy(modelEvidence =
             validate.modelIds.associateWith { CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED })).executionAllowed)
         assertFalse(CoreQaPolicy.allowsLocalLlmExecution(CoreQaPolicy.PACKAGE))
+    }
+
+    @Test fun productCpuValidationBundleAndCoverageNeverAuthorizeRelease() {
+        val asset = cpuAdmissionAsset() ?: return
+        val gate = CoreQaProductCpuAdmission.forPinnedProductCpuTest(asset.inputStream())
+        val inventory = CoreQaPinnedModelCatalog.readProductInstallSnapshots(asset.inputStream())
+        val ids = listOf("pyannote-segmentation-3-int8", "3dspeaker-campplus-zh-cn-16k")
+        val descriptors = ids.map { inventory.getValue(it).descriptor }
+        val bundle = CoreQaProductCpuRequest(CoreQaCpuTask.MODEL_VALIDATION, "bundle-validation", ids)
+        val observed = cpuObservation(ids).copy(modelEvidence = mapOf(ids[0] to CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED,
+            ids[1] to CoreQaRuntimeModelEvidence.VERIFIED_READY))
+        assertFalse(gate.reviewProductCpuBudget(bundle, observed).executionAllowed)
+        assertThrows(IllegalStateException::class.java) {
+            gate.reviewProductCpuBudget(bundle.copy(modelIds = listOf(ids[0])), observed)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            gate.reviewProductCpuBudget(bundle.copy(modelIds = ids.reversed()), observed)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            gate.reviewProductCpuBudget(bundle, observed.copy(modelEvidence = ids.associateWith { CoreQaRuntimeModelEvidence.VERIFIED_READY }))
+        }
+        // Existing real validator's segmentation-only path is static, so tiny
+        // bytes may exercise that branch without JNI or real model weights.
+        val root = Files.createTempDirectory("coreqa-segmentation-static").toFile()
+        try {
+            val onnx = descriptors[0].files.single { it.relativePath.endsWith(".onnx", ignoreCase = true) }
+            root.resolve(onnx.relativePath).also { it.parentFile?.mkdirs(); it.writeText("fixture") }
+            val static = runBlocking { SherpaModelCandidateValidator().observeCpuCandidateValidation(descriptors[0], root) }
+            assertEquals(CpuCandidateValidationCoverage.STRUCTURE_ONLY, static.coverage)
+            assertEquals(CpuCandidateCloseObservation.NOT_OPENED, static.closeObservation)
+            assertFalse(static.confirmsNativeRelease)
+            assertThrows(IllegalStateException::class.java) {
+                gate.reviewProductCpuValidationObservation(bundle.copy(modelIds = listOf(ids[0])), static)
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+        // Metadata observation only, not a native result or authenticated receipt.
+        val report = CpuCandidateValidationObservation(descriptors, SherpaRuntime.RUNTIME_ID, SherpaRuntime.RUNTIME_VERSION,
+            CpuCandidateValidationCoverage.DIARIZATION_BUNDLE_INFERENCE, CpuCandidateBackendSelection.EXPLICIT_CPU,
+            CpuCandidateCloseObservation.CLOSE_CALLS_RETURNED)
+        val matched = gate.reviewProductCpuValidationObservation(bundle, report)
+        assertTrue(matched.requiresIndependentNativeRelease)
+        assertFalse(matched.allowsConfirmation)
+        assertFalse(report.confirmsNativeRelease)
+        assertFalse(report.authorizesConfirmation)
+        assertThrows(IllegalStateException::class.java) {
+            gate.reviewProductCpuValidationObservation(bundle, report.copy(packagedRuntimeVersion = "unknown"))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            gate.reviewProductCpuValidationObservation(bundle, report.copy(descriptors = listOf(
+                descriptors[0].copy(displayName = "changed"), descriptors[1])))
+        }
     }
 
     @Test fun productCpuAdmissionSerializesTasksAndRetainsUncertainRelease() {

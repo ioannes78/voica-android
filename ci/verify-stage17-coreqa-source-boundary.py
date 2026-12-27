@@ -51,8 +51,16 @@ PRODUCT_CPU_SYMBOLS = re.compile(
     r"\b(?:CoreQaProductCpuAdmission|CoreQaProductHeavyArbiter|fromPinnedProductCpuManifest|"
     r"forPinnedProductCpuTest|reviewProductCpuBudget|reserveProductCpuTask|recordProductCpuOwnershipAttempt|"
     r"releaseUnusedProductCpuTask|finishProductCpuTask|readProductCpuDeviceResources|reserveProductCpuTaskFromStorage|"
-    r"CoreQaProtectedCpuTask|reserveProtectedProductCpuTask|recordProtectedCpuOwnershipAttempt|cancelUnusedProtectedCpuTask|completeProtectedCpuTask)\b"
+    r"CoreQaProductCpuValidationReview|reviewProductCpuValidationObservation|CoreQaProtectedCpuTask|reserveProtectedProductCpuTask|recordProtectedCpuOwnershipAttempt|cancelUnusedProtectedCpuTask|completeProtectedCpuTask)\b"
 )
+CPU_VALIDATION_OBSERVATION_FILES = {
+    PRODUCT_CPU_FILE,
+    "core/model/src/main/kotlin/io/github/ioannes78/voica/model/CpuCandidateValidationObservation.kt",
+    "engine/sherpa/src/main/kotlin/io/github/ioannes78/voica/sherpa/SherpaModelCandidateValidator.kt",
+    "engine/fsmn/src/main/kotlin/io/github/ioannes78/voica/fsmn/FsmnModelCandidateValidator.kt",
+    "engine/local-llm/src/main/kotlin/io/github/ioannes78/voica/localllm/LiteRtLmModelCandidateValidator.kt",
+}
+CPU_VALIDATION_OBSERVATION_SYMBOLS = re.compile(r"\b(?:CpuCandidateValidationObservation|CpuCandidateValidationCoverage|CpuCandidateBackendSelection|CpuCandidateCloseObservation|observeCpuCandidateValidation|observeCpuDiarizationBundleValidation)\b")
 PRODUCT_EVIDENCE_FILE = MAIN + "CoreQaProductModelEvidenceReader.kt"
 PRODUCT_EVIDENCE_SYMBOLS = re.compile(r"\b(?:CoreQaProductModelEvidenceReader|withVerifiedProductModelEvidence|CoreQaProtectedModelUse|acquireVerifiedProductModelUse)\b")
 PRODUCT_STORAGE_LEASE_FILE = MAIN + "CoreQaModelQuarantine.kt"
@@ -81,12 +89,17 @@ def validate(sources):
     assert LOCAL_JOURNAL_FILE in sources, "Missing strict local journal implementation"
     assert LOCAL_OWNER in sources, "Missing scoped local product owner"
     assert PRODUCT_CPU_FILE in sources, "Missing product CPU policy"
+    assert CPU_VALIDATION_OBSERVATION_FILES <= sources.keys(), "Missing CPU validation observation implementation"
     assert PRODUCT_CONFIRM_FILE in sources, "Missing scoped product confirmation transaction"
     confirm = sources[PRODUCT_CONFIRM_FILE]
     assert "check(fixtureWriteScope)" in confirm, "Confirmation fixture write guard missing"
     assert "inventory, fixtureWriteScope = false)" in confirm, "Real pinned confirmation factory must be read-only"
     assert PRODUCT_EVIDENCE_FILE in sources and PRODUCT_TASK_FILE in sources, "Missing product model evidence/task plan"
     for path, text in sources.items():
+        if path not in CPU_VALIDATION_OBSERVATION_FILES:
+            assert CPU_VALIDATION_OBSERVATION_SYMBOLS.search(text) is None, f"CPU validation observation outside reviewed scope: {path}"
+        if path == PRODUCT_CPU_FILE:
+            assert not re.search(r"\b(?:observeCpuCandidateValidation|observeCpuDiarizationBundleValidation)\b", text), "CPU policy must not invoke engines"
         if path != PRODUCT_CONFIRM_FILE:
             assert PRODUCT_CONFIRM_SYMBOLS.search(text) is None, f"Product confirmation outside reviewed scope: {path}"
         if path not in (PRODUCT_CPU_FILE, PRODUCT_EVIDENCE_FILE, PRODUCT_STORAGE_LEASE_FILE):

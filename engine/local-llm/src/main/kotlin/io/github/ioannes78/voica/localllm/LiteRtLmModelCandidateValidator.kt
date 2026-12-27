@@ -1,5 +1,9 @@
 package io.github.ioannes78.voica.localllm
 
+import io.github.ioannes78.voica.model.CpuCandidateValidationObservation
+import io.github.ioannes78.voica.model.CpuCandidateValidationCoverage
+import io.github.ioannes78.voica.model.CpuCandidateBackendSelection
+import io.github.ioannes78.voica.model.CpuCandidateCloseObservation
 import io.github.ioannes78.voica.model.ModelCandidateValidator
 import io.github.ioannes78.voica.model.ModelDescriptor
 import io.github.ioannes78.voica.model.ModelKind
@@ -34,6 +38,28 @@ class LiteRtLmModelCandidateValidator(
         descriptor: ModelDescriptor,
         installedDirectory: File,
     ) {
+        validateWithRuntime(descriptor, installedDirectory, runtimeValidate)
+    }
+
+    /** Actual existing CPU Engine + Conversation .use path, not the injected
+     * legacy test callback. No product prompt or release authorization.
+     */
+    suspend fun observeCpuCandidateValidation(
+        descriptor: ModelDescriptor,
+        installedDirectory: File,
+    ): CpuCandidateValidationObservation {
+        validateWithRuntime(descriptor, installedDirectory) { path -> LiteRtLocalLlmRuntime().validateModel(path) }
+        return CpuCandidateValidationObservation(listOf(descriptor),
+            LiteRtLmRuntimeContract.RUNTIME_ID, LiteRtLmRuntimeContract.RUNTIME_VERSION,
+            CpuCandidateValidationCoverage.CONVERSATION_INITIALIZATION,
+            CpuCandidateBackendSelection.EXPLICIT_CPU, CpuCandidateCloseObservation.CLOSE_CALLS_RETURNED)
+    }
+
+    private suspend fun validateWithRuntime(
+        descriptor: ModelDescriptor,
+        installedDirectory: File,
+        crossRuntime: suspend (String) -> Unit,
+    ) {
         require(descriptor.kind == ModelKind.LOCAL_LLM) {
             "LiteRT-LM validator requires a LOCAL_LLM descriptor"
         }
@@ -61,7 +87,7 @@ class LiteRtLmModelCandidateValidator(
         }
 
         try {
-            runtimeValidate(modelFile.absolutePath)
+            crossRuntime(modelFile.absolutePath)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (oom: OutOfMemoryError) {
