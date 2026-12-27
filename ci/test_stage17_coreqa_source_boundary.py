@@ -126,6 +126,20 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 boundary.validate(mutated)
 
+    def test_product_file_preparation_cannot_be_called_by_application_or_workers(self):
+        for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt", boundary.LOCAL_OWNER):
+            for name in ("CoreQaProductFileTranscriptionPreparation", "prepareProductFileTranscription",
+                         "fromPinnedProductFileTranscriptionManifest", "forPinnedProductFilePreparationTest"):
+                mutated = dict(self.sources)
+                mutated[path] = mutated.get(path, "") + f"\nfun bypass() = {name}()"
+                with self.assertRaises(AssertionError):
+                    boundary.validate(mutated)
+        for name in ("persistCompleted", "reserveProtectedProductCpuTask", "TranscriptionCoordinator"):
+            mutated = dict(self.sources)
+            mutated[boundary.PRODUCT_FILE_PREP] += f"\nfun bypass() = {name}()"
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+
     def test_product_evidence_and_task_plans_do_not_open_app_or_write_paths(self):
         for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.LOCAL_OWNER, boundary.MAIN + "Injected.kt"):
             for name in ("CoreQaProductModelEvidenceReader", "withVerifiedProductModelEvidence",

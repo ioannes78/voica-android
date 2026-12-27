@@ -182,6 +182,43 @@ class TranscriptionCoordinatorTest {
         assertEquals("测试。", completed.segments.single().finalText)
     }
 
+    @Test
+    fun changedCanonicalIdentityCannotPersistCompletedVersion() = runBlocking {
+        val descriptors = listOf(
+            descriptor(Stage8ModelIds.VAD, ModelKind.VAD),
+            descriptor(Stage8ModelIds.PUNCTUATION, ModelKind.PUNCTUATION),
+            descriptor(Stage13AOfflineModelIds.SENSEVOICE, ModelKind.ASR_SECOND_PASS),
+        )
+        var canonicalSha = "a".repeat(64)
+        var sourceOpens = 0
+        val coordinator = TranscriptionCoordinator(
+            scope = scope,
+            pcmSourceResolver = object : PcmSourceResolver {
+                override suspend fun resolvePcmSource(recordingId: String): PcmSource {
+                    sourceOpens++
+                    // First open is preparation, later open belongs to pipeline.
+                    if (sourceOpens > 1) canonicalSha = "b".repeat(64)
+                    return FakePcmSource(ShortArray(TOTAL_SAMPLES))
+                }
+            },
+            transcriptionRepository = repository,
+            loadCanonicalLineage = { recordingId, profileId ->
+                CanonicalTranscriptionLineage(recordingId, "canonical-1", canonicalSha, profileId, 1)
+            },
+            modelManager = FakeModelManager(descriptors.associate { it.modelId to active(it) }),
+            modelUseRegistry = ModelUseRegistry(),
+            engineProvider = FakeEngineProvider,
+        )
+        assertTrue(coordinator.start(RECORDING_ID, TranscriptionMode.HIGH_QUALITY))
+        val failed = coordinator.state.filterIsInstance<TranscriptionRunState.Failed>().first()
+        assertTrue(failed.message.contains("canonical audio lineage changed"))
+        val versions = repository.observeVersions(RECORDING_ID).first()
+        assertEquals(1, versions.size)
+        assertEquals(TranscriptionStateValue.FAILED_RECOVERABLE, versions.single().state)
+        assertEquals("a".repeat(64), versions.single().sourceCanonicalSha256)
+        assertTrue(repository.loadSegments(versions.single().id).isEmpty())
+    }
+
     private fun coordinator(
         modelManager: ModelManager,
         registry: ModelUseRegistry = ModelUseRegistry(),

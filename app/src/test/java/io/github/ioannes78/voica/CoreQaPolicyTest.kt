@@ -12,6 +12,10 @@ import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
 import io.github.ioannes78.voica.model.ModelCatalogCodec
 import io.github.ioannes78.voica.model.ModelEnvironment
+import io.github.ioannes78.voica.audio.PcmSourceResolver
+import io.github.ioannes78.voica.audio.PcmSource
+import io.github.ioannes78.voica.audio.PcmReadResult
+import io.github.ioannes78.voica.database.CanonicalTranscriptionLineage
 import io.github.ioannes78.voica.transcript.TranscriptionMode
 import io.github.ioannes78.voica.localllm.LiteRtLmRuntimeContract
 import io.github.ioannes78.voica.localllm.LocalLlmBackendPolicy
@@ -229,6 +233,47 @@ class CoreQaPolicyTest {
         assertFalse(gate.reviewProductCpuBudget(validate, observation.copy(modelEvidence =
             validate.modelIds.associateWith { CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED })).executionAllowed)
         assertFalse(CoreQaPolicy.allowsLocalLlmExecution(CoreQaPolicy.PACKAGE))
+    }
+
+    @Test fun productFilePreparationUsesExistingLineageAndVersionContract() = runBlocking {
+        val asset = cpuAdmissionAsset() ?: return@runBlocking
+        var canonicalSha = "a".repeat(64)
+        var closed = 0
+        val resolver = object : PcmSourceResolver {
+            override suspend fun resolvePcmSource(recordingId: String): PcmSource =
+                object : PcmSource {
+                    override val sampleRateHz = 16_000
+                    override val channelCount = 1
+                    override val totalSampleCount = 32_000L
+                    override suspend fun read(target: ShortArray, targetOffset: Int, maxSamples: Int): PcmReadResult? =
+                        error("preparation must not consume PCM")
+                    override fun close() { closed++ }
+                }
+        }
+        val preparation = CoreQaProductFileTranscriptionPreparation.forPinnedProductFilePreparationTest(
+            asset.inputStream(), resolver,
+            { id, profile -> CanonicalTranscriptionLineage(id, "fixture-canonical", canonicalSha, profile, 1) },
+            { true },
+        )
+        val settings = LocalSpeechSettings(offlineAsrQuality = OfflineAsrQualityChoice.HIGH_QUALITY)
+        val prepared = preparation.prepareProductFileTranscription("fixture", "task", TranscriptionMode.HIGH_QUALITY, settings)
+        assertEquals(1, closed)
+        assertFalse(prepared.executionAllowed)
+        assertEquals("fixture-canonical", prepared.request.sourceCanonicalAssetId)
+        assertEquals(canonicalSha, prepared.request.sourceCanonicalSha256)
+        assertEquals(32_000L, prepared.request.totalSampleCount)
+        assertEquals("funasr-nano-int8", prepared.request.secondPassAsrModelId)
+        assertEquals(2L, requireNotNull(prepared.request.secondPassAsrModelRevision))
+        assertNull(prepared.request.punctuationModelId)
+        assertEquals(2, prepared.request.configSnapshotSchemaVersion)
+        assertTrue(prepared.request.effectiveConfigSnapshot.contains("funasr-nano-int8"))
+        assertTrue(prepared.cpuRequest.modelIds.contains("funasr-nano-int8"))
+        assertNotNull(prepared.autoDiarizationRequest)
+        prepared.input.resolvePcmSource("fixture")?.close()
+        assertEquals(2, closed)
+        canonicalSha = "b".repeat(64)
+        assertTrue(runCatching { prepared.input.resolvePcmSource("fixture") }.isFailure)
+        assertEquals(2, closed)
     }
 
     @Test fun productCpuValidationBundleAndCoverageNeverAuthorizeRelease() {

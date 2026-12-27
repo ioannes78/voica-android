@@ -244,6 +244,13 @@ jobs:
           validation_observation = "productCpuValidationBundleAndCoverageNeverAuthorizeRelease"
           assert validation_observation in cpu_cases and all(cpu_cases[validation_observation].find(k) is None for k in ("skipped","failure","error"))
           print("COREQA_PRODUCT_CPU_VALIDATION_OBSERVATION bundle=true structureOnlyDenied=true closeReturnNotRelease=true actualWeights=false")
+          prep = "productFilePreparationUsesExistingLineageAndVersionContract"
+          assert prep in cpu_cases and all(cpu_cases[prep].find(k) is None for k in ("skipped","failure","error"))
+          transcription = ET.parse(Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.TranscriptionCoordinatorTest.xml")).getroot()
+          lineage_cases = {c.get("name"): c for c in transcription.findall(".//testcase")}
+          lineage = "changedCanonicalIdentityCannotPersistCompletedVersion"
+          assert lineage in lineage_cases and all(lineage_cases[lineage].find(k) is None for k in ("skipped","failure","error"))
+          print("COREQA_PRODUCT_FILE_PREPARATION existingVersion=true boundCanonical=true staleLineageDenied=true execution=false")
           task_expected = {"productTaskRequestsReuseFileSpeechAndSummaryContracts",
                            "productStorageBackedAdmissionRejectsCallerFabricatedReadiness"}
           assert task_expected <= cpu_cases.keys(), "product task dependency coverage missing"

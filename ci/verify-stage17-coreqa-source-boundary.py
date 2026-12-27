@@ -65,6 +65,8 @@ PRODUCT_EVIDENCE_FILE = MAIN + "CoreQaProductModelEvidenceReader.kt"
 PRODUCT_EVIDENCE_SYMBOLS = re.compile(r"\b(?:CoreQaProductModelEvidenceReader|withVerifiedProductModelEvidence|CoreQaProtectedModelUse|acquireVerifiedProductModelUse)\b")
 PRODUCT_STORAGE_LEASE_FILE = MAIN + "CoreQaModelQuarantine.kt"
 PRODUCT_STORAGE_LEASE_SYMBOLS = re.compile(r"\b(?:CoreQaProductStorageLease|acquireProductModelStorageLease|CoreQaProductStorageReleaseUnconfirmed)\b")
+PRODUCT_FILE_PREP = MAIN + "CoreQaProductFileTranscriptionPreparation.kt"
+PRODUCT_FILE_PREP_SYMBOLS = re.compile(r"\b(?:CoreQaProductFileTranscriptionPreparation|CoreQaPreparedFileTranscription|prepareProductFileTranscription|fromPinnedProductFileTranscriptionManifest|forPinnedProductFilePreparationTest)\b")
 PRODUCT_TASK_FILE = MAIN + "CoreQaProductTaskRequests.kt"
 PRODUCT_TASK_SYMBOLS = re.compile(r"\b(?:buildProductFileAsrRequest|buildProductDiarizationRequest|buildProductSummaryRequest|CoreQaFileAsrSelection)\b")
 # Match executable-looking direct references, including qualified constructor calls.
@@ -89,6 +91,7 @@ def validate(sources):
     assert LOCAL_JOURNAL_FILE in sources, "Missing strict local journal implementation"
     assert LOCAL_OWNER in sources, "Missing scoped local product owner"
     assert PRODUCT_CPU_FILE in sources, "Missing product CPU policy"
+    assert PRODUCT_FILE_PREP in sources, "Missing product file transcription preparation"
     assert CPU_VALIDATION_OBSERVATION_FILES <= sources.keys(), "Missing CPU validation observation implementation"
     assert PRODUCT_CONFIRM_FILE in sources, "Missing scoped product confirmation transaction"
     confirm = sources[PRODUCT_CONFIRM_FILE]
@@ -96,6 +99,11 @@ def validate(sources):
     assert "inventory, fixtureWriteScope = false)" in confirm, "Real pinned confirmation factory must be read-only"
     assert PRODUCT_EVIDENCE_FILE in sources and PRODUCT_TASK_FILE in sources, "Missing product model evidence/task plan"
     for path, text in sources.items():
+        if path != PRODUCT_FILE_PREP:
+            assert PRODUCT_FILE_PREP_SYMBOLS.search(text) is None, f"Product file transcription outside reviewed scope: {path}"
+        else:
+            assert PRODUCT_FORBIDDEN.search(text) is None, "File preparation must not construct runtime owner"
+            assert not re.search(r"\b(?:persistCompleted|reserveProtectedProductCpuTask|recordProtectedCpuOwnershipAttempt)\s*\(", text), "File preparation must not execute or persist"
         if path not in CPU_VALIDATION_OBSERVATION_FILES:
             assert CPU_VALIDATION_OBSERVATION_SYMBOLS.search(text) is None, f"CPU validation observation outside reviewed scope: {path}"
         if path == PRODUCT_CPU_FILE:
@@ -106,7 +114,7 @@ def validate(sources):
             assert PRODUCT_STORAGE_LEASE_SYMBOLS.search(text) is None, f"Product protected storage outside reviewed scope: {path}"
         if path not in (PRODUCT_CPU_FILE, PRODUCT_EVIDENCE_FILE):
             assert PRODUCT_EVIDENCE_SYMBOLS.search(text) is None, f"Product evidence reader outside reviewed scope: {path}"
-        if path not in (PRODUCT_CPU_FILE, PRODUCT_TASK_FILE):
+        if path not in (PRODUCT_CPU_FILE, PRODUCT_TASK_FILE, PRODUCT_FILE_PREP):
             assert PRODUCT_TASK_SYMBOLS.search(text) is None, f"Product task request outside reviewed scope: {path}"
         if path != PRODUCT_CPU_FILE:
             assert PRODUCT_CPU_SYMBOLS.search(text) is None, f"Product CPU policy outside reviewed implementation: {path}"
@@ -121,7 +129,7 @@ def validate(sources):
         if path != LOCAL_OWNER:
             assert LOCAL_OWNER_SYMBOLS.search(text) is None, f"Local install owner outside reviewed scope: {path}"
         for symbol, implementation in LOCAL_OWNER_HELPERS.items():
-            if path not in (LOCAL_OWNER, implementation) and not (path in (PRODUCT_CPU_FILE, PRODUCT_CONFIRM_FILE) and symbol == "readProductInstallSnapshots"):
+            if path not in (LOCAL_OWNER, implementation) and not (path in (PRODUCT_CPU_FILE, PRODUCT_CONFIRM_FILE, PRODUCT_FILE_PREP) and symbol == "readProductInstallSnapshots"):
                 assert not re.search(r"\b" + symbol + r"\b", text), f"Local install helper outside reviewed scope: {path}"
         if path in (PRODUCT_EVIDENCE_FILE, PRODUCT_CONFIRM_FILE):
             assert not re.search(r"\b(?:beginLocalProductInstall|advanceLocalProductInstall)\b", text), "Evidence or confirmation owner must not write installation journal"
