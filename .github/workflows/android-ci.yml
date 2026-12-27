@@ -258,6 +258,14 @@ jobs:
           assert bound_expected <= bound_cases.keys()
           assert all(bound_cases[name].find(k) is None for name in bound_expected for k in ("skipped","failure","error"))
           print("COREQA_PRODUCT_FILE_RESULT_TX currentRoomLineage=true staleCommitDenied=true cancelAfterCompleteDenied=true execution=false")
+          for cls, method in (
+              ("FastTranscriptionPipelineTest", "cancellationClosesActiveSessionEngineAndPcmEvenWhenEngineCloseFails"),
+              ("HighQualityTranscriptionPipelineTest", "unsupportedOfflineEngineStillClosesAllResources"),
+          ):
+              report = Path("core/transcript/build/test-results/test") / ("TEST-io.github.ioannes78.voica.transcript." + cls + ".xml")
+              cases = {c.get("name"): c for c in ET.parse(report).getroot().findall(".//testcase")}
+              assert method in cases and all(cases[method].find(k) is None for k in ("skipped","failure","error"))
+          print("COREQA_SHARED_FILE_PIPELINE cancellationCleanup=true unsupportedEngineCleanup=true nativeReleaseProof=false execution=false")
           task_expected = {"productTaskRequestsReuseFileSpeechAndSummaryContracts",
                            "productStorageBackedAdmissionRejectsCallerFabricatedReadiness"}
           assert task_expected <= cpu_cases.keys(), "product task dependency coverage missing"

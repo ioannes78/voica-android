@@ -47,15 +47,10 @@ class HighQualityTranscriptionPipeline(
                 ?: error("canonical PCM source is unavailable for recording $recordingId")
         val totalSampleCount = vadSource.totalSampleCount
         val speechSegments =
-            try {
-                val vad = vadEngineFactory.open()
-                try {
-                    vad.analyze(vadSource, progressListener)
-                } finally {
-                    vad.close()
+            vadSource.use { source ->
+                vadEngineFactory.open().use { vad ->
+                    vad.analyze(source, progressListener)
                 }
-            } finally {
-                vadSource.close()
             }
 
         validateSpeechSegments(speechSegments, totalSampleCount)
@@ -184,144 +179,134 @@ class HighQualityTranscriptionPipeline(
         val source =
             pcmSourceResolver.resolvePcmSource(recordingId)
                 ?: error("canonical PCM source disappeared before offline ASR")
-        require(source.totalSampleCount == totalSampleCount) {
-            "canonical PCM sample count changed before offline ASR"
-        }
-
-        val engine =
-            try {
-                secondPassAsrEngineFactory.open()
-            } catch (error: Throwable) {
-                source.close()
-                throw error
+        return source.use {
+            require(source.totalSampleCount == totalSampleCount) {
+                "canonical PCM sample count changed before offline ASR"
             }
-        require(engine.capabilities.supportsSecondPass) {
-            "high-quality transcription requires an offline ASR engine"
-        }
-
-        try {
-            val output = ArrayList<OfflineSegment>(speechSegments.size)
-            val readBuffer = ShortArray(readChunkSamples)
-            var sourceCursor = 0L
-            var segmentIndex = 0
-            var segmentPcm: ShortArray? = null
-            var writtenForSegment = 0
-            var processedSpeechSamples = 0L
-
-            progressListener?.onProgress(
-                TranscriptionProgress(
-                    phase = TranscriptionPhase.SECOND_PASS,
-                    processedUnits = 0L,
-                    totalUnits = speechSampleCount,
-                ),
-            )
-
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val read = source.read(readBuffer) ?: break
-                require(read.startSampleIndex == sourceCursor) {
-                    "PCM source is not sequential during offline ASR"
+            secondPassAsrEngineFactory.open().use { engine ->
+                require(engine.capabilities.supportsSecondPass) {
+                    "high-quality transcription requires an offline ASR engine"
                 }
-                require(read.sampleCount in 1..readBuffer.size)
-                val readEnd = Math.addExact(read.startSampleIndex, read.sampleCount.toLong())
-                require(readEnd <= totalSampleCount)
+                val output = ArrayList<OfflineSegment>(speechSegments.size)
+                val readBuffer = ShortArray(readChunkSamples)
+                var sourceCursor = 0L
+                var segmentIndex = 0
+                var segmentPcm: ShortArray? = null
+                var writtenForSegment = 0
+                var processedSpeechSamples = 0L
 
-                while (
-                    segmentIndex < speechSegments.size &&
-                    speechSegments[segmentIndex].startSampleIndex < readEnd
-                ) {
+                progressListener?.onProgress(
+                    TranscriptionProgress(
+                        phase = TranscriptionPhase.SECOND_PASS,
+                        processedUnits = 0L,
+                        totalUnits = speechSampleCount,
+                    ),
+                )
+
+                while (true) {
                     currentCoroutineContext().ensureActive()
-                    val segment = speechSegments[segmentIndex]
-                    require(segment.endSampleIndexExclusive > read.startSampleIndex) {
-                        "speech segment was skipped during offline ASR"
+                    val read = source.read(readBuffer) ?: break
+                    require(read.startSampleIndex == sourceCursor) {
+                        "PCM source is not sequential during offline ASR"
                     }
+                    require(read.sampleCount in 1..readBuffer.size)
+                    val readEnd = Math.addExact(read.startSampleIndex, read.sampleCount.toLong())
+                    require(readEnd <= totalSampleCount)
 
-                    if (segmentPcm == null) {
-                        segmentPcm = ShortArray(Math.toIntExact(segment.sampleCount))
-                        writtenForSegment = 0
-                    }
-
-                    val overlapStart = max(segment.startSampleIndex, read.startSampleIndex)
-                    val overlapEnd = min(segment.endSampleIndexExclusive, readEnd)
-                    if (overlapEnd > overlapStart) {
-                        val sourceOffset =
-                            Math.toIntExact(overlapStart - read.startSampleIndex)
-                        val count = Math.toIntExact(overlapEnd - overlapStart)
-                        val destinationOffset =
-                            Math.toIntExact(overlapStart - segment.startSampleIndex)
-                        val pcm =
-                            segmentPcm
-                                ?: error("offline ASR segment buffer is missing")
-                        readBuffer.copyInto(
-                            destination = pcm,
-                            destinationOffset = destinationOffset,
-                            startIndex = sourceOffset,
-                            endIndex = sourceOffset + count,
-                        )
-                        writtenForSegment += count
-                    }
-
-                    if (segment.endSampleIndexExclusive <= readEnd) {
-                        val pcm =
-                            segmentPcm
-                                ?: error("offline ASR segment completed without PCM")
-                        require(writtenForSegment == pcm.size) {
-                            "offline ASR segment PCM is incomplete"
+                    while (
+                        segmentIndex < speechSegments.size &&
+                        speechSegments[segmentIndex].startSampleIndex < readEnd
+                    ) {
+                        currentCoroutineContext().ensureActive()
+                        val segment = speechSegments[segmentIndex]
+                        require(segment.endSampleIndexExclusive > read.startSampleIndex) {
+                            "speech segment was skipped during offline ASR"
                         }
 
-                        val result =
-                            engine.transcribe(
-                                samples = pcm,
-                                sampleRateHz = source.sampleRateHz,
-                            )
-                        require(result.isFinal) {
-                            "offline ASR did not return a final hypothesis"
+                        if (segmentPcm == null) {
+                            segmentPcm = ShortArray(Math.toIntExact(segment.sampleCount))
+                            writtenForSegment = 0
                         }
 
-                        output +=
-                            OfflineSegment(
-                                segmentIndex = segmentIndex,
-                                speechSegment = segment,
-                                hypothesis = result,
-                                absoluteTokens =
-                                    safeMapRelativeTokens(
-                                        tokens = result.tokens,
-                                        segment = segment,
-                                        source = TokenSource.SECOND_PASS,
-                                    ),
+                        val overlapStart = max(segment.startSampleIndex, read.startSampleIndex)
+                        val overlapEnd = min(segment.endSampleIndexExclusive, readEnd)
+                        if (overlapEnd > overlapStart) {
+                            val sourceOffset =
+                                Math.toIntExact(overlapStart - read.startSampleIndex)
+                            val count = Math.toIntExact(overlapEnd - overlapStart)
+                            val destinationOffset =
+                                Math.toIntExact(overlapStart - segment.startSampleIndex)
+                            val pcm =
+                                segmentPcm
+                                    ?: error("offline ASR segment buffer is missing")
+                            readBuffer.copyInto(
+                                destination = pcm,
+                                destinationOffset = destinationOffset,
+                                startIndex = sourceOffset,
+                                endIndex = sourceOffset + count,
+                            )
+                            writtenForSegment += count
+                        }
+
+                        if (segment.endSampleIndexExclusive <= readEnd) {
+                            val pcm =
+                                segmentPcm
+                                    ?: error("offline ASR segment completed without PCM")
+                            require(writtenForSegment == pcm.size) {
+                                "offline ASR segment PCM is incomplete"
+                            }
+
+                            val result =
+                                engine.transcribe(
+                                    samples = pcm,
+                                    sampleRateHz = source.sampleRateHz,
+                                )
+                            require(result.isFinal) {
+                                "offline ASR did not return a final hypothesis"
+                            }
+
+                            output +=
+                                OfflineSegment(
+                                    segmentIndex = segmentIndex,
+                                    speechSegment = segment,
+                                    hypothesis = result,
+                                    absoluteTokens =
+                                        safeMapRelativeTokens(
+                                            tokens = result.tokens,
+                                            segment = segment,
+                                            source = TokenSource.SECOND_PASS,
+                                        ),
+                                )
+
+                            processedSpeechSamples =
+                                Math.addExact(processedSpeechSamples, segment.sampleCount)
+                            progressListener?.onProgress(
+                                TranscriptionProgress(
+                                    phase = TranscriptionPhase.SECOND_PASS,
+                                    processedUnits = processedSpeechSamples,
+                                    totalUnits = speechSampleCount,
+                                ),
                             )
 
-                        processedSpeechSamples =
-                            Math.addExact(processedSpeechSamples, segment.sampleCount)
-                        progressListener?.onProgress(
-                            TranscriptionProgress(
-                                phase = TranscriptionPhase.SECOND_PASS,
-                                processedUnits = processedSpeechSamples,
-                                totalUnits = speechSampleCount,
-                            ),
-                        )
-
-                        segmentPcm = null
-                        writtenForSegment = 0
-                        segmentIndex += 1
-                    } else {
-                        break
+                            segmentPcm = null
+                            writtenForSegment = 0
+                            segmentIndex += 1
+                        } else {
+                            break
+                        }
                     }
+
+                    sourceCursor = readEnd
                 }
 
-                sourceCursor = readEnd
+                require(sourceCursor == totalSampleCount)
+                require(segmentIndex == speechSegments.size) {
+                    "PCM source ended before all offline ASR segments"
+                }
+                require(segmentPcm == null)
+                require(processedSpeechSamples == speechSampleCount)
+                output
             }
-
-            require(sourceCursor == totalSampleCount)
-            require(segmentIndex == speechSegments.size) {
-                "PCM source ended before all offline ASR segments"
-            }
-            require(segmentPcm == null)
-            require(processedSpeechSamples == speechSampleCount)
-            return output
-        } finally {
-            engine.close()
-            source.close()
         }
     }
 

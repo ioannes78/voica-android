@@ -76,8 +76,7 @@ class FastTranscriptionPipeline(
         firstPass: List<FirstPassSegment>,
         progressListener: ProgressListener?,
     ): List<TranscriptSegment> {
-        val engine = punctuationEngineFactory.open()
-        try {
+        return punctuationEngineFactory.open().use { engine ->
             val total = firstPass.size.toLong()
             val output = ArrayList<TranscriptSegment>(firstPass.size)
             progressListener?.onProgress(
@@ -117,9 +116,7 @@ class FastTranscriptionPipeline(
                     ),
                 )
             }
-            return output
-        } finally {
-            engine.close()
+            output
         }
     }
 

@@ -65,6 +65,34 @@ class FastTranscriptionPipelineTest {
     }
 
     @Test
+    fun cancellationClosesActiveSessionEngineAndPcmEvenWhenEngineCloseFails() = runBlocking {
+        val resolver = FakeResolver(ShortArray(12))
+        val asr = FakeStreamingAsrEngine(failOnClose = true)
+        val punctuation = FakePunctuationEngine()
+        val cancelled = java.util.concurrent.CancellationException("cancel during speech")
+        val failure = runCatching {
+            FastTranscriptionPipeline(
+                pcmSourceResolver = resolver,
+                vadEngineFactory = VadEngineFactory { FakeVadEngine(listOf(SpeechSegment(0, 10))) },
+                asrEngineFactory = StreamingAsrEngineFactory { asr },
+                punctuationEngineFactory = PunctuationEngineFactory { punctuation },
+                readChunkSamples = 4,
+            ).transcribe("recording-1") { update ->
+                if (update.phase == TranscriptionPhase.FIRST_PASS && (update.processedUnits ?: 0L) > 0L) {
+                    throw cancelled
+                }
+            }
+        }.exceptionOrNull()
+        assertTrue(failure === cancelled)
+        assertEquals(1, asr.sessions.size)
+        assertEquals(1, asr.sessions.single().closeCount)
+        assertTrue(asr.closed)
+        assertTrue(resolver.openedSources.all { it.closed })
+        assertTrue(cancelled.suppressed.any { it.message == "fixture engine close failure" })
+        assertTrue(!punctuation.closed)
+    }
+
+    @Test
     fun noSpeechDoesNotLoadAsrOrPunctuation() = runBlocking {
         val resolver = FakeResolver(ShortArray(8))
         val vad = FakeVadEngine(emptyList())
@@ -195,7 +223,7 @@ class FastTranscriptionPipelineTest {
         }
     }
 
-    private class FakeStreamingAsrEngine : StreamingAsrEngine {
+    private class FakeStreamingAsrEngine(private val failOnClose: Boolean = false) : StreamingAsrEngine {
         override val model = descriptor(ModelKind.ASR_STREAMING, "asr")
         override val capabilities =
             AsrCapabilities(
@@ -211,15 +239,17 @@ class FastTranscriptionPipelineTest {
 
         val acceptedSampleCounts = mutableListOf<Int>()
         private var sessionIndex = 0
+        val sessions = mutableListOf<FakeSession>()
         var closed = false
 
         override suspend fun openSession(): StreamingAsrSession {
             sessionIndex += 1
-            return FakeSession(sessionIndex, acceptedSampleCounts)
+            return FakeSession(sessionIndex, acceptedSampleCounts).also(sessions::add)
         }
 
         override fun close() {
             closed = true
+            if (failOnClose) error("fixture engine close failure")
         }
     }
 
@@ -228,6 +258,7 @@ class FastTranscriptionPipelineTest {
         private val acceptedSampleCounts: MutableList<Int>,
     ) : StreamingAsrSession {
         private var accepted = 0
+        var closeCount = 0
 
         override suspend fun acceptSamples(
             samples: ShortArray,
@@ -256,7 +287,7 @@ class FastTranscriptionPipelineTest {
 
         override suspend fun reset() = Unit
 
-        override fun close() = Unit
+        override fun close() { closeCount++ }
     }
 
     private class FakePunctuationEngine : PunctuationEngine {

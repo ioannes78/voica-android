@@ -101,6 +101,26 @@ class HighQualityTranscriptionPipelineTest {
     }
 
     @Test
+    fun unsupportedOfflineEngineStillClosesAllResources() = runBlocking {
+        val resolver = FakeResolver(ShortArray(12))
+        val offline = FakeOfflineEngine(PunctuationCapability.NONE, false, supportsSecondPass = false)
+        val failure = runCatching {
+            HighQualityTranscriptionPipeline(
+                pcmSourceResolver = resolver,
+                vadEngineFactory = VadEngineFactory { FakeVadEngine(listOf(SpeechSegment(0, 5))) },
+                secondPassAsrEngineFactory = SecondPassAsrEngineFactory { offline },
+                punctuationEngineFactory = null,
+                readChunkSamples = 4,
+            ).transcribe("recording-1")
+        }.exceptionOrNull()
+        assertTrue(failure is IllegalArgumentException)
+        assertTrue(offline.closed)
+        assertEquals(2, resolver.openCount)
+        assertTrue(resolver.openedSources.all { it.closed })
+        assertTrue(offline.acceptedCounts.isEmpty())
+    }
+
+    @Test
     fun externalPunctuationIsAppliedWhenOfflineModelDeclaresNone() = runBlocking {
         val resolver = FakeResolver(ShortArray(8) { (it + 1).toShort() })
         val punctuation = FakePunctuationEngine()
@@ -249,6 +269,7 @@ class HighQualityTranscriptionPipelineTest {
     private class FakeOfflineEngine(
         private val punctuationCapability: PunctuationCapability,
         private val addTerminalPunctuation: Boolean,
+        supportsSecondPass: Boolean = true,
     ) : SecondPassAsrEngine {
         override val model = descriptor(ModelKind.ASR_SECOND_PASS, "offline")
         override val capabilities =
@@ -260,11 +281,12 @@ class HighQualityTranscriptionPipelineTest {
                 supportsConfidence = false,
                 supportsInverseTextNormalization = true,
                 punctuationCapability = punctuationCapability,
-                supportsSecondPass = true,
+                supportsSecondPass = supportsSecondPass,
             )
         val acceptedCounts = mutableListOf<Int>()
         val acceptedSamples = mutableListOf<ShortArray>()
         private var callIndex = 0
+        var closed = false
 
         override suspend fun transcribe(
             samples: ShortArray,
@@ -283,7 +305,7 @@ class HighQualityTranscriptionPipelineTest {
             )
         }
 
-        override fun close() = Unit
+        override fun close() { closed = true }
     }
 
     private class FakePunctuationEngine : PunctuationEngine {

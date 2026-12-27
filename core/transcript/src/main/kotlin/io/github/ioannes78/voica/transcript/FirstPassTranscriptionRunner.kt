@@ -45,15 +45,10 @@ internal class FirstPassTranscriptionRunner(
         val totalSampleCount = vadSource.totalSampleCount
 
         val speechSegments =
-            try {
-                val vad = vadEngineFactory.open()
-                try {
-                    vad.analyze(vadSource, progressListener)
-                } finally {
-                    vad.close()
+            vadSource.use { source ->
+                vadEngineFactory.open().use { vad ->
+                    vad.analyze(source, progressListener)
                 }
-            } finally {
-                vadSource.close()
             }
 
         validateSpeechSegments(speechSegments, totalSampleCount)
@@ -98,136 +93,133 @@ internal class FirstPassTranscriptionRunner(
         val source =
             pcmSourceResolver.resolvePcmSource(recordingId)
                 ?: error("canonical PCM source disappeared before first-pass ASR")
-        require(source.totalSampleCount == expectedTotalSampleCount) {
-            "canonical PCM sample count changed between VAD and ASR"
-        }
-
-        val engine =
-            try {
-                asrEngineFactory.open()
-            } catch (error: Throwable) {
-                source.close()
-                throw error
+        return source.use {
+            require(source.totalSampleCount == expectedTotalSampleCount) {
+                "canonical PCM sample count changed between VAD and ASR"
             }
-        require(engine.capabilities.supportsStreaming) {
-            "first-pass transcription requires a streaming ASR engine"
-        }
-
-        try {
-            val output = ArrayList<FirstPassSegment>(speechSegments.size)
-            val buffer = ShortArray(readChunkSamples)
-            var sourceCursor = 0L
-            var segmentIndex = 0
-            var session: StreamingAsrSession? = null
-            var processedSpeechSamples = 0L
-
-            progressListener?.onProgress(
-                TranscriptionProgress(
-                    phase = TranscriptionPhase.FIRST_PASS,
-                    processedUnits = 0L,
-                    totalUnits = speechSampleCount,
-                ),
-            )
-
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val read = source.read(buffer) ?: break
-                require(read.startSampleIndex == sourceCursor) {
-                    "PCM source is not sequential during ASR"
+            asrEngineFactory.open().use { engine ->
+                require(engine.capabilities.supportsStreaming) {
+                    "first-pass transcription requires a streaming ASR engine"
                 }
-                require(read.sampleCount in 1..buffer.size)
-                val readEnd = Math.addExact(read.startSampleIndex, read.sampleCount.toLong())
-                require(readEnd <= expectedTotalSampleCount)
+                var session: StreamingAsrSession? = null
+                try {
+                    val output = ArrayList<FirstPassSegment>(speechSegments.size)
+                    val buffer = ShortArray(readChunkSamples)
+                    var sourceCursor = 0L
+                    var segmentIndex = 0
+                    var processedSpeechSamples = 0L
 
-                while (
-                    segmentIndex < speechSegments.size &&
-                    speechSegments[segmentIndex].startSampleIndex < readEnd
-                ) {
-                    currentCoroutineContext().ensureActive()
-                    val segment = speechSegments[segmentIndex]
-                    require(segment.endSampleIndexExclusive > read.startSampleIndex) {
-                        "speech segment was skipped by PCM reader"
-                    }
+                    progressListener?.onProgress(
+                        TranscriptionProgress(
+                            phase = TranscriptionPhase.FIRST_PASS,
+                            processedUnits = 0L,
+                            totalUnits = speechSampleCount,
+                        ),
+                    )
 
-                    val overlapStart = max(segment.startSampleIndex, read.startSampleIndex)
-                    val overlapEnd = min(segment.endSampleIndexExclusive, readEnd)
-
-                    if (overlapEnd > overlapStart) {
-                        if (session == null) {
-                            session = engine.openSession()
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = source.read(buffer) ?: break
+                        require(read.startSampleIndex == sourceCursor) {
+                            "PCM source is not sequential during ASR"
                         }
+                        require(read.sampleCount in 1..buffer.size)
+                        val readEnd = Math.addExact(read.startSampleIndex, read.sampleCount.toLong())
+                        require(readEnd <= expectedTotalSampleCount)
 
-                        val targetOffset =
-                            Math.toIntExact(overlapStart - read.startSampleIndex)
-                        val count = Math.toIntExact(overlapEnd - overlapStart)
-                        session.acceptSamples(
-                            samples = buffer,
-                            offset = targetOffset,
-                            count = count,
-                        )
-                        session.decode()
-
-                        processedSpeechSamples =
-                            Math.addExact(processedSpeechSamples, count.toLong())
-                        progressListener?.onProgress(
-                            TranscriptionProgress(
-                                phase = TranscriptionPhase.FIRST_PASS,
-                                processedUnits = processedSpeechSamples,
-                                totalUnits = speechSampleCount,
-                            ),
-                        )
-                    }
-
-                    if (segment.endSampleIndexExclusive <= readEnd) {
-                        val completedSession =
-                            session
-                                ?: error("speech segment completed without PCM samples")
-                        val final =
-                            try {
-                                completedSession.finishInput()
-                            } finally {
-                                completedSession.close()
+                        while (
+                            segmentIndex < speechSegments.size &&
+                            speechSegments[segmentIndex].startSampleIndex < readEnd
+                        ) {
+                            currentCoroutineContext().ensureActive()
+                            val segment = speechSegments[segmentIndex]
+                            require(segment.endSampleIndexExclusive > read.startSampleIndex) {
+                                "speech segment was skipped by PCM reader"
                             }
-                        session = null
-                        require(final.isFinal) {
-                            "streaming ASR did not return a final hypothesis"
+
+                            val overlapStart = max(segment.startSampleIndex, read.startSampleIndex)
+                            val overlapEnd = min(segment.endSampleIndexExclusive, readEnd)
+
+                            if (overlapEnd > overlapStart) {
+                                if (session == null) {
+                                    session = engine.openSession()
+                                }
+
+                                val targetOffset =
+                                    Math.toIntExact(overlapStart - read.startSampleIndex)
+                                val count = Math.toIntExact(overlapEnd - overlapStart)
+                                session.acceptSamples(
+                                    samples = buffer,
+                                    offset = targetOffset,
+                                    count = count,
+                                )
+                                session.decode()
+
+                                processedSpeechSamples =
+                                    Math.addExact(processedSpeechSamples, count.toLong())
+                                progressListener?.onProgress(
+                                    TranscriptionProgress(
+                                        phase = TranscriptionPhase.FIRST_PASS,
+                                        processedUnits = processedSpeechSamples,
+                                        totalUnits = speechSampleCount,
+                                    ),
+                                )
+                            }
+
+                            if (segment.endSampleIndexExclusive <= readEnd) {
+                                val completedSession =
+                                    session
+                                        ?: error("speech segment completed without PCM samples")
+                                // Transfer ownership before closing; never retry an uncertain close.
+                                session = null
+                                val final = completedSession.use { it.finishInput() }
+                                require(final.isFinal) {
+                                    "streaming ASR did not return a final hypothesis"
+                                }
+
+                                output +=
+                                    FirstPassSegment(
+                                        segmentIndex = segmentIndex,
+                                        speechSegment = segment,
+                                        hypothesis = final,
+                                        absoluteTokens =
+                                            safeMapRelativeTokens(
+                                                tokens = final.tokens,
+                                                segment = segment,
+                                                source = TokenSource.FIRST_PASS,
+                                            ),
+                                    )
+                                segmentIndex += 1
+                            } else {
+                                break
+                            }
                         }
 
-                        output +=
-                            FirstPassSegment(
-                                segmentIndex = segmentIndex,
-                                speechSegment = segment,
-                                hypothesis = final,
-                                absoluteTokens =
-                                    safeMapRelativeTokens(
-                                        tokens = final.tokens,
-                                        segment = segment,
-                                        source = TokenSource.FIRST_PASS,
-                                    ),
-                            )
-                        segmentIndex += 1
-                    } else {
-                        break
+                        sourceCursor = readEnd
                     }
+
+                    val unfinished = session
+                    session = null
+                    unfinished?.close()
+                    require(sourceCursor == expectedTotalSampleCount) {
+                        "PCM source ended before its declared sample count"
+                    }
+                    require(segmentIndex == speechSegments.size) {
+                        "PCM source ended before all speech segments were transcribed"
+                    }
+                    require(processedSpeechSamples == speechSampleCount) {
+                        "ASR processed speech sample count mismatch"
+                    }
+                    output
+                } catch (failure: Throwable) {
+                    try {
+                        session?.close()
+                    } catch (closeFailure: Throwable) {
+                        if (closeFailure !== failure) failure.addSuppressed(closeFailure)
+                    }
+                    throw failure
                 }
-
-                sourceCursor = readEnd
             }
-
-            session?.close()
-            require(sourceCursor == expectedTotalSampleCount) {
-                "PCM source ended before its declared sample count"
-            }
-            require(segmentIndex == speechSegments.size) {
-                "PCM source ended before all speech segments were transcribed"
-            }
-            require(processedSpeechSamples == speechSampleCount) {
-                "ASR processed speech sample count mismatch"
-            }
-            return output
-        } finally {
-            engine.close()
-            source.close()
         }
     }
 }

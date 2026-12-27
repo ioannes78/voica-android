@@ -159,3 +159,12 @@ B1 实测 HEAD `7c6c4c74eb95fa75975450dde4e45bbcc3b1dbb4`：Android PR CI #3347 
 - persistCompleted 继续使用原 segment/token 写入和 COMPLETED 同一事务，增加完整当前版本状态及 expectedLineage 的事务内核验。文件 coordinator 必须传入其已绑定的 lineage；历史调用仍保留原可选参数行为，不称为全库迁移。transition/terminal read-check-write 同一 Room 事务，避免取消读旧状态后覆盖已经提交的 COMPLETED。保留原失败恢复和搜索索引回调。
 - 增加 Room 回归：错 generation 拒绝创建、准入后改 SHA 拒绝提交、DELETING 拒绝新建与提交、当前 lineage 成功提交、终态取消拒绝；更新原 app coordinator fixture 以真实 Room metadata 支持新 guard。CI 具名 XML marker 待运行。
 - 该 guard 仅保护 Room 元数据与写事务，不锁定文件系统，也不是原生 CPU owner 的终止/释放证明。原始音频 SHA/WAV 校验仍由 B1 resolver 完成，未覆盖非合作写入或历史调用方的完整迁移；Stage12C 索引回调仍在提交之后。CoreQA 实际运行、权重、激活、APK 与设备均未授权；不修改 Room schema、Direct/Long、main 或 versionCode 97。
+
+B2 实测 HEAD `68e92488ef2748c27b76dd3d188ef8edc6d3c61f`：Android PR CI #3348 / 52102604704 / Fast PR Gate 161106815792 SUCCESS，实际日志 `COREQA_PRODUCT_FILE_RESULT_TX currentRoomLineage=true staleCommitDenied=true cancelAfterCompleteDenied=true execution=false`、R8 compile-only/no publish/device；三个 APK gate SKIPPED。Quality #536 / 52102604661 SUCCESS；Cloud #181 / 52102604651 SUCCESS；Production #1949 SKIPPED。
+
+### B3：复用文件 ASR 管线及异常资源生命周期
+
+- 将现有普通 TranscriptionCoordinator 的 FAST / HIGH_QUALITY 实际管线适配原样提取为共享 FileTranscriptionPipelineRunner，保留 VAD、参数、标点、时间轴、原 fallback warning、Room 提交和普通模型租约流程；没有新增 ASR 引擎或第二套流程。CoreQA preparation 保留完整 pinned ModelDescriptorSnapshot / settings 元数据，使同一 FileTranscriptionRequestFactory 可复核 CPU 请求和版本一致性；仍无 actual CoreQA runner caller。
+- 修复 FirstPassTranscriptionRunner 与 HighQualityTranscriptionPipeline 已存在的资源清理漏洞：PCM sample count 与 engine capability 检查移入 closeable ownership scope；流式进行中取消/异常时主动清理当前 session，再关闭 engine、PCM。正常完成 session 转移所有权再 close，避免异常时重复关闭；使用 nested use 保留首要异常及后续 close 异常。VAD 与 FAST punctuation 同样通过现有 Closeable 所有权释放。
+- 现有 native engine close() 的返回仍不是独立终止/释放证明，不能用于 CoreQaProtectedCpuTask releaseConfirmed；不得根据假引擎的关闭测试授权实际 CPU owner。产品独占 owner 与真实执行管线的串接仍需可信 owner 终止证据、稳定受保护存储的实际 ActiveModel 绑定，以及独立授权；既有自动说话人分离的产品实际衔接尚未开放。
+- 新增实际共享 transcript 模块 JVM 回归：流式取消 + engine close 抛异常时 session/engine/PCM 均尝试清理且保留 cancellation；不支持离线 ASR capability 的 engine 拒绝并关闭。新增源码门禁限定 shared runner 只允许现有 coordinator，拒绝 CoreQA preparation/app/worker 直接调用。无 Room schema、版本号、Direct/Long 或生产分支变更，所有历史限制不变。CI 具名 marker 待验证。

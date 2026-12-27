@@ -65,6 +65,9 @@ PRODUCT_EVIDENCE_FILE = MAIN + "CoreQaProductModelEvidenceReader.kt"
 PRODUCT_EVIDENCE_SYMBOLS = re.compile(r"\b(?:CoreQaProductModelEvidenceReader|withVerifiedProductModelEvidence|CoreQaProtectedModelUse|acquireVerifiedProductModelUse)\b")
 PRODUCT_STORAGE_LEASE_FILE = MAIN + "CoreQaModelQuarantine.kt"
 PRODUCT_STORAGE_LEASE_SYMBOLS = re.compile(r"\b(?:CoreQaProductStorageLease|acquireProductModelStorageLease|CoreQaProductStorageReleaseUnconfirmed)\b")
+FILE_PIPELINE_RUNNER = MAIN + "FileTranscriptionPipelineRunner.kt"
+FILE_PIPELINE_COORDINATOR = MAIN + "TranscriptionCoordinator.kt"
+FILE_PIPELINE_SYMBOLS = re.compile(r"\b(?:runExistingFileTranscriptionPipeline|FileTranscriptionActiveModels|FileTranscriptionPipelineResult)\b")
 PRODUCT_FILE_PREP = MAIN + "CoreQaProductFileTranscriptionPreparation.kt"
 PRODUCT_FILE_PREP_SYMBOLS = re.compile(r"\b(?:CoreQaProductFileTranscriptionPreparation|CoreQaPreparedFileTranscription|prepareProductFileTranscription|fromPinnedProductFileTranscriptionManifest|forPinnedProductFilePreparationTest)\b")
 PRODUCT_TASK_FILE = MAIN + "CoreQaProductTaskRequests.kt"
@@ -91,6 +94,7 @@ def validate(sources):
     assert LOCAL_JOURNAL_FILE in sources, "Missing strict local journal implementation"
     assert LOCAL_OWNER in sources, "Missing scoped local product owner"
     assert PRODUCT_CPU_FILE in sources, "Missing product CPU policy"
+    assert FILE_PIPELINE_RUNNER in sources and FILE_PIPELINE_COORDINATOR in sources, "Missing shared file transcription runner"
     assert PRODUCT_FILE_PREP in sources, "Missing product file transcription preparation"
     assert CPU_VALIDATION_OBSERVATION_FILES <= sources.keys(), "Missing CPU validation observation implementation"
     assert PRODUCT_CONFIRM_FILE in sources, "Missing scoped product confirmation transaction"
@@ -99,6 +103,8 @@ def validate(sources):
     assert "inventory, fixtureWriteScope = false)" in confirm, "Real pinned confirmation factory must be read-only"
     assert PRODUCT_EVIDENCE_FILE in sources and PRODUCT_TASK_FILE in sources, "Missing product model evidence/task plan"
     for path, text in sources.items():
+        if path not in (FILE_PIPELINE_RUNNER, FILE_PIPELINE_COORDINATOR):
+            assert FILE_PIPELINE_SYMBOLS.search(text) is None, f"Shared file pipeline outside existing coordinator: {path}"
         if path != PRODUCT_FILE_PREP:
             assert PRODUCT_FILE_PREP_SYMBOLS.search(text) is None, f"Product file transcription outside reviewed scope: {path}"
         else:

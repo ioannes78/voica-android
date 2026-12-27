@@ -268,6 +268,11 @@ class CoreQaPolicyTest {
         assertEquals(2, prepared.request.configSnapshotSchemaVersion)
         assertTrue(prepared.request.effectiveConfigSnapshot.contains("funasr-nano-int8"))
         assertTrue(prepared.cpuRequest.modelIds.contains("funasr-nano-int8"))
+        assertEquals(prepared.cpuRequest.modelIds.toSet(), prepared.modelMetadata.all.map { it.descriptor.modelId }.toSet())
+        assertEquals(prepared.request, FileTranscriptionRequestFactory.build(
+            prepared.input.lineage.recordingId, TranscriptionMode.HIGH_QUALITY, prepared.input.lineage,
+            prepared.input.totalSampleCount, prepared.modelMetadata,
+        ))
         assertNotNull(prepared.autoDiarizationRequest)
         prepared.input.resolvePcmSource("fixture")?.close()
         assertEquals(2, closed)

@@ -19,6 +19,7 @@ internal data class CoreQaPreparedFileTranscription(
     val cpuRequest: CoreQaProductCpuRequest,
     val autoDiarizationRequest: CoreQaProductCpuRequest?,
     val settings: LocalSpeechSettings,
+    val modelMetadata: FileTranscriptionModelMetadata,
 ) {
     val executionAllowed: Boolean get() = false
 }
@@ -79,7 +80,7 @@ internal class CoreQaProductFileTranscriptionPreparation private constructor(
             buildProductDiarizationRequest("$taskId:diarization", settings).also { next ->
                 check(next.modelIds.all { it in inventory })
             } else null
-        return CoreQaPreparedFileTranscription(input, version, cpu, diarization, settings)
+        return CoreQaPreparedFileTranscription(input, version, cpu, diarization, settings, models)
     }
 
     companion object {

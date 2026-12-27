@@ -13,6 +13,14 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
     def test_current_sources_pass(self):
         boundary.validate(self.sources)
 
+    def test_shared_file_pipeline_not_called_from_coreqa(self):
+        for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.PRODUCT_FILE_PREP,
+                     boundary.MAIN + "Injected.kt"):
+            mutated = dict(self.sources)
+            mutated[path] = mutated.get(path, "") + "\nfun bypass() = runExistingFileTranscriptionPipeline()"
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+
     def test_host_reference_in_product_or_ordinary_app_rejected(self):
         for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt",
                      "engine/local-llm/src/main/kotlin/Injected.kt"):

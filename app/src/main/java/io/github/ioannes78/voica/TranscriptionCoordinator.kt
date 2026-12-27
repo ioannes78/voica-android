@@ -9,7 +9,6 @@ import io.github.ioannes78.voica.database.TranscriptTokenWrite
 import io.github.ioannes78.voica.database.TranscriptionRepository
 import io.github.ioannes78.voica.database.TranscriptionStateValue
 import io.github.ioannes78.voica.model.ActiveModel
-import io.github.ioannes78.voica.model.ModelDescriptorSnapshot
 import io.github.ioannes78.voica.model.ModelKind
 import io.github.ioannes78.voica.model.ModelLease
 import io.github.ioannes78.voica.model.ModelManager
@@ -26,8 +25,6 @@ import io.github.ioannes78.voica.sherpa.SileroVadSettings
 import io.github.ioannes78.voica.sherpa.StreamingZipformerSettings
 import io.github.ioannes78.voica.sherpa.createSherpaLargeOfflineAsrEngine
 import io.github.ioannes78.voica.sherpa.createSherpaStreamingAsrEngine
-import io.github.ioannes78.voica.transcript.FastTranscriptionPipeline
-import io.github.ioannes78.voica.transcript.HighQualityTranscriptionPipeline
 import io.github.ioannes78.voica.transcript.PunctuationEngineFactory
 import io.github.ioannes78.voica.transcript.ProgressListener
 import io.github.ioannes78.voica.transcript.SecondPassAsrEngineFactory
@@ -386,88 +383,9 @@ class TranscriptionCoordinator(
                         )
                 }
 
-            val completed =
-                when (mode) {
-                    TranscriptionMode.FAST -> {
-                        val result =
-                            FastTranscriptionPipeline(
-                                pcmSourceResolver = input,
-                                vadEngineFactory =
-                                    engineProvider.vadFactory(
-                                        models.vad,
-                                        models.performance.effectiveThreads,
-                                        models.vadSettings,
-                                    ),
-                                asrEngineFactory =
-                                    engineProvider.firstPassFactory(
-                                        checkNotNull(models.firstPass),
-                                        models.performance.effectiveThreads,
-                                        models.realtimeSettings,
-                                    ),
-                                punctuationEngineFactory =
-                                    engineProvider.punctuationFactory(
-                                        checkNotNull(models.punctuation),
-                                        models.performance.effectiveThreads,
-                                    ),
-                            ).transcribe(
-                                recordingId = recordingId,
-                                progressListener = progressListener,
-                            )
-                        CompletedPipeline(
-                            segments = result.transcriptSegments,
-                            warning = null,
-                        )
-                    }
-
-                    TranscriptionMode.HIGH_QUALITY -> {
-                        val secondPass =
-                            models.secondPass
-                                ?: error("offline mode is missing offline ASR")
-                        val result =
-                            HighQualityTranscriptionPipeline(
-                                pcmSourceResolver = input,
-                                vadEngineFactory =
-                                    engineProvider.vadFactory(
-                                        models.vad,
-                                        models.performance.effectiveThreads,
-                                        models.vadSettings,
-                                    ),
-                                secondPassAsrEngineFactory =
-                                    engineProvider.secondPassFactory(
-                                        model = secondPass,
-                                        numThreads = models.performance.effectiveThreads,
-                                        senseVoiceSettings = models.senseVoiceSettings,
-                                        funAsrSettings = models.funAsrSettings,
-                                        qwenSettings = models.qwenSettings,
-                                    ),
-                                punctuationEngineFactory =
-                                    models.punctuation?.let { punctuation ->
-                                        engineProvider.punctuationFactory(
-                                            punctuation,
-                                            models.performance.effectiveThreads,
-                                        )
-                                    },
-                                timelineAlignmentAsrEngineFactory =
-                                    models.timelineAlignment?.let { alignmentModel ->
-                                        engineProvider.firstPassFactory(
-                                            alignmentModel,
-                                            models.performance.effectiveThreads,
-                                            LocalRealtimeAsrSettings(),
-                                        )
-                                    },
-                            ).transcribe(
-                                recordingId = recordingId,
-                                progressListener = progressListener,
-                            )
-                        CompletedPipeline(
-                            segments = result.transcriptSegments,
-                            warning =
-                                result.secondPassFallbackError
-                                    ?: result.punctuationFallbackError
-                                    ?: result.timelineAlignmentFallbackError,
-                        )
-                    }
-                }
+            val completed = runExistingFileTranscriptionPipeline(
+                recordingId, mode, input, models, engineProvider, progressListener,
+            )
 
             input.requireCurrent()
             transcriptionRepository.persistCompleted(
@@ -538,7 +456,7 @@ class TranscriptionCoordinator(
     private suspend fun resolveActiveModels(
         mode: TranscriptionMode,
         settings: LocalSpeechSettings,
-    ): ActiveModels {
+    ): FileTranscriptionActiveModels {
         val performance = settings.resolvePerformance()
         val vad = modelManager.activeModel(Stage8ModelIds.VAD)
         val punctuation = modelManager.activeModel(Stage8ModelIds.PUNCTUATION)
@@ -614,7 +532,7 @@ class TranscriptionCoordinator(
             throw MissingTranscriptionModelsException(missing)
         }
 
-        return ActiveModels(
+        return FileTranscriptionActiveModels(
             vad = checkNotNull(vad),
             firstPass = firstPassSelection,
             punctuation =
@@ -684,47 +602,5 @@ class TranscriptionCoordinator(
                     )
                 },
         )
-
-    private data class ActiveModels(
-        val vad: ActiveModel,
-        val firstPass: ActiveModel?,
-        val punctuation: ActiveModel?,
-        val secondPass: ActiveModel?,
-        val timelineAlignment: ActiveModel?,
-        val realtimeAsrChoice: RealtimeAsrModelChoice,
-        val offlineAsrQualityChoice: OfflineAsrQualityChoice,
-        val realtimeSettings: LocalRealtimeAsrSettings,
-        val performance: ResolvedSpeechPerformance,
-        val senseVoiceSettings: LocalSenseVoiceSettings,
-        val funAsrSettings: LocalFunAsrSettings,
-        val qwenSettings: LocalQwenAsrSettings,
-        val vadSettings: LocalVadSettings,
-    ) {
-        fun metadata(): FileTranscriptionModelMetadata {
-            fun ActiveModel.snapshot() = ModelDescriptorSnapshot(descriptor, manifestDigest)
-            return FileTranscriptionModelMetadata(vad.snapshot(), firstPass?.snapshot(), punctuation?.snapshot(),
-                secondPass?.snapshot(), timelineAlignment?.snapshot(), realtimeAsrChoice, offlineAsrQualityChoice,
-                realtimeSettings, performance, senseVoiceSettings, funAsrSettings, qwenSettings, vadSettings)
-        }
-
-        val primaryAsrModelId: String?
-            get() = secondPass?.descriptor?.modelId ?: firstPass?.descriptor?.modelId
-
-        val all: List<ActiveModel>
-            get() =
-                listOfNotNull(vad, firstPass, punctuation, secondPass, timelineAlignment)
-                    .distinctBy {
-                        Triple(
-                            it.descriptor.modelId,
-                            it.descriptor.version,
-                            it.descriptor.revision,
-                        )
-                    }
-    }
-
-    private data class CompletedPipeline(
-        val segments: List<TranscriptSegment>,
-        val warning: String?,
-    )
 
 }
