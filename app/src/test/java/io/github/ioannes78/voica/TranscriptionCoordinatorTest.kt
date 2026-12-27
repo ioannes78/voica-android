@@ -6,6 +6,13 @@ import androidx.test.core.app.ApplicationProvider
 import io.github.ioannes78.voica.audio.PcmReadResult
 import io.github.ioannes78.voica.audio.PcmSource
 import io.github.ioannes78.voica.audio.PcmSourceResolver
+import io.github.ioannes78.voica.database.AudioAssetEntity
+import io.github.ioannes78.voica.database.AudioAssetRole
+import io.github.ioannes78.voica.database.AudioDerivationEntity
+import io.github.ioannes78.voica.database.AudioDerivationState
+import io.github.ioannes78.voica.database.AudioIntegrityState
+import io.github.ioannes78.voica.database.AudioValidationState
+import io.github.ioannes78.voica.audio.CanonicalPcmProfile
 import io.github.ioannes78.voica.database.CanonicalTranscriptionLineage
 import io.github.ioannes78.voica.database.RecordingEntity
 import io.github.ioannes78.voica.database.RecordingSourceType
@@ -97,6 +104,21 @@ class TranscriptionCoordinatorTest {
                     updatedAtMs = 1L,
                 ),
             )
+            database.recordingDao().insertAssetIgnore(AudioAssetEntity(
+                assetId = "canonical-1", recordingId = RECORDING_ID,
+                role = AudioAssetRole.CANONICAL_WAV, relativePath = "canonical/test.wav",
+                container = "WAV", codec = "PCM", sampleFormat = "PCM16_LE",
+                sampleRateHz = 16000, channelCount = 1, sizeBytes = 44L + TOTAL_SAMPLES * 2L,
+                sha256 = "a".repeat(64), integrityState = AudioIntegrityState.VERIFIED,
+                formatValidationState = AudioValidationState.VALID, createdAtMs = 1L, verifiedAtMs = 1L,
+            ))
+            database.recordingDao().upsertDerivation(AudioDerivationEntity(
+                recordingId = RECORDING_ID, profileId = CanonicalPcmProfile.PROFILE_ID,
+                sourceSha256 = "b".repeat(64), sourceAssetId = "device-1",
+                outputAssetId = "canonical-1", pipelineVersion = 1, state = AudioDerivationState.READY,
+                startedAtMs = 1L, updatedAtMs = 1L, completedAtMs = 1L, errorCode = null, errorDetail = null,
+            ))
+
         }
     }
 

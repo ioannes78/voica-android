@@ -251,6 +251,13 @@ jobs:
           lineage = "changedCanonicalIdentityCannotPersistCompletedVersion"
           assert lineage in lineage_cases and all(lineage_cases[lineage].find(k) is None for k in ("skipped","failure","error"))
           print("COREQA_PRODUCT_FILE_PREPARATION existingVersion=true boundCanonical=true staleLineageDenied=true execution=false")
+          bound_tx = ET.parse(Path("core/database/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.database.TranscriptionRepositoryTest.xml")).getroot()
+          bound_cases = {c.get("name"): c for c in bound_tx.findall(".//testcase")}
+          bound_expected = {"boundVersionRejectsStaleRoomLineageAtCreateAndCommit",
+                            "boundVersionCommitsOnlyCurrentLineageAndCannotBeCancelledAfterCompletion"}
+          assert bound_expected <= bound_cases.keys()
+          assert all(bound_cases[name].find(k) is None for name in bound_expected for k in ("skipped","failure","error"))
+          print("COREQA_PRODUCT_FILE_RESULT_TX currentRoomLineage=true staleCommitDenied=true cancelAfterCompleteDenied=true execution=false")
           task_expected = {"productTaskRequestsReuseFileSpeechAndSummaryContracts",
                            "productStorageBackedAdmissionRejectsCallerFabricatedReadiness"}
           assert task_expected <= cpu_cases.keys(), "product task dependency coverage missing"

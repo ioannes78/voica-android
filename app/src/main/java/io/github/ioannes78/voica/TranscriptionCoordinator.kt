@@ -370,7 +370,7 @@ class TranscriptionCoordinator(
                 throw CancellationException("recording is being deleted")
             }
             input.requireCurrent()
-            val createdTranscriptionId = transcriptionRepository.create(request)
+            val createdTranscriptionId = transcriptionRepository.createBound(request, input.lineage)
             transcriptionId = createdTranscriptionId
 
             val progressListener =
@@ -473,6 +473,7 @@ class TranscriptionCoordinator(
             transcriptionRepository.persistCompleted(
                 transcriptionId = createdTranscriptionId,
                 segments = completed.segments.map(::toWrite),
+                expectedLineage = input.lineage,
             )
 
             leases.asReversed().forEach { lease ->
