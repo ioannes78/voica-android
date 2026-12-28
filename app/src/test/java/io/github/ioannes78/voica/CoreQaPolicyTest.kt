@@ -437,6 +437,43 @@ class CoreQaPolicyTest {
         }
     }
 
+    @Test fun productSummaryRuntimeReusesFrozenCpuSchemasAndDeniesMissingModel() {
+        val asset = cpuAdmissionAsset() ?: return
+        val gate = CoreQaProductCpuAdmission.forPinnedProductCpuTest(asset.inputStream())
+        val direct = gate.prepareProductSummaryRuntime("direct", CoreQaSummaryOutputShape.FINAL, setOf("S00001"))
+        val map = gate.prepareProductSummaryRuntime("map", CoreQaSummaryOutputShape.INTERMEDIATE,
+            setOf("S00001"), setOf("U00001"))
+        assertEquals(Stage172OfflineSummaryModelContract.MODEL_ID, direct.identity.modelId)
+        assertEquals(Stage172OfflineSummaryModelContract.ARTIFACT_SHA256, direct.identity.sha256)
+        assertEquals("0.18.0", direct.identity.runtimeVersion)
+        assertEquals(direct.identity, map.identity)
+        assertEquals(effectiveFrozenSummaryCpuConfig(OfflineSummaryLocalLlmPreset.configFor(setOf("S00001"))),
+            direct.cpuRequest.effectiveSummaryConfig)
+        assertEquals(effectiveFrozenSummaryCpuConfig(OfflineSummaryLocalLlmPreset.configForIntermediate(
+            setOf("U00001"), setOf("S00001"))), map.cpuRequest.effectiveSummaryConfig)
+        assertFalse(direct.executionAllowed)
+        assertFalse(map.executionAllowed)
+        val root = java.nio.file.Files.createTempDirectory("summary-preparation").toFile()
+        try {
+            val tampered = direct.copy(cpuRequest = direct.cpuRequest.copy(effectiveSummaryConfig =
+                requireNotNull(direct.cpuRequest.effectiveSummaryConfig).copy(maxNumTokens = 4001)))
+            assertThrows(IllegalStateException::class.java) {
+                gate.reservePreparedSummaryRuntime(tampered, root, { error("no asset") }, {}) {
+                    error("tampered plan must fail before resource observation")
+                }
+            }
+            assertThrows(IllegalStateException::class.java) {
+                gate.reservePreparedSummaryRuntime(direct, root, { error("managed Gemma cannot be builtin") }, {}) {
+                    cpuObservation(direct.cpuRequest.modelIds)
+                }
+            }
+            assertFalse(root.resolve("models").exists())
+            assertFalse(root.resolve("model-install-journal").exists())
+            val next = checkNotNull(gate.reserveProductCpuTask(map.cpuRequest) { cpuObservation(map.cpuRequest.modelIds) })
+            assertTrue(gate.releaseUnusedProductCpuTask(next))
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun productStorageBackedAdmissionRejectsCallerFabricatedReadiness() {
         val asset = cpuAdmissionAsset() ?: return
         val gate = CoreQaProductCpuAdmission.forPinnedProductCpuTest(asset.inputStream())

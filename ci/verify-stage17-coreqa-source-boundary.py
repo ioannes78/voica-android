@@ -51,7 +51,7 @@ PRODUCT_CPU_SYMBOLS = re.compile(
     r"\b(?:CoreQaProductCpuAdmission|CoreQaProductHeavyArbiter|fromPinnedProductCpuManifest|"
     r"forPinnedProductCpuTest|reviewProductCpuBudget|reserveProductCpuTask|recordProductCpuOwnershipAttempt|"
     r"releaseUnusedProductCpuTask|finishProductCpuTask|readProductCpuDeviceResources|reserveProductCpuTaskFromStorage|"
-    r"CoreQaProductCpuValidationReview|reviewProductCpuValidationObservation|CoreQaProtectedCpuTask|reserveProtectedProductCpuTask|recordProtectedCpuOwnershipAttempt|cancelUnusedProtectedCpuTask|completeProtectedCpuTask|reservePreparedFileAsrTask|requirePreparedFileModelBinding)\b"
+    r"CoreQaProductCpuValidationReview|reviewProductCpuValidationObservation|CoreQaProtectedCpuTask|reserveProtectedProductCpuTask|recordProtectedCpuOwnershipAttempt|cancelUnusedProtectedCpuTask|completeProtectedCpuTask|reservePreparedFileAsrTask|requirePreparedFileModelBinding|prepareProductSummaryRuntime|reservePreparedSummaryRuntime|requirePreparedSummaryModelBinding)\b"
 )
 CPU_VALIDATION_OBSERVATION_FILES = {
     PRODUCT_CPU_FILE,
@@ -70,6 +70,9 @@ FILE_PIPELINE_COORDINATOR = MAIN + "TranscriptionCoordinator.kt"
 FILE_PIPELINE_SYMBOLS = re.compile(r"\b(?:runExistingFileTranscriptionPipeline|FileTranscriptionActiveModels|FileTranscriptionPipelineResult)\b")
 PRODUCT_FILE_PREP = MAIN + "CoreQaProductFileTranscriptionPreparation.kt"
 PRODUCT_FILE_PREP_SYMBOLS = re.compile(r"\b(?:CoreQaProductFileTranscriptionPreparation|CoreQaPreparedFileTranscription|prepareProductFileTranscription|fromPinnedProductFileTranscriptionManifest|forPinnedProductFilePreparationTest|requirePinnedPreparedFilePlan)\b")
+PRODUCT_SUMMARY_PREP = MAIN + "CoreQaProductSummaryRuntimePreparation.kt"
+PRODUCT_SUMMARY_SYMBOLS = re.compile(r"\b(?:CoreQaPreparedSummaryRuntime|CoreQaSummaryOutputShape|buildCoreQaPreparedSummaryRuntime)\b")
+FROZEN_SUMMARY_GENERATE = re.compile(r"\bgenerateFrozenOfflineSummary\b")
 PRODUCT_TASK_FILE = MAIN + "CoreQaProductTaskRequests.kt"
 PRODUCT_TASK_SYMBOLS = re.compile(r"\b(?:buildProductFileAsrRequest|buildProductDiarizationRequest|buildProductSummaryRequest|CoreQaFileAsrSelection)\b")
 # Match executable-looking direct references, including qualified constructor calls.
@@ -95,6 +98,7 @@ def validate(sources):
     assert LOCAL_OWNER in sources, "Missing scoped local product owner"
     assert PRODUCT_CPU_FILE in sources, "Missing product CPU policy"
     assert FILE_PIPELINE_RUNNER in sources and FILE_PIPELINE_COORDINATOR in sources, "Missing shared file transcription runner"
+    assert PRODUCT_SUMMARY_PREP in sources, "Missing scoped summary runtime preparation"
     assert PRODUCT_FILE_PREP in sources, "Missing product file transcription preparation"
     assert CPU_VALIDATION_OBSERVATION_FILES <= sources.keys(), "Missing CPU validation observation implementation"
     assert PRODUCT_CONFIRM_FILE in sources, "Missing scoped product confirmation transaction"
@@ -103,6 +107,13 @@ def validate(sources):
     assert "inventory, fixtureWriteScope = false)" in confirm, "Real pinned confirmation factory must be read-only"
     assert PRODUCT_EVIDENCE_FILE in sources and PRODUCT_TASK_FILE in sources, "Missing product model evidence/task plan"
     for path, text in sources.items():
+        if path not in (PRODUCT_SUMMARY_PREP, PRODUCT_CPU_FILE):
+            assert PRODUCT_SUMMARY_SYMBOLS.search(text) is None, f"Product summary preparation outside reviewed implementation: {path}"
+        if path not in (MAIN + "AppLocalLlmRuntime.kt", MAIN + "OfflineSummaryCoordinator.kt"):
+            assert FROZEN_SUMMARY_GENERATE.search(text) is None, f"Summary generation outside existing coordinator: {path}"
+        if path == PRODUCT_SUMMARY_PREP:
+            assert PRODUCT_FORBIDDEN.search(text) is None, "Summary preparation must not construct runtime owner"
+            assert not re.search(r"\b(?:generate|persistCompleted|reserveProtectedProductCpuTask)\s*\(", text), "Summary preparation must not execute or persist"
         if path not in (FILE_PIPELINE_RUNNER, FILE_PIPELINE_COORDINATOR):
             assert FILE_PIPELINE_SYMBOLS.search(text) is None, f"Shared file pipeline outside existing coordinator: {path}"
         if path == PRODUCT_CPU_FILE:
@@ -122,7 +133,7 @@ def validate(sources):
             assert PRODUCT_STORAGE_LEASE_SYMBOLS.search(text) is None, f"Product protected storage outside reviewed scope: {path}"
         if path not in (PRODUCT_CPU_FILE, PRODUCT_EVIDENCE_FILE):
             assert PRODUCT_EVIDENCE_SYMBOLS.search(text) is None, f"Product evidence reader outside reviewed scope: {path}"
-        if path not in (PRODUCT_CPU_FILE, PRODUCT_TASK_FILE, PRODUCT_FILE_PREP):
+        if path not in (PRODUCT_CPU_FILE, PRODUCT_TASK_FILE, PRODUCT_FILE_PREP, PRODUCT_SUMMARY_PREP):
             assert PRODUCT_TASK_SYMBOLS.search(text) is None, f"Product task request outside reviewed scope: {path}"
         if path != PRODUCT_CPU_FILE:
             assert PRODUCT_CPU_SYMBOLS.search(text) is None, f"Product CPU policy outside reviewed implementation: {path}"

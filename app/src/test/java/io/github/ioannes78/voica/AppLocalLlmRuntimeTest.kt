@@ -72,6 +72,17 @@ class AppLocalLlmRuntimeTest {
     }
 
     @Test
+    fun frozenSummaryRuntimeRejectsWrongModelAndChangedEnvelopeBeforeGeneration() {
+        val config = OfflineSummaryLocalLlmPreset.configFor(setOf("S00001"))
+        val effective = effectiveFrozenSummaryCpuConfig(config)
+        assertEquals(config.copy(backendPolicy = LocalLlmBackendPolicy.CPU), effective)
+        assertTrue(runCatching { effectiveFrozenSummaryCpuConfig(config.copy(maxOutputTokens = 512)) }.isFailure)
+        assertTrue(runCatching { effectiveFrozenSummaryCpuConfig(config.copy(backendPolicy = LocalLlmBackendPolicy.GPU)) }.isFailure)
+        val wrongIdentity = resolveManagedLocalLlmIdentity(descriptor(3L), LocalLlmBackendPolicy.CPU)
+        assertTrue(runCatching { Stage172OfflineSummaryModelContract.requireMatches(wrongIdentity) }.isFailure)
+    }
+
+    @Test
     fun managedGemmaResolutionUsesInstalledArtifactAndPreservesLineage() {
         val root = Files.createTempDirectory("managed-gemma").toFile()
         try {

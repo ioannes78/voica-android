@@ -364,6 +364,43 @@ internal class CoreQaProductCpuAdmission private constructor(
         }
     }
 
+    /** C1: only the existing frozen summary schema families; no native execution. */
+    fun prepareProductSummaryRuntime(
+        taskId: String,
+        shape: CoreQaSummaryOutputShape,
+        allowedEvidenceRefs: Set<String>,
+        allowedSourceRefs: Set<String> = emptySet(),
+    ): CoreQaPreparedSummaryRuntime =
+        buildCoreQaPreparedSummaryRuntime(inventory, taskId, shape, allowedEvidenceRefs, allowedSourceRefs)
+
+    fun reservePreparedSummaryRuntime(
+        prepared: CoreQaPreparedSummaryRuntime,
+        privateRoot: java.io.File,
+        openBuiltinAsset: (String) -> InputStream,
+        checkCancelled: () -> Unit,
+        observe: () -> CoreQaProductCpuObservation,
+    ): CoreQaProtectedCpuTask? {
+        val rebuilt = prepareProductSummaryRuntime(prepared.cpuRequest.taskId, prepared.shape,
+            prepared.allowedEvidenceRefs, prepared.allowedSourceRefs)
+        check(rebuilt == prepared) { "prepared summary runtime plan changed" }
+        checkCancelled()
+        val scope = reserveProtectedProductCpuTask(
+            rebuilt.cpuRequest, privateRoot, openBuiltinAsset, checkCancelled, observe,
+        ) ?: return null
+        try {
+            scope.requirePreparedSummaryModelBinding(rebuilt.cpuRequest, rebuilt.model)
+            checkCancelled()
+            return scope
+        } catch (failure: Throwable) {
+            try { check(cancelUnusedProtectedCpuTask(scope)) }
+            catch (closeFailure: Throwable) {
+                if (closeFailure !== failure) closeFailure.addSuppressed(failure)
+                throw closeFailure
+            }
+            throw failure
+        }
+    }
+
     /** Bookkeeping only. Always refresh resource observations under the still
      * held storage/use protection. Future native adapter must have independent authorization. */
     fun recordProtectedCpuOwnershipAttempt(scope: CoreQaProtectedCpuTask, observe: () -> CoreQaProductCpuObservation) {
@@ -502,6 +539,16 @@ internal class CoreQaProtectedCpuTask internal constructor(
         check(phase == Phase.RESERVED && reservation.request == expectedRequest &&
             expectedRequest.task == CoreQaCpuTask.FILE_ASR)
         protection.requireExactReadyModelBinding(snapshots)
+    }
+
+    @Synchronized
+    internal fun requirePreparedSummaryModelBinding(
+        expectedRequest: CoreQaProductCpuRequest,
+        snapshot: ModelDescriptorSnapshot,
+    ) {
+        check(phase == Phase.RESERVED && reservation.request == expectedRequest &&
+            expectedRequest.task == CoreQaCpuTask.STRUCTURED_SUMMARY)
+        protection.requireExactReadyModelBinding(listOf(snapshot))
     }
 
     @Synchronized
