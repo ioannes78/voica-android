@@ -2,6 +2,7 @@ package io.github.ioannes78.voica
 
 import io.github.ioannes78.voica.localllm.LocalLlmBackendPolicy
 import io.github.ioannes78.voica.localllm.LocalLlmModelIdentity
+import io.github.ioannes78.voica.localllm.LocalLlmRuntimeConfig
 import io.github.ioannes78.voica.model.ModelDescriptorSnapshot
 
 /** Only the two existing frozen structured-output schema families.
@@ -47,4 +48,16 @@ internal fun buildCoreQaPreparedSummaryRuntime(
     Stage172OfflineSummaryModelContract.requireMatches(identity)
     return CoreQaPreparedSummaryRuntime(shape, source, evidence, model, identity,
         buildProductSummaryRequest(taskId, effective))
+}
+
+/** Frozen requested AUTO -> existing structured-output CPU containment.
+ * Validate the shared envelope without changing any schema/prompt contract. */
+internal fun effectiveFrozenSummaryCpuConfig(config: LocalLlmRuntimeConfig): LocalLlmRuntimeConfig {
+    check(config.backendPolicy == LocalLlmBackendPolicy.AUTO &&
+        config.maxNumTokens == 4000 && config.maxOutputTokens == 1024 &&
+        config.topK == 64 && config.topP == 0.95 && config.temperature == 1.0 &&
+        !config.speculativeDecoding && !config.responseJsonSchema.isNullOrBlank())
+    val effective = applyStage172R4StructuredSummarySafety(config)
+    check(effective.backendPolicy == LocalLlmBackendPolicy.CPU)
+    return effective
 }

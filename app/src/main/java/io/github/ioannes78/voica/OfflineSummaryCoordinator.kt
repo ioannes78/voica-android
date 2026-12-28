@@ -1078,7 +1078,7 @@ internal fun createOfflineSummaryCoordinator(
             check(config.backendPolicy == LocalLlmBackendPolicy.AUTO) {
                 "Stage 17 product summary must use AUTO backend policy"
             }
-            localLlmRuntime.generateFrozenOfflineSummary(prompt = prompt, config = config)
+            localLlmRuntime.generate(prompt = prompt, config = config)
         }
     val longRunner =
         OfflineSummaryLongRunner(

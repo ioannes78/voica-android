@@ -21,6 +21,7 @@ import io.github.ioannes78.voica.localllm.LocalLlmRuntimeException
 import io.github.ioannes78.voica.localllm.LocalLlmRuntimeState
 import io.github.ioannes78.voica.model.ActiveModel
 import io.github.ioannes78.voica.model.ModelDescriptor
+import io.github.ioannes78.voica.model.ModelFileDescriptor
 import io.github.ioannes78.voica.model.ModelKind
 import io.github.ioannes78.voica.model.ModelManager
 import io.github.ioannes78.voica.model.ModelUseRegistry
@@ -49,19 +50,6 @@ class AppLocalLlmRuntime internal constructor(
         prompt: String,
         config: LocalLlmRuntimeConfig = LocalLlmRuntimeConfig(),
         resourceDecisionOverride: LocalLlmResourceDecision? = null,
-    ): LocalLlmGenerationResult = generateInternal(prompt, config, resourceDecisionOverride, frozenSummary = false)
-
-    /** Existing Direct and Long product runtime path only; diagnostics retain their original behavior. */
-    internal suspend fun generateFrozenOfflineSummary(
-        prompt: String,
-        config: LocalLlmRuntimeConfig,
-    ): LocalLlmGenerationResult = generateInternal(prompt, config, null, frozenSummary = true)
-
-    private suspend fun generateInternal(
-        prompt: String,
-        config: LocalLlmRuntimeConfig,
-        resourceDecisionOverride: LocalLlmResourceDecision?,
-        frozenSummary: Boolean,
     ): LocalLlmGenerationResult {
         if (!CoreQaPolicy.allowsLocalLlmExecution(applicationId)) {
             throw modelFailure(
@@ -82,8 +70,7 @@ class AppLocalLlmRuntime internal constructor(
         // lifecycle result to constrained structured output. Keep diagnostics and unconstrained AUTO
         // GPU-first, but force the current AUTO + responseJsonSchema product path to CPU until
         // structured-output GPU is independently repaired and re-qualified.
-        val effectiveConfig = if (frozenSummary) effectiveFrozenSummaryCpuConfig(config)
-            else applyStage172R4StructuredSummarySafety(config)
+        val effectiveConfig = applyStage172R4StructuredSummarySafety(config)
 
         val active =
             modelManager.activeModel(STAGE17_GEMMA_4_E2B_CANDIDATE_ID)
@@ -92,6 +79,7 @@ class AppLocalLlmRuntime internal constructor(
                     message = "Gemma 4 E2B is not installed and active",
                     policy = effectiveConfig.backendPolicy,
                 )
+        val resolved = resolveManagedLocalLlmModel(active, effectiveConfig.backendPolicy)
         val lease =
             modelUseRegistry.acquire(
                 modelId = active.descriptor.modelId,
@@ -99,8 +87,6 @@ class AppLocalLlmRuntime internal constructor(
                 revision = active.descriptor.revision,
             )
         try {
-            val resolved = resolveManagedLocalLlmModel(active, effectiveConfig.backendPolicy)
-            if (frozenSummary) Stage172OfflineSummaryModelContract.requireMatches(resolved.identity)
             val request =
                 LocalLlmGenerationRequest(
                     prompt = prompt,
@@ -173,15 +159,7 @@ internal fun resolveManagedLocalLlmIdentity(
         it.relativePath.endsWith(LiteRtLmRuntimeContract.MODEL_EXTENSION, ignoreCase = true)
     } ?: throw managedModelFailure(LocalLlmFailureCode.MODEL_CORRUPT,
         "managed Local LLM must contain exactly one .litertlm artifact", policy)
-    return LocalLlmModelIdentity(
-        modelId = descriptor.modelId,
-        modelFamily = descriptor.displayName,
-        artifact = fileDescriptor.relativePath,
-        revision = descriptor.version + ":r" + descriptor.revision,
-        sha256 = fileDescriptor.sha256,
-        runtimeId = descriptor.runtimeId,
-        runtimeVersion = LiteRtLmRuntimeContract.RUNTIME_VERSION,
-    )
+    return managedLocalLlmIdentity(descriptor, fileDescriptor)
 }
 
 private fun managedModelFailure(
@@ -191,36 +169,66 @@ private fun managedModelFailure(
         message = message, requestedPolicy = policy),
 )
 
+private fun managedLocalLlmIdentity(
+    descriptor: ModelDescriptor,
+    fileDescriptor: ModelFileDescriptor,
+): LocalLlmModelIdentity =
+    LocalLlmModelIdentity(
+        modelId = descriptor.modelId,
+        modelFamily = descriptor.displayName,
+        artifact = fileDescriptor.relativePath,
+        revision = descriptor.version + ":r" + descriptor.revision,
+        sha256 = fileDescriptor.sha256,
+        runtimeId = descriptor.runtimeId,
+        runtimeVersion = LiteRtLmRuntimeContract.RUNTIME_VERSION,
+    )
+
 internal fun resolveManagedLocalLlmModel(
     active: ActiveModel,
     policy: LocalLlmBackendPolicy,
 ): ResolvedManagedLocalLlmModel {
-    val identity = resolveManagedLocalLlmIdentity(active.descriptor, policy)
-    val installedDirectory = active.installedDirectory
-        ?: throw managedModelFailure(LocalLlmFailureCode.MODEL_NOT_INSTALLED,
-            "managed Local LLM has no installed directory", policy)
-    val fileDescriptor = active.descriptor.files.single { it.relativePath == identity.artifact }
+    val descriptor = active.descriptor
+    fun fail(
+        code: LocalLlmFailureCode,
+        message: String,
+    ): Nothing =
+        throw LocalLlmRuntimeException(
+            LocalLlmFailure(
+                code = code,
+                phase = LocalLlmFailurePhase.MODEL_RESOLUTION,
+                message = message,
+                requestedPolicy = policy,
+            ),
+        )
+
+    if (descriptor.kind != ModelKind.LOCAL_LLM ||
+        descriptor.runtimeId != LiteRtLmRuntimeContract.RUNTIME_ID
+    ) {
+        fail(LocalLlmFailureCode.MODEL_INCOMPATIBLE, "active model is not a LiteRT-LM LOCAL_LLM")
+    }
+    val installedDirectory =
+        active.installedDirectory
+            ?: fail(LocalLlmFailureCode.MODEL_NOT_INSTALLED, "managed Local LLM has no installed directory")
+    val fileDescriptor =
+        descriptor.files.singleOrNull {
+            it.relativePath.endsWith(LiteRtLmRuntimeContract.MODEL_EXTENSION, ignoreCase = true)
+        } ?: fail(
+            LocalLlmFailureCode.MODEL_CORRUPT,
+            "managed Local LLM must contain exactly one .litertlm artifact",
+        )
     val root = installedDirectory.canonicalFile
     val modelFile = File(root, fileDescriptor.relativePath).canonicalFile
     if (!modelFile.path.startsWith(root.path + File.separator) ||
-        !modelFile.isFile || modelFile.length() != fileDescriptor.sizeBytes
+        !modelFile.isFile ||
+        modelFile.length() != fileDescriptor.sizeBytes
     ) {
-        throw managedModelFailure(LocalLlmFailureCode.MODEL_CORRUPT,
-            "managed Local LLM artifact is missing or has invalid size", policy)
+        fail(LocalLlmFailureCode.MODEL_CORRUPT, "managed Local LLM artifact is missing or has invalid size")
     }
-    return ResolvedManagedLocalLlmModel(identity, modelFile)
-}
 
-/** Frozen requested AUTO -> existing structured-output CPU containment.
- * Validate the shared envelope without changing any schema/prompt contract. */
-internal fun effectiveFrozenSummaryCpuConfig(config: LocalLlmRuntimeConfig): LocalLlmRuntimeConfig {
-    check(config.backendPolicy == LocalLlmBackendPolicy.AUTO &&
-        config.maxNumTokens == 4000 && config.maxOutputTokens == 1024 &&
-        config.topK == 64 && config.topP == 0.95 && config.temperature == 1.0 &&
-        !config.speculativeDecoding && !config.responseJsonSchema.isNullOrBlank())
-    val effective = applyStage172R4StructuredSummarySafety(config)
-    check(effective.backendPolicy == LocalLlmBackendPolicy.CPU)
-    return effective
+    return ResolvedManagedLocalLlmModel(
+        identity = managedLocalLlmIdentity(descriptor, fileDescriptor),
+        modelFile = modelFile,
+    )
 }
 
 /**
@@ -251,4 +259,3 @@ private object AppLocalLlmRuntimeRegistry {
 
 internal fun AppContainer.localLlmRuntime(context: Context): AppLocalLlmRuntime =
     AppLocalLlmRuntimeRegistry.get(this, context)
-

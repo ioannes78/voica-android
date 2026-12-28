@@ -26,7 +26,7 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             boundary.validate(mutated)
 
-    def test_summary_preparation_and_frozen_generation_are_not_coreqa_entry_points(self):
+    def test_summary_preparation_and_alternate_generation_are_not_entry_points(self):
         for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt"):
             for name in ("prepareProductSummaryRuntime", "reservePreparedSummaryRuntime",
                          "buildCoreQaPreparedSummaryRuntime", "generateFrozenOfflineSummary"):
@@ -34,6 +34,11 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
                 mutated[path] = f"fun bypass() = {name}()"
                 with self.assertRaises(AssertionError):
                     boundary.validate(mutated)
+        for path in (boundary.MAIN + "AppLocalLlmRuntime.kt", boundary.MAIN + "OfflineSummaryCoordinator.kt"):
+            mutated = dict(self.sources)
+            mutated[path] = mutated.get(path, "") + "\nfun bypass() = generateFrozenOfflineSummary()"
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
         mutated = dict(self.sources)
         mutated[boundary.PRODUCT_SUMMARY_PREP] += "\nfun bypass() = generate()"
         with self.assertRaises(AssertionError):

@@ -109,8 +109,7 @@ def validate(sources):
     for path, text in sources.items():
         if path not in (PRODUCT_SUMMARY_PREP, PRODUCT_CPU_FILE):
             assert PRODUCT_SUMMARY_SYMBOLS.search(text) is None, f"Product summary preparation outside reviewed implementation: {path}"
-        if path not in (MAIN + "AppLocalLlmRuntime.kt", MAIN + "OfflineSummaryCoordinator.kt"):
-            assert FROZEN_SUMMARY_GENERATE.search(text) is None, f"Summary generation outside existing coordinator: {path}"
+        assert FROZEN_SUMMARY_GENERATE.search(text) is None, f"Alternate frozen summary generation entry forbidden: {path}"
         if path == PRODUCT_SUMMARY_PREP:
             assert PRODUCT_FORBIDDEN.search(text) is None, "Summary preparation must not construct runtime owner"
             assert not re.search(r"\b(?:generate|persistCompleted|reserveProtectedProductCpuTask)\s*\(", text), "Summary preparation must not execute or persist"

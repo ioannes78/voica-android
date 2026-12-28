@@ -196,3 +196,12 @@ B5 实测 HEAD `d2b587549ab85731707e83b57ea3d0965e1390c9`：Android PR CI #3351 
 - 提取同一个无路径 descriptor identity 投影给 managed runtime 与 pinned CoreQA review，Gemma 4 E2B exact revision/SHA 和 LiteRT-LM 0.18.0 仍由原冻结契约校验。新增 CoreQaProductSummaryRuntimePreparation 只由 A4 pinned CPU scope 构建，复用 Direct/FINAL 和 MAP/REDUCE 两类原始 schema、4k/1024 token、原 sampling 参数与 CPU-only containment。未建立第二套推理引擎、提示词或数据格式。
 - reservePreparedSummaryRuntime 复核完整计划、精确 ready snapshot，复用 reserveProtectedProductCpuTask 的独占 owner、ModelStorage journal/SHA、ModelUseRegistry 和 OS lease；计划篡改或缺少权重拒绝，未尝试 scope 只做原取消释放。没有新实际推理调用方，CoreQaPolicy.allowsLocalLlmExecution 保持关闭；不暴露路径、prompt、运行句柄，不写 Room。Source refs 仍需 C2/C3 绑定真实现有 StructuredTranscriptInput 和持久化身份，当前只是冻结运行时/schema 准备，不称为 Direct/Long 业务验收。
 - 新增 pinned metadata fixture 验证两类 schema 与原 preset 一致、tamper/missing weights fail closed，原运行时 JVM 测试验证错身份和参数拒绝；不读取真实权重、不调用 native。CI marker 待实际验证。R19 lexical gate 禁止 CoreQA/UI/worker 直接调用上述准备或普通 frozen generation；Room17/version97、P6、P7B NO-GO、main、历史 Poison 和独立授权条件不变。
+
+#### C1 修正：冻结入口保持原样（C1-R1）
+
+C1 HEAD `02e285c05f9d103d0d9f143306ca64e99d0f42e5` 实测：Android PR CI #3352 / 52322518298（Fast PR Gate 161820603533）FAILURE；Quality #540 / 52322518153（161820603007）FAILURE；Cloud #185 / 52322518205 SUCCESS；Production #1953 SKIPPED。两项失败发生在原 `ci/verify-stage17-offline-summary-boundary.sh`，编译之前；脚本要求原 `localLlmRuntime.generate(prompt = prompt, config = config)` 调用，C1 替换为另一入口违反冻结边界。未重跑旧 HEAD 或抹去失败。
+
+- 恢复 OfflineSummaryCoordinator.kt 为 B5 原 blob `96610ab51feff77f7b7e67e048f9943009b6d8de`，并恢复 AppLocalLlmRuntime.generate 原方法体、model-use lease 顺序与错误分类。撤销 C1 普通 Direct/Long 生成前新增身份检查；不声称普通路径获得了额外推理前准入。AppLocalLlmRuntime 仅提取共享纯 metadata identity factory，原文件检查顺序和判定不变。
+- CoreQA CPU 准备继续使用原冻结 preset、identity 和 R4 containment；新增 envelope 校验移至 CoreQaProductSummaryRuntimePreparation，review/pinned preparation-only，原安全门禁保持不变。禁止新 alternate generate 入口，含普通 coordinator/runtime。现有 exact-model 检查仅在 CoreQA preparation 验证，不代表真实运行授权。C2 必须在 C1-R1 CI 通过后进入。
+- 未修改原 Stage 17.2/17.3 冻结 verifier、Direct/Long prompt/schema/repair、Room、历史 Poison、模型通道、CI APK 授权或 P6/P7B 门禁。没有实际权重、安装、激活、推理、APK 交接或真机操作。
+- 原 Stage 17.2/17.3 冻结源码 verifier 已在受限本地通过（已从当前 GitHub HEAD 补齐检查所需源文件），Kotlin 编译、JUnit 和完整 CI 待新 HEAD 实测。

@@ -72,7 +72,7 @@ class AppLocalLlmRuntimeTest {
     }
 
     @Test
-    fun frozenSummaryRuntimeRejectsWrongModelAndChangedEnvelopeBeforeGeneration() {
+    fun frozenSummaryPreparationRejectsWrongModelAndChangedEnvelopeWithoutGeneration() {
         val config = OfflineSummaryLocalLlmPreset.configFor(setOf("S00001"))
         val effective = effectiveFrozenSummaryCpuConfig(config)
         assertEquals(config.copy(backendPolicy = LocalLlmBackendPolicy.CPU), effective)
@@ -92,6 +92,7 @@ class AppLocalLlmRuntimeTest {
 
             val resolved = resolveManagedLocalLlmModel(active, LocalLlmBackendPolicy.AUTO)
 
+            assertEquals(resolveManagedLocalLlmIdentity(active.descriptor, LocalLlmBackendPolicy.AUTO), resolved.identity)
             assertEquals(file.canonicalPath, resolved.modelFile.canonicalPath)
             assertEquals("7fa1d78473894f7e736a21d920c3aa80f950c0db:r1", resolved.identity.revision)
             assertEquals(LiteRtLmRuntimeContract.RUNTIME_ID, resolved.identity.runtimeId)

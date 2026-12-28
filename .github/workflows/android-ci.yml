@@ -317,7 +317,7 @@ jobs:
           assert summary_runtime in cpu_cases and all(cpu_cases[summary_runtime].find(k) is None for k in ("skipped","failure","error"))
           runtime_xml = ET.parse(Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.AppLocalLlmRuntimeTest.xml")).getroot()
           runtime_cases = {c.get("name"): c for c in runtime_xml.findall(".//testcase")}
-          frozen = "frozenSummaryRuntimeRejectsWrongModelAndChangedEnvelopeBeforeGeneration"
+          frozen = "frozenSummaryPreparationRejectsWrongModelAndChangedEnvelopeWithoutGeneration"
           assert frozen in runtime_cases and all(runtime_cases[frozen].find(k) is None for k in ("skipped","failure","error"))
           print("COREQA_PRODUCT_SUMMARY_RUNTIME frozenPreset=true exactGemma=true cpuOnly=true missingModelDenied=true actualWeights=false execution=false")
           for report, names in (
