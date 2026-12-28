@@ -6,6 +6,7 @@ import io.github.ioannes78.voica.database.DiarizationStateValue
 import io.github.ioannes78.voica.database.TranscriptSpeakerAlignmentStateValue
 import io.github.ioannes78.voica.database.TranscriptionRepository
 import io.github.ioannes78.voica.database.TranscriptionStateValue
+import io.github.ioannes78.voica.database.sameDiarizationAudio
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
@@ -86,19 +87,19 @@ class AutoDiarizationPostProcessor(
                     is SpeakerAlignmentRunState.Completed -> {
                         transcriptionRepository.find(state.transcriptionId)
                             ?.recordingId
-                            ?.let(::clearPending)
+                            ?.let { clearPendingIfMatches(it, state.transcriptionId) }
                         retryAllPending()
                     }
                     is SpeakerAlignmentRunState.Failed -> {
                         transcriptionRepository.find(state.transcriptionId)
                             ?.recordingId
-                            ?.let(::clearPending)
+                            ?.let { clearPendingIfMatches(it, state.transcriptionId) }
                         retryAllPending()
                     }
                     is SpeakerAlignmentRunState.Cancelled -> {
                         transcriptionRepository.find(state.transcriptionId)
                             ?.recordingId
-                            ?.let(::clearPending)
+                            ?.let { clearPendingIfMatches(it, state.transcriptionId) }
                         retryAllPending()
                     }
                     SpeakerAlignmentRunState.Idle,
@@ -244,9 +245,7 @@ class AutoDiarizationPostProcessor(
             val compatibleCompleted =
                 runs.firstOrNull { run ->
                     run.state == DiarizationStateValue.COMPLETED &&
-                        run.sourceCanonicalSha256 == transcription.sourceCanonicalSha256 &&
-                        run.canonicalProfileId == transcription.canonicalProfileId &&
-                        run.totalSampleCount == transcription.totalSampleCount
+                        sameDiarizationAudio(transcription, run)
                 }
 
             if (compatibleCompleted != null) {
@@ -279,9 +278,7 @@ class AutoDiarizationPostProcessor(
             val activeCompatibleRun =
                 runs.any { run ->
                     run.state in DiarizationStateValue.ACTIVE &&
-                        run.sourceCanonicalSha256 == transcription.sourceCanonicalSha256 &&
-                        run.canonicalProfileId == transcription.canonicalProfileId &&
-                        run.totalSampleCount == transcription.totalSampleCount
+                        sameDiarizationAudio(transcription, run)
                 }
             if (activeCompatibleRun) return@withLock
 
@@ -296,6 +293,7 @@ class AutoDiarizationPostProcessor(
             diarizationCoordinator.start(
                 recordingId = recordingId,
                 speakerCountChoice = decision.speakerCount ?: localSpeechSettings().speakerCount,
+                expectedTranscription = transcription,
             )
         }
     }
@@ -306,6 +304,7 @@ class AutoDiarizationPostProcessor(
             .forEach { processPending(it) }
     }
 
+    @Synchronized
     private fun markPending(
         recordingId: String,
         transcriptionId: String?,
@@ -318,6 +317,8 @@ class AutoDiarizationPostProcessor(
             .apply {
                 if (transcriptionId != null) {
                     putString(KEY_TRANSCRIPTION_PREFIX + recordingId, transcriptionId)
+                } else {
+                    remove(KEY_TRANSCRIPTION_PREFIX + recordingId)
                 }
                 if (decision.speakerCount != null) {
                     putString(KEY_SPEAKER_COUNT_PREFIX + recordingId, decision.speakerCount.name)
@@ -328,6 +329,12 @@ class AutoDiarizationPostProcessor(
             .commit()
     }
 
+    @Synchronized
+    private fun clearPendingIfMatches(recordingId: String, transcriptionId: String) {
+        if (pendingTranscriptionId(recordingId) == transcriptionId) clearPending(recordingId)
+    }
+
+    @Synchronized
     private fun clearPending(recordingId: String) {
         val updated = pendingRecordingIds().toMutableSet().apply { remove(recordingId) }
         preferences.edit()

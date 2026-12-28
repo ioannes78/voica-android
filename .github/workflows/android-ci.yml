@@ -313,6 +313,16 @@ jobs:
           assert protected_binding in local_journal_cases and all(local_journal_cases[protected_binding].find(k) is None for k in ("skipped","failure","error"))
           assert prep in cpu_cases and all(cpu_cases[prep].find(k) is None for k in ("skipped","failure","error"))
           print("COREQA_PRODUCT_FILE_CPU_BINDING pinnedPlan=true protectedReadySnapshot=true unconfirmedDenied=true actualWeights=false execution=false")
+          for report, names in (
+              ("core/database/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.database.DiarizationRepositoryTest.xml",
+               {"boundDiarizationRejectsChangedSourceAndAssetMismatch", "oneCompletedDiarizationRunCanBackIndependentFastAndHqAlignments"}),
+              ("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.DiarizationCoordinatorTest.xml",
+               {"changedCanonicalIdentityCannotPersistSpeakerTurns"}),
+          ):
+              cases = {c.get("name"): c for c in ET.parse(Path(report)).getroot().findall(".//testcase")}
+              assert names <= cases.keys()
+              assert all(cases[name].find(k) is None for name in names for k in ("skipped","failure","error"))
+          print("COREQA_SHARED_DIARIZATION_LINEAGE staleSourceDenied=true exactAssetAlignment=true independentVersions=true nativeExecution=false")
           protected_expected = {"protectedProductModelUseSpansThreadsAndReleasesExactVersion",
                                 "protectedProductUncertainReleaseRetainsUsageAndDeniesAnyNewOwner"}
           assert protected_expected <= local_journal_cases.keys(), "protected product lease coverage missing"

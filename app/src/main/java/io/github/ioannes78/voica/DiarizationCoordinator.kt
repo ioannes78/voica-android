@@ -1,7 +1,6 @@
 package io.github.ioannes78.voica
 
 import android.content.res.AssetManager
-import io.github.ioannes78.voica.audio.CanonicalPcmProfile
 import io.github.ioannes78.voica.audio.PcmSourceResolver
 import io.github.ioannes78.voica.database.CanonicalTranscriptionLineage
 import io.github.ioannes78.voica.database.DiarizationRepository
@@ -13,6 +12,8 @@ import io.github.ioannes78.voica.database.SpeakerTurnWrite
 import io.github.ioannes78.voica.database.TranscriptSpeakerAlignmentStateValue
 import io.github.ioannes78.voica.database.TranscriptSpeakerSpanWrite
 import io.github.ioannes78.voica.database.TranscriptTokenSourceValue
+import io.github.ioannes78.voica.database.TranscriptionEntity
+import io.github.ioannes78.voica.database.TranscriptionStateValue
 import io.github.ioannes78.voica.database.TranscriptionRepository
 import io.github.ioannes78.voica.model.ActiveModel
 import io.github.ioannes78.voica.model.ModelKind
@@ -297,6 +298,7 @@ class DiarizationCoordinator(
     fun start(
         recordingId: String,
         speakerCountChoice: SpeakerCountChoice,
+        expectedTranscription: TranscriptionEntity? = null,
     ): Boolean {
         require(recordingId.isNotBlank())
         synchronized(lock) {
@@ -311,6 +313,7 @@ class DiarizationCoordinator(
                         config = effectiveConfig,
                         speechSettings = speechSettings,
                         requestedSpeakerCount = speakerCountChoice,
+                        expectedTranscription = expectedTranscription,
                     )
                 }
             installCurrentJob(job, OperationTarget.Recording(recordingId))
@@ -410,6 +413,7 @@ class DiarizationCoordinator(
         config: DiarizationConfig,
         speechSettings: LocalSpeechSettings,
         requestedSpeakerCount: SpeakerCountChoice?,
+        expectedTranscription: TranscriptionEntity? = null,
     ) {
         var runId: String? = null
         var leases: List<ModelLease> = emptyList()
@@ -424,18 +428,22 @@ class DiarizationCoordinator(
                     progress = DiarizationProgress(DiarizationPhase.PREPARING),
                 )
 
-            val lineage =
-                loadCanonicalLineage(
-                    recordingId,
-                    CanonicalPcmProfile.PROFILE_ID,
-                ) ?: error("verified canonical PCM is not ready")
-
-            val totalSampleCount =
-                pcmSourceResolver.resolvePcmSource(recordingId)?.use { source ->
-                    require(source.sampleRateHz == CanonicalPcmProfile.SAMPLE_RATE_HZ)
-                    require(source.channelCount == CanonicalPcmProfile.CHANNEL_COUNT)
-                    source.totalSampleCount
-                } ?: error("canonical PCM source is unavailable")
+            val input = bindFileTranscriptionInput(recordingId, pcmSourceResolver, loadCanonicalLineage, isRecordingActive)
+            val lineage = input.lineage
+            val totalSampleCount = input.totalSampleCount
+            if (expectedTranscription != null) {
+                val current = transcriptionRepository.find(expectedTranscription.id)
+                fun matches(transcription: TranscriptionEntity) =
+                    transcription.state == TranscriptionStateValue.COMPLETED &&
+                        transcription.recordingId == recordingId &&
+                        transcription.sourceCanonicalAssetId == lineage.canonicalAssetId &&
+                        transcription.sourceCanonicalSha256 == lineage.canonicalSha256 &&
+                        transcription.canonicalProfileId == lineage.canonicalProfileId &&
+                        transcription.totalSampleCount == totalSampleCount
+                check(current != null && matches(current) && matches(expectedTranscription)) {
+                    "automatic diarization source no longer matches completed transcription"
+                }
+            }
 
             val singleSpeakerFastPath = requestedSpeakerCount == SpeakerCountChoice.ONE
             val models =
@@ -465,7 +473,7 @@ class DiarizationCoordinator(
             }
 
             val createdRunId =
-                diarizationRepository.createRun(
+                diarizationRepository.createBoundRun(
                     NewDiarizationRunRequest(
                         recordingId = recordingId,
                         sourceCanonicalAssetId = lineage.canonicalAssetId,
@@ -497,11 +505,13 @@ class DiarizationCoordinator(
                                 singleSpeakerFastPath = singleSpeakerFastPath,
                             ),
                     ),
+                    lineage,
                 )
             runId = createdRunId
 
             val speechSegments =
                 runVad(
+                    input = input,
                     recordingId = recordingId,
                     runId = createdRunId,
                     model = models.vad,
@@ -526,8 +536,10 @@ class DiarizationCoordinator(
                     runId = createdRunId,
                     phase = DiarizationPhase.PERSISTING,
                 )
+                input.requireCurrent()
                 diarizationRepository.persistCompletedRun(
                     runId = createdRunId,
+                    expectedLineage = lineage,
                     speakerCount = if (turns.isEmpty()) 0 else 1,
                     turns =
                         turns.map { turn ->
@@ -565,8 +577,10 @@ class DiarizationCoordinator(
                     runId = createdRunId,
                     phase = DiarizationPhase.PERSISTING,
                 )
+                input.requireCurrent()
                 diarizationRepository.persistCompletedRun(
                     runId = createdRunId,
+                    expectedLineage = lineage,
                     speakerCount = 0,
                     turns = emptyList(),
                 )
@@ -588,6 +602,7 @@ class DiarizationCoordinator(
             )
             val chunks =
                 runWindowedDiarization(
+                    input = input,
                     recordingId = recordingId,
                     runId = createdRunId,
                     ranges = ranges,
@@ -615,8 +630,10 @@ class DiarizationCoordinator(
                 runId = createdRunId,
                 phase = DiarizationPhase.PERSISTING,
             )
+            input.requireCurrent()
             diarizationRepository.persistCompletedRun(
                 runId = createdRunId,
+                expectedLineage = lineage,
                 speakerCount = stitched.speakerCount,
                 turns =
                     stitched.turns.map { turn ->
@@ -683,6 +700,7 @@ class DiarizationCoordinator(
     }
 
     private suspend fun runVad(
+        input: BoundFileTranscriptionInput,
         recordingId: String,
         runId: String,
         model: ActiveModel,
@@ -699,7 +717,7 @@ class DiarizationCoordinator(
                 DiarizationStateValue.VAD_ANALYZING,
             )
             val source =
-                pcmSourceResolver.resolvePcmSource(recordingId)
+                input.resolvePcmSource(recordingId)
                     ?: error("canonical PCM source disappeared before VAD")
             source.use {
                 vad.analyze(
@@ -724,6 +742,7 @@ class DiarizationCoordinator(
         }
 
     private suspend fun runWindowedDiarization(
+        input: BoundFileTranscriptionInput,
         recordingId: String,
         runId: String,
         ranges: List<io.github.ioannes78.voica.transcript.DiarizationWindowRange>,
@@ -740,71 +759,55 @@ class DiarizationCoordinator(
         val chunks = ArrayList<DiarizationChunkStitchInput>(ranges.size)
 
         val source =
-            pcmSourceResolver.resolvePcmSource(recordingId)
+            input.resolvePcmSource(recordingId)
                 ?: error("canonical PCM source disappeared before diarization")
-        require(source.totalSampleCount == totalSampleCount) {
-            "canonical PCM sample count changed during diarization"
-        }
-
-        val diarizationEngine =
-            engineProvider.diarizationEngine(
-                segmentation = models.segmentation,
-                embedding = models.embedding,
-                numThreads = numThreads,
-            )
-        val embeddingEngine =
-            engineProvider.embeddingEngine(
-                model = models.embedding,
-                numThreads = numThreads,
-            )
-
-        try {
-            source.use {
-                consumeDiarizationWindowsSequentially(
-                    source = it,
-                    ranges = ranges,
-                ) { index, window ->
-                    currentCoroutineContext().ensureActive()
-                    val result =
-                        diarizationEngine.diarize(
-                            window = window,
-                            config = config,
-                        )
-                    val anchors =
-                        buildSpeakerAnchorEmbeddings(
-                            windowStartSampleIndex = window.startSampleIndex,
-                            windowSamples = window.samples,
-                            turns = result.turns,
-                            embeddingEngine = embeddingEngine,
-                            config = config,
-                        )
-                    chunks +=
-                        DiarizationChunkStitchInput(
-                            chunkIndex = index,
-                            turns = result.turns,
-                            anchors = anchors,
-                        )
-                    processedWindowSamples =
-                        Math.addExact(
-                            processedWindowSamples,
-                            ranges[index].sampleCount,
-                        )
-                    mutableState.value =
-                        DiarizationRunState.Running(
-                            recordingId = recordingId,
-                            runId = runId,
-                            progress =
-                                DiarizationProgress(
-                                    phase = DiarizationPhase.DIARIZATION,
-                                    processedSamples = processedWindowSamples,
-                                    totalSamples = totalWindowSamples,
-                                ),
-                        )
+        source.use { pcm ->
+            require(pcm.totalSampleCount == totalSampleCount)
+            engineProvider.diarizationEngine(models.segmentation, models.embedding, numThreads).use { diarizationEngine ->
+                engineProvider.embeddingEngine(models.embedding, numThreads).use { embeddingEngine ->
+                    consumeDiarizationWindowsSequentially(
+                        source = pcm,
+                        ranges = ranges,
+                    ) { index, window ->
+                        currentCoroutineContext().ensureActive()
+                        val result =
+                            diarizationEngine.diarize(
+                                window = window,
+                                config = config,
+                            )
+                        val anchors =
+                            buildSpeakerAnchorEmbeddings(
+                                windowStartSampleIndex = window.startSampleIndex,
+                                windowSamples = window.samples,
+                                turns = result.turns,
+                                embeddingEngine = embeddingEngine,
+                                config = config,
+                            )
+                        chunks +=
+                            DiarizationChunkStitchInput(
+                                chunkIndex = index,
+                                turns = result.turns,
+                                anchors = anchors,
+                            )
+                        processedWindowSamples =
+                            Math.addExact(
+                                processedWindowSamples,
+                                ranges[index].sampleCount,
+                            )
+                        mutableState.value =
+                            DiarizationRunState.Running(
+                                recordingId = recordingId,
+                                runId = runId,
+                                progress =
+                                    DiarizationProgress(
+                                        phase = DiarizationPhase.DIARIZATION,
+                                        processedSamples = processedWindowSamples,
+                                        totalSamples = totalWindowSamples,
+                                    ),
+                            )
+                    }
                 }
             }
-        } finally {
-            runCatching { embeddingEngine.close() }
-            runCatching { diarizationEngine.close() }
         }
         return chunks
     }

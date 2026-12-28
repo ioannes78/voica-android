@@ -178,3 +178,12 @@ B3 实测 HEAD `f1b43e93f53cdf97c3d596e64c270cd2441f6489`：Android PR CI #3349 
 - reservePreparedFileAsrTask 是代码级受保护准备入口，未接到主程序/worker/实际 pipeline，executionAllowed=false；不记录 native ownership attempt，不写 Room 转写版本、不启动 ASR。A4 真实资源观测、native 终止与可靠释放仍需独立授权及证据；原 releaseConfirmed boolean 不被用于本路径。
 - JVM fixture 覆盖未确认/激活指针无 READY 拒绝、exact installed snapshot 正向绑定、版本篡改及释放后拒绝、builtin hash 与现有版 lease、pinned 计划篡改前不读 storage、缺少模型字节时即使 caller 提供 VERIFIED_READY 也拒绝并释放未使用 owner。非真实权重；不将这些测试当作设备性能或真实推理证明。源码边界新增受保护准备方法仅允许对应 A4/证据类，禁止 CoreQA UI/worker/原准备类调用；CI 实际 marker 待验证。
 - 保持 Room17/version97、main、P6 关闭、P7B NO-GO、原 Direct/Long 契约及所有历史隔离和独立授权条件。本轮没有安装真实权重、实际激活、推理、APK 交付或真机执行。后续 B5 应复用既有 AutoDiarizationPostProcessor 的 durable pending/alignment 流程并保证 ASR 与 speaker 的 owner 释放/重新准入，而不是新增一套任务库。
+
+B4 实测 HEAD `d50585a1fd93f6576126b56023af2db8915751d0`：Android PR CI #3350 / 52217700056 / Fast PR Gate 161476081379 SUCCESS，实际日志 `COREQA_PRODUCT_FILE_CPU_BINDING pinnedPlan=true protectedReadySnapshot=true unconfirmedDenied=true actualWeights=false execution=false`、R8 compile-only/no publish/device，三个 APK gate SKIPPED。Quality #538 / 52217700017 SUCCESS；Production #1951 SKIPPED。Cloud #183 / 52217700066 报告 FAILURE，唯一 job 161476081244 cancelled，job logs API 返回 BlobNotFound；原因未确认，不能称 PASS，不追加手动云或设备执行，下一提交自动 CI 复核。
+
+### B5：共享说话人分离及历史转写时间轴身份
+
+- 原 DiarizationCoordinator 复用 B1 BoundFileTranscriptionInput，冻结 canonical asset ID、SHA、profile、generation 和 sample count，VAD/窗口 PCM open 重查；所有单人、无语音、完整 speaker run 三条提交路径都使用原 Room DiarizationRepository 的事务内 expectedLineage 校验。createBoundRun 与 persistCompletedRun 不新增表/版本；历史接口保留。普通生产路径亦收紧。窗口 PCM、分离引擎、embedding 引擎使用 nested Closeable ownership，任何构造/执行/关闭失败不当作成功结果，native close 仍不是可靠释放证明。
+- 复用 AutoDiarizationPostProcessor 原 pending intent/重转写 REUSE_ONLY/对齐流程。自动 start 带原 completed transcription 身份，并在打开模型前匹配现有音频；兼容 run 与 alignment 统一匹配 recording/asset ID/SHA/profile/sample count（历史相同 hash 但不同 asset ID 不再自动复用，需要重新生成/对齐）。完成对齐仅清理匹配版本的 pending，准备新版本时移除旧 pending ID。保留原 UI、时间轴和播放同步契约，无第二套任务库。
+- 对齐创建、终态转换及结果写入仍使用原 Room 事务，增加 recording ACTIVE、匹配 completed inputs、speaker/segment snapshot recheck，防止取消/删除后写错 span。历史同源 FAST/HQ 版本继续独立对齐；不强制历史数据重新识别。Room 与文件系统的非合作并发修改不在证明范围。现有 ordinary 自动链在 ASR 完成（普通租约释放）后触发，但 CoreQA actual protected CPU owner 到 diarization 的释放/再次准入尚未开放，不能把普通 close 或 fake lifecycle 作为证据。
+- 新增 Room fixture 与原 coordinator fake-engine 回归，验证旧 generation、SHA变化、不同 canonical asset ID 拒绝及无部分 speaker/turn 持久化。CI marker 待验。保持 Room17/version97、main、P6 关闭、P7B NO-GO、无云 fallback、Direct/Long 冻结及所有历史授权边界。本轮没有真实权重、推理、APK 或真机授权。

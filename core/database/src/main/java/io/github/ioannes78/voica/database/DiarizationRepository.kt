@@ -126,9 +126,26 @@ class DiarizationRepository(
         return id
     }
 
-    suspend fun transitionRun(runId: String, state: String) {
+    /** Bound file-source admission using the existing Room lineage projection. */
+    suspend fun createBoundRun(request: NewDiarizationRunRequest, expected: CanonicalTranscriptionLineage): String =
+        database.withTransaction {
+            require(request.recordingId == expected.recordingId &&
+                request.sourceCanonicalAssetId == expected.canonicalAssetId &&
+                request.sourceCanonicalSha256.equals(expected.canonicalSha256, ignoreCase = true) &&
+                request.canonicalProfileId == expected.canonicalProfileId)
+            requireCurrentLineage(expected)
+            createRun(request)
+        }
+
+    private suspend fun requireCurrentLineage(expected: CanonicalTranscriptionLineage) {
+        check(database.recordingDao().readCanonicalTranscriptionLineage(
+            expected.recordingId, expected.canonicalProfileId,
+        ) == expected) { "canonical audio lineage changed; prepare a new diarization" }
+    }
+
+    suspend fun transitionRun(runId: String, state: String) = database.withTransaction {
         val current = dao.findRun(runId) ?: error("diarization run not found")
-        if (current.state == state) return
+        if (current.state == state) return@withTransaction
         require(isAllowedRunTransition(current.state, state)) {
             "invalid diarization state transition: ${current.state} -> $state"
         }
@@ -154,7 +171,10 @@ class DiarizationRepository(
         terminateRun(runId, DiarizationStateValue.FAILED_RECOVERABLE, errorCode, errorMessage)
     }
 
-    suspend fun persistCompletedRun(runId: String, speakerCount: Int, turns: List<SpeakerTurnWrite>) {
+    suspend fun persistCompletedRun(
+        runId: String, speakerCount: Int, turns: List<SpeakerTurnWrite>,
+        expectedLineage: CanonicalTranscriptionLineage? = null,
+    ) {
         require(speakerCount >= 0)
         val before = dao.findRun(runId) ?: error("diarization run not found")
         if (before.state != DiarizationStateValue.PERSISTING) transitionRun(runId, DiarizationStateValue.PERSISTING)
@@ -164,6 +184,14 @@ class DiarizationRepository(
         val speakerIds = List(speakerCount) { newId() }
         val now = nowMs()
         database.withTransaction {
+            check(dao.findRun(runId) == run && run.state == DiarizationStateValue.PERSISTING)
+            if (expectedLineage != null) {
+                require(run.recordingId == expectedLineage.recordingId &&
+                    run.sourceCanonicalAssetId == expectedLineage.canonicalAssetId &&
+                    run.sourceCanonicalSha256.equals(expectedLineage.canonicalSha256, ignoreCase = true) &&
+                    run.canonicalProfileId == expectedLineage.canonicalProfileId)
+                requireCurrentLineage(expectedLineage)
+            }
             if (speakerCount > 0) {
                 dao.insertSpeakers(
                     speakerIds.mapIndexed { index, speakerId ->
@@ -192,17 +220,15 @@ class DiarizationRepository(
         }
     }
 
-    suspend fun createAlignment(request: NewTranscriptSpeakerAlignmentRequest): String {
+    suspend fun createAlignment(request: NewTranscriptSpeakerAlignmentRequest): String = database.withTransaction {
         require(request.alignmentVersion >= 1)
         require(request.configSnapshot.isNotBlank())
         val transcription = transcriptionDao.findTranscription(request.transcriptionId) ?: error("transcription not found")
         val run = dao.findRun(request.diarizationRunId) ?: error("diarization run not found")
         require(transcription.state == TranscriptionStateValue.COMPLETED)
         require(run.state == DiarizationStateValue.COMPLETED)
-        require(transcription.recordingId == run.recordingId)
-        require(transcription.sourceCanonicalSha256 == run.sourceCanonicalSha256)
-        require(transcription.canonicalProfileId == run.canonicalProfileId)
-        require(transcription.totalSampleCount == run.totalSampleCount)
+        require(sameDiarizationAudio(transcription, run))
+        check(database.recordingDao().isRecordingActive(transcription.recordingId))
         val id = newId()
         val now = nowMs()
         dao.insertAlignment(
@@ -212,12 +238,12 @@ class DiarizationRepository(
                 now, now, null, null, null,
             ),
         )
-        return id
+        id
     }
 
-    suspend fun transitionAlignment(alignmentId: String, state: String) {
+    suspend fun transitionAlignment(alignmentId: String, state: String) = database.withTransaction {
         val current = dao.findAlignment(alignmentId) ?: error("speaker alignment not found")
-        if (current.state == state) return
+        if (current.state == state) return@withTransaction
         require(isAllowedAlignmentTransition(current.state, state))
         val now = nowMs()
         check(dao.updateAlignmentState(alignmentId, state, now, if (state == TranscriptSpeakerAlignmentStateValue.COMPLETED) now else null, null, null) == 1)
@@ -243,6 +269,17 @@ class DiarizationRepository(
         val speakersByIndex = speakers.associateBy { it.speakerOrdinal - 1 }
         val now = nowMs()
         database.withTransaction {
+            check(dao.findAlignment(alignmentId) == alignment &&
+                alignment.state == TranscriptSpeakerAlignmentStateValue.PERSISTING)
+            val currentTranscript = transcriptionDao.findTranscription(alignment.transcriptionId)
+                ?: error("transcription not found")
+            val currentRun = dao.findRun(alignment.diarizationRunId) ?: error("diarization run not found")
+            check(currentTranscript.state == TranscriptionStateValue.COMPLETED &&
+                currentRun.state == DiarizationStateValue.COMPLETED &&
+                sameDiarizationAudio(currentTranscript, currentRun))
+            check(database.recordingDao().isRecordingActive(currentTranscript.recordingId))
+            check(currentRun == run && transcriptionDao.loadSegments(alignment.transcriptionId) == segments &&
+                dao.loadSpeakers(alignment.diarizationRunId) == speakers)
             if (spans.isNotEmpty()) {
                 dao.insertSpans(
                     spans.map { span ->
@@ -313,19 +350,19 @@ class DiarizationRepository(
         interruptedAlignments = dao.markActiveAlignmentsInterrupted(TranscriptSpeakerAlignmentStateValue.ACTIVE, nowMs()),
     )
 
-    private suspend fun terminateRun(runId: String, state: String, errorCode: String, errorMessage: String?) {
+    private suspend fun terminateRun(runId: String, state: String, errorCode: String, errorMessage: String?) = database.withTransaction {
         require(state in RUN_FAILURE_STATES)
         val current = dao.findRun(runId) ?: error("diarization run not found")
-        if (current.state == state) return
+        if (current.state == state) return@withTransaction
         require(current.state in DiarizationStateValue.ACTIVE)
         val now = nowMs()
         check(dao.updateRunState(runId, state, current.startedAtMs ?: now, now, now, errorCode, errorMessage) == 1)
     }
 
-    private suspend fun terminateAlignment(alignmentId: String, state: String, errorCode: String, errorMessage: String?) {
+    private suspend fun terminateAlignment(alignmentId: String, state: String, errorCode: String, errorMessage: String?) = database.withTransaction {
         require(state in ALIGNMENT_FAILURE_STATES)
         val current = dao.findAlignment(alignmentId) ?: error("speaker alignment not found")
-        if (current.state == state) return
+        if (current.state == state) return@withTransaction
         require(current.state in TranscriptSpeakerAlignmentStateValue.ACTIVE)
         val now = nowMs()
         check(dao.updateAlignmentState(alignmentId, state, now, now, errorCode, errorMessage) == 1)
@@ -438,3 +475,11 @@ class DiarizationRepository(
         val ALIGNMENT_FAILURE_STATES = setOf(TranscriptSpeakerAlignmentStateValue.CANCELLED, TranscriptSpeakerAlignmentStateValue.INTERRUPTED, TranscriptSpeakerAlignmentStateValue.FAILED_RECOVERABLE, TranscriptSpeakerAlignmentStateValue.FAILED_PERMANENT)
     }
 }
+
+/** Shared identity rule for automatic reuse and durable speaker alignment. */
+fun sameDiarizationAudio(transcription: TranscriptionEntity, run: DiarizationRunEntity): Boolean =
+    transcription.recordingId == run.recordingId &&
+        transcription.sourceCanonicalAssetId == run.sourceCanonicalAssetId &&
+        transcription.sourceCanonicalSha256 == run.sourceCanonicalSha256 &&
+        transcription.canonicalProfileId == run.canonicalProfileId &&
+        transcription.totalSampleCount == run.totalSampleCount

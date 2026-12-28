@@ -46,6 +46,39 @@ class DiarizationRepositoryTest {
     }
 
     @Test
+    fun boundDiarizationRejectsChangedSourceAndAssetMismatch() = runBlocking {
+        val request = runRequest()
+        val lineage = CanonicalTranscriptionLineage(request.recordingId, request.sourceCanonicalAssetId,
+            request.sourceCanonicalSha256, request.canonicalProfileId, 1)
+        assertTrue(runCatching { repository.createBoundRun(request,
+            lineage.copy(canonicalPipelineVersion = 2)) }.isFailure)
+        val runId = repository.createBoundRun(request, lineage)
+        repository.transitionRun(runId, DiarizationStateValue.VAD_ANALYZING)
+        repository.transitionRun(runId, DiarizationStateValue.DIARIZING)
+        repository.transitionRun(runId, DiarizationStateValue.STITCHING)
+        val dao = database.recordingDao()
+        val asset = requireNotNull(dao.findAsset("rec-1", AudioAssetRole.CANONICAL_WAV))
+        dao.upsertAsset(asset.copy(sha256 = "d".repeat(64)))
+        assertTrue(runCatching {
+            repository.persistCompletedRun(runId, 1, listOf(SpeakerTurnWrite(0, 0, 8000, null, false)), lineage)
+        }.isFailure)
+        assertTrue(repository.loadSpeakers(runId).isEmpty())
+        assertTrue(repository.loadTurns(runId).isEmpty())
+        assertTrue(repository.findRun(runId)!!.state != DiarizationStateValue.COMPLETED)
+        repository.failRunRecoverable(runId, "STALE_LINEAGE", null)
+        dao.upsertAsset(asset)
+        // Same digest/profile/count is not sufficient if the canonical asset identity differs.
+        val other = repository.createRun(request.copy(sourceCanonicalAssetId = "other-asset"))
+        repository.transitionRun(other, DiarizationStateValue.VAD_ANALYZING)
+        repository.transitionRun(other, DiarizationStateValue.DIARIZING)
+        repository.transitionRun(other, DiarizationStateValue.STITCHING)
+        repository.persistCompletedRun(other, 0, emptyList())
+        assertTrue(runCatching {
+            repository.createAlignment(NewTranscriptSpeakerAlignmentRequest("tx-fast", other, 1, "{}"))
+        }.isFailure)
+    }
+
+    @Test
     fun completedRunPersistsAnonymousSpeakersAndOverlappingTurns() = runBlocking {
         val runId = createCompletedRun()
 
@@ -355,6 +388,19 @@ class DiarizationRepositoryTest {
             ),
         )
 
+        database.recordingDao().insertAssetIgnore(AudioAssetEntity(
+            assetId = "canonical-1", recordingId = "rec-1", role = AudioAssetRole.CANONICAL_WAV,
+            relativePath = "canonical/rec-1.wav", container = "WAV", codec = "PCM", sampleFormat = "PCM16_LE",
+            sampleRateHz = 16000, channelCount = 1, sizeBytes = 64044L, sha256 = "a".repeat(64),
+            integrityState = AudioIntegrityState.VERIFIED, formatValidationState = AudioValidationState.VALID,
+            createdAtMs = 1000L, verifiedAtMs = 1000L,
+        ))
+        database.recordingDao().upsertDerivation(AudioDerivationEntity(
+            recordingId = "rec-1", profileId = "CANONICAL_PCM16_16000_MONO_WAV_V1",
+            sourceSha256 = "b".repeat(64), sourceAssetId = "device-1", outputAssetId = "canonical-1",
+            pipelineVersion = 1, state = AudioDerivationState.READY, startedAtMs = 1000L,
+            updatedAtMs = 1001L, completedAtMs = 1001L, errorCode = null, errorDetail = null,
+        ))
         seedTranscription(
             id = "tx-fast",
             mode = TranscriptionModeValue.FAST,
