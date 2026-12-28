@@ -274,6 +274,35 @@ class CoreQaPolicyTest {
             prepared.input.totalSampleCount, prepared.modelMetadata,
         ))
         assertNotNull(prepared.autoDiarizationRequest)
+        // The exact pinned plan is reconstructed before acquiring storage.
+        val gate = CoreQaProductCpuAdmission.forPinnedProductCpuTest(asset.inputStream())
+        val privateRoot = java.nio.file.Files.createTempDirectory("prepared-file-asr").toFile()
+        var storageOpens = 0
+        try {
+            val tampered = prepared.copy(request = prepared.request.copy(totalSampleCount = 1L))
+            assertTrue(runCatching {
+                gate.reservePreparedFileAsrTask(tampered, privateRoot,
+                    { storageOpens++; error("no storage access for tampered plan") }, {}) {
+                    cpuObservation(prepared.cpuRequest.modelIds)
+                }
+            }.isFailure)
+            assertEquals(0, storageOpens)
+            assertFalse(privateRoot.resolve("models").exists())
+            // Caller-supplied VERIFIED_READY cannot override missing bytes.
+            assertTrue(runCatching {
+                gate.reservePreparedFileAsrTask(prepared, privateRoot,
+                    { storageOpens++; error("no actual model asset in fixture") }, {}) {
+                    cpuObservation(prepared.cpuRequest.modelIds)
+                }
+            }.isFailure)
+            assertFalse(privateRoot.resolve("models").exists())
+            val next = checkNotNull(gate.reserveProductCpuTask(prepared.cpuRequest) {
+                cpuObservation(prepared.cpuRequest.modelIds)
+            })
+            assertTrue(gate.releaseUnusedProductCpuTask(next))
+        } finally {
+            privateRoot.deleteRecursively()
+        }
         prepared.input.resolvePcmSource("fixture")?.close()
         assertEquals(2, closed)
         canonicalSha = "b".repeat(64)

@@ -168,3 +168,13 @@ B2 实测 HEAD `68e92488ef2748c27b76dd3d188ef8edc6d3c61f`：Android PR CI #3348 
 - 修复 FirstPassTranscriptionRunner 与 HighQualityTranscriptionPipeline 已存在的资源清理漏洞：PCM sample count 与 engine capability 检查移入 closeable ownership scope；流式进行中取消/异常时主动清理当前 session，再关闭 engine、PCM。正常完成 session 转移所有权再 close，避免异常时重复关闭；使用 nested use 保留首要异常及后续 close 异常。VAD 与 FAST punctuation 同样通过现有 Closeable 所有权释放。
 - 现有 native engine close() 的返回仍不是独立终止/释放证明，不能用于 CoreQaProtectedCpuTask releaseConfirmed；不得根据假引擎的关闭测试授权实际 CPU owner。产品独占 owner 与真实执行管线的串接仍需可信 owner 终止证据、稳定受保护存储的实际 ActiveModel 绑定，以及独立授权；既有自动说话人分离的产品实际衔接尚未开放。
 - 新增实际共享 transcript 模块 JVM 回归：流式取消 + engine close 抛异常时 session/engine/PCM 均尝试清理且保留 cancellation；不支持离线 ASR capability 的 engine 拒绝并关闭。新增源码门禁限定 shared runner 只允许现有 coordinator，拒绝 CoreQA preparation/app/worker 直接调用。无 Room schema、版本号、Direct/Long 或生产分支变更，所有历史限制不变。CI 具名 marker 待验证。
+
+B3 实测 HEAD `f1b43e93f53cdf97c3d596e64c270cd2441f6489`：Android PR CI #3349 / 52120707248 / Fast PR Gate 161164673756 SUCCESS，实际日志 `COREQA_SHARED_FILE_PIPELINE cancellationCleanup=true unsupportedEngineCleanup=true nativeReleaseProof=false execution=false`、R8 compile-only/no publish/device；三个 APK gate SKIPPED。Quality #537 / 52120707230 SUCCESS；Cloud #182 / 52120707254 SUCCESS；Production #1950 SKIPPED。
+
+### B4：文件 ASR 冻结计划与受保护 CPU 模型绑定
+
+- 复用 B1 pinned 模型元数据构建方法，在 A4 单一 CPU owner 准入前重建 FAST/HIGH_QUALITY 请求、既有 Room NewTranscriptionRequest、模型 revision / manifest digest / settings 和可选 diarization 后续计划；拒绝复制后篡改的元数据或转写版本。准入前后验证同一 canonical 音频 identity、取消信号，并使用既有 reserveProtectedProductCpuTask 持有单一重型任务/ModelUseRegistry/OS storage lease；失败只取消未尝试 owner，不重置 Poison。
+- 在原 CoreQaProductModelEvidenceReader 的严格 journal、SHA、marker/pointer 校验中构建现有 ActiveModel 数据绑定：READY 必须来自同一 ModelStorage.activeDirectory 且路径与 exact pinned version/revision 一致；BUILTIN 只在严格资产 SHA 检查成功且无冲突 journal 时绑定无 installedDirectory；UNCONFIRMED 不产生 ready binding。绑定保留在受保护 scope 私有内部，只可验证 exact snapshot 集合且 scope 尚未释放，禁止返回模型路径/可运行句柄。未增加模型存储、引擎或数据库。
+- reservePreparedFileAsrTask 是代码级受保护准备入口，未接到主程序/worker/实际 pipeline，executionAllowed=false；不记录 native ownership attempt，不写 Room 转写版本、不启动 ASR。A4 真实资源观测、native 终止与可靠释放仍需独立授权及证据；原 releaseConfirmed boolean 不被用于本路径。
+- JVM fixture 覆盖未确认/激活指针无 READY 拒绝、exact installed snapshot 正向绑定、版本篡改及释放后拒绝、builtin hash 与现有版 lease、pinned 计划篡改前不读 storage、缺少模型字节时即使 caller 提供 VERIFIED_READY 也拒绝并释放未使用 owner。非真实权重；不将这些测试当作设备性能或真实推理证明。源码边界新增受保护准备方法仅允许对应 A4/证据类，禁止 CoreQA UI/worker/原准备类调用；CI 实际 marker 待验证。
+- 保持 Room17/version97、main、P6 关闭、P7B NO-GO、原 Direct/Long 契约及所有历史隔离和独立授权条件。本轮没有安装真实权重、实际激活、推理、APK 交付或真机执行。后续 B5 应复用既有 AutoDiarizationPostProcessor 的 durable pending/alignment 流程并保证 ASR 与 speaker 的 owner 释放/重新准入，而不是新增一套任务库。

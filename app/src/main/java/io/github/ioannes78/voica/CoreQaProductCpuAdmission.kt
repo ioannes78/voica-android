@@ -331,6 +331,39 @@ internal class CoreQaProductCpuAdmission private constructor(
         }
     }
 
+    /** B4: one prepared file request is bound to the actual protected
+     * ready/builtin model set. No runnable handle, database write or native
+     * ownership attempt. Caller still needs separately authorized execution.
+     */
+    suspend fun reservePreparedFileAsrTask(
+        prepared: CoreQaPreparedFileTranscription,
+        privateRoot: java.io.File,
+        openBuiltinAsset: (String) -> InputStream,
+        checkCancelled: () -> Unit,
+        observe: () -> CoreQaProductCpuObservation,
+    ): CoreQaProtectedCpuTask? {
+        prepared.requirePinnedPreparedFilePlan(inventory)
+        prepared.input.requireCurrent()
+        checkCancelled()
+        val scope = reserveProtectedProductCpuTask(
+            prepared.cpuRequest, privateRoot, openBuiltinAsset, checkCancelled, observe,
+        ) ?: return null
+        try {
+            scope.requirePreparedFileModelBinding(prepared.cpuRequest, prepared.modelMetadata.all)
+            prepared.input.requireCurrent()
+            checkCancelled()
+            return scope
+        } catch (failure: Throwable) {
+            try {
+                check(cancelUnusedProtectedCpuTask(scope))
+            } catch (closeFailure: Throwable) {
+                if (closeFailure !== failure) closeFailure.addSuppressed(failure)
+                throw closeFailure
+            }
+            throw failure
+        }
+    }
+
     /** Bookkeeping only. Always refresh resource observations under the still
      * held storage/use protection. Future native adapter must have independent authorization. */
     fun recordProtectedCpuOwnershipAttempt(scope: CoreQaProtectedCpuTask, observe: () -> CoreQaProductCpuObservation) {
@@ -460,6 +493,16 @@ internal class CoreQaProtectedCpuTask internal constructor(
     private enum class Phase { RESERVED, ATTEMPTED, RELEASED, POISONED }
     private var phase = Phase.RESERVED
     val executionAllowed: Boolean get() = false
+
+    @Synchronized
+    internal fun requirePreparedFileModelBinding(
+        expectedRequest: CoreQaProductCpuRequest,
+        snapshots: List<ModelDescriptorSnapshot>,
+    ) {
+        check(phase == Phase.RESERVED && reservation.request == expectedRequest &&
+            expectedRequest.task == CoreQaCpuTask.FILE_ASR)
+        protection.requireExactReadyModelBinding(snapshots)
+    }
 
     @Synchronized
     internal fun recordAttempt(review: (CoreQaProductCpuRequest, Map<String, CoreQaRuntimeModelEvidence>) -> Unit) {

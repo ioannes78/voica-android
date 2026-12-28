@@ -13,6 +13,19 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
     def test_current_sources_pass(self):
         boundary.validate(self.sources)
 
+    def test_protected_prepared_file_binding_is_not_an_execution_entry(self):
+        for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt",
+                     boundary.PRODUCT_FILE_PREP, boundary.LOCAL_OWNER):
+            for name in ("reservePreparedFileAsrTask", "requirePreparedFileModelBinding", "requireExactReadyModelBinding"):
+                mutated = dict(self.sources)
+                mutated[path] = mutated.get(path, "") + f"\nfun bypass() = {name}()"
+                with self.assertRaises(AssertionError):
+                    boundary.validate(mutated)
+        mutated = dict(self.sources)
+        mutated[boundary.PRODUCT_CPU_FILE] += "\nfun bypass() = prepareProductFileTranscription()"
+        with self.assertRaises(AssertionError):
+            boundary.validate(mutated)
+
     def test_shared_file_pipeline_not_called_from_coreqa(self):
         for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.PRODUCT_FILE_PREP,
                      boundary.MAIN + "Injected.kt"):

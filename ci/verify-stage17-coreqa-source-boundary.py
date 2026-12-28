@@ -51,7 +51,7 @@ PRODUCT_CPU_SYMBOLS = re.compile(
     r"\b(?:CoreQaProductCpuAdmission|CoreQaProductHeavyArbiter|fromPinnedProductCpuManifest|"
     r"forPinnedProductCpuTest|reviewProductCpuBudget|reserveProductCpuTask|recordProductCpuOwnershipAttempt|"
     r"releaseUnusedProductCpuTask|finishProductCpuTask|readProductCpuDeviceResources|reserveProductCpuTaskFromStorage|"
-    r"CoreQaProductCpuValidationReview|reviewProductCpuValidationObservation|CoreQaProtectedCpuTask|reserveProtectedProductCpuTask|recordProtectedCpuOwnershipAttempt|cancelUnusedProtectedCpuTask|completeProtectedCpuTask)\b"
+    r"CoreQaProductCpuValidationReview|reviewProductCpuValidationObservation|CoreQaProtectedCpuTask|reserveProtectedProductCpuTask|recordProtectedCpuOwnershipAttempt|cancelUnusedProtectedCpuTask|completeProtectedCpuTask|reservePreparedFileAsrTask|requirePreparedFileModelBinding)\b"
 )
 CPU_VALIDATION_OBSERVATION_FILES = {
     PRODUCT_CPU_FILE,
@@ -62,14 +62,14 @@ CPU_VALIDATION_OBSERVATION_FILES = {
 }
 CPU_VALIDATION_OBSERVATION_SYMBOLS = re.compile(r"\b(?:CpuCandidateValidationObservation|CpuCandidateValidationCoverage|CpuCandidateBackendSelection|CpuCandidateCloseObservation|observeCpuCandidateValidation|observeCpuDiarizationBundleValidation)\b")
 PRODUCT_EVIDENCE_FILE = MAIN + "CoreQaProductModelEvidenceReader.kt"
-PRODUCT_EVIDENCE_SYMBOLS = re.compile(r"\b(?:CoreQaProductModelEvidenceReader|withVerifiedProductModelEvidence|CoreQaProtectedModelUse|acquireVerifiedProductModelUse)\b")
+PRODUCT_EVIDENCE_SYMBOLS = re.compile(r"\b(?:CoreQaProductModelEvidenceReader|withVerifiedProductModelEvidence|CoreQaProtectedModelUse|acquireVerifiedProductModelUse|requireExactReadyModelBinding)\b")
 PRODUCT_STORAGE_LEASE_FILE = MAIN + "CoreQaModelQuarantine.kt"
 PRODUCT_STORAGE_LEASE_SYMBOLS = re.compile(r"\b(?:CoreQaProductStorageLease|acquireProductModelStorageLease|CoreQaProductStorageReleaseUnconfirmed)\b")
 FILE_PIPELINE_RUNNER = MAIN + "FileTranscriptionPipelineRunner.kt"
 FILE_PIPELINE_COORDINATOR = MAIN + "TranscriptionCoordinator.kt"
 FILE_PIPELINE_SYMBOLS = re.compile(r"\b(?:runExistingFileTranscriptionPipeline|FileTranscriptionActiveModels|FileTranscriptionPipelineResult)\b")
 PRODUCT_FILE_PREP = MAIN + "CoreQaProductFileTranscriptionPreparation.kt"
-PRODUCT_FILE_PREP_SYMBOLS = re.compile(r"\b(?:CoreQaProductFileTranscriptionPreparation|CoreQaPreparedFileTranscription|prepareProductFileTranscription|fromPinnedProductFileTranscriptionManifest|forPinnedProductFilePreparationTest)\b")
+PRODUCT_FILE_PREP_SYMBOLS = re.compile(r"\b(?:CoreQaProductFileTranscriptionPreparation|CoreQaPreparedFileTranscription|prepareProductFileTranscription|fromPinnedProductFileTranscriptionManifest|forPinnedProductFilePreparationTest|requirePinnedPreparedFilePlan)\b")
 PRODUCT_TASK_FILE = MAIN + "CoreQaProductTaskRequests.kt"
 PRODUCT_TASK_SYMBOLS = re.compile(r"\b(?:buildProductFileAsrRequest|buildProductDiarizationRequest|buildProductSummaryRequest|CoreQaFileAsrSelection)\b")
 # Match executable-looking direct references, including qualified constructor calls.
@@ -105,7 +105,9 @@ def validate(sources):
     for path, text in sources.items():
         if path not in (FILE_PIPELINE_RUNNER, FILE_PIPELINE_COORDINATOR):
             assert FILE_PIPELINE_SYMBOLS.search(text) is None, f"Shared file pipeline outside existing coordinator: {path}"
-        if path != PRODUCT_FILE_PREP:
+        if path == PRODUCT_CPU_FILE:
+            assert not re.search(r"\b(?:CoreQaProductFileTranscriptionPreparation|prepareProductFileTranscription|fromPinnedProductFileTranscriptionManifest|forPinnedProductFilePreparationTest)\b", text), "CPU policy may verify prepared metadata, not construct preparation owner"
+        elif path != PRODUCT_FILE_PREP:
             assert PRODUCT_FILE_PREP_SYMBOLS.search(text) is None, f"Product file transcription outside reviewed scope: {path}"
         else:
             assert PRODUCT_FORBIDDEN.search(text) is None, "File preparation must not construct runtime owner"

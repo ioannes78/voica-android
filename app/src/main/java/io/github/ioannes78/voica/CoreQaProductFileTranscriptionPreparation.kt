@@ -21,6 +21,20 @@ internal data class CoreQaPreparedFileTranscription(
     val settings: LocalSpeechSettings,
     val modelMetadata: FileTranscriptionModelMetadata,
 ) {
+    /** Rebuild the file request from the exact pinned manifest, not caller
+     * metadata or a copied/tampered prepared request. No runtime or write. */
+    internal fun requirePinnedPreparedFilePlan(inventory: Map<String, ModelDescriptorSnapshot>) {
+        val mode = requireNotNull(cpuRequest.fileAsrSelection).mode
+        check(cpuRequest == buildProductFileAsrRequest(cpuRequest.taskId, mode, settings))
+        val expected = buildPinnedProductFileMetadata(inventory, cpuRequest, settings)
+        check(modelMetadata == expected)
+        check(request == FileTranscriptionRequestFactory.build(input.lineage.recordingId, mode,
+            input.lineage, input.totalSampleCount, expected))
+        val next = if (settings.diarization.autoAfterTranscription)
+            buildProductDiarizationRequest("${cpuRequest.taskId}:diarization", settings) else null
+        check(autoDiarizationRequest == next && (next == null || next.modelIds.all { it in inventory }))
+    }
+
     val executionAllowed: Boolean get() = false
 }
 
@@ -45,33 +59,7 @@ internal class CoreQaProductFileTranscriptionPreparation private constructor(
     ): CoreQaPreparedFileTranscription {
         require(taskId.isNotBlank())
         val cpu = buildProductFileAsrRequest(taskId, mode, settings)
-        val selected = requireNotNull(cpu.fileAsrSelection)
-        val required = cpu.modelIds.associateWith { requireNotNull(inventory[it]) }
-        val asr = required.getValue(selected.asrModelId)
-        val vad = required.getValue(Stage8ModelIds.VAD)
-        val punctuation = required[Stage8ModelIds.PUNCTUATION]
-        check(vad.descriptor.kind == ModelKind.VAD)
-        check(punctuation == null || punctuation.descriptor.kind == ModelKind.PUNCTUATION)
-        check(when (mode) {
-            TranscriptionMode.FAST -> asr.descriptor.kind == ModelKind.ASR_STREAMING
-            TranscriptionMode.HIGH_QUALITY -> asr.descriptor.kind in setOf(ModelKind.ASR_SECOND_PASS, ModelKind.ASR_LARGE)
-        })
-        val models = FileTranscriptionModelMetadata(
-            vad = vad,
-            firstPass = asr.takeIf { mode == TranscriptionMode.FAST },
-            punctuation = punctuation,
-            secondPass = asr.takeIf { mode == TranscriptionMode.HIGH_QUALITY },
-            timelineAlignment = null, // No historical Qwen or other hidden product fallback.
-            realtimeAsrChoice = settings.realtimeAsrModel,
-            offlineAsrQualityChoice = settings.offlineAsrQuality,
-            realtimeSettings = settings.realtime,
-            performance = settings.resolvePerformance(),
-            senseVoiceSettings = settings.senseVoice,
-            funAsrSettings = settings.funAsr,
-            qwenSettings = settings.qwen,
-            vadSettings = settings.vad,
-        )
-        check(models.all.map { it.descriptor.modelId }.toSet() == required.keys)
+        val models = buildPinnedProductFileMetadata(inventory, cpu, settings)
         val input = bindFileTranscriptionInput(recordingId, resolver, loadLineage, isActive)
         val version = FileTranscriptionRequestFactory.build(recordingId, mode, input.lineage, input.totalSampleCount, models)
         // This is only the planned follow-on request. Never acquire it while
@@ -108,4 +96,40 @@ internal class CoreQaProductFileTranscriptionPreparation private constructor(
             CoreQaProductFileTranscriptionPreparation(manifest.use { CoreQaPinnedModelCatalog.readProductInstallSnapshots(it) },
                 resolver, loadLineage, isActive)
     }
+}
+
+private fun buildPinnedProductFileMetadata(
+    inventory: Map<String, ModelDescriptorSnapshot>,
+    cpu: CoreQaProductCpuRequest,
+    settings: LocalSpeechSettings,
+): FileTranscriptionModelMetadata {
+    val selected = requireNotNull(cpu.fileAsrSelection)
+    val mode = selected.mode
+    val required = cpu.modelIds.associateWith { requireNotNull(inventory[it]) }
+    val asr = required.getValue(selected.asrModelId)
+    val vad = required.getValue(Stage8ModelIds.VAD)
+    val punctuation = required[Stage8ModelIds.PUNCTUATION]
+    check(vad.descriptor.kind == ModelKind.VAD)
+    check(punctuation == null || punctuation.descriptor.kind == ModelKind.PUNCTUATION)
+    check(when (mode) {
+        TranscriptionMode.FAST -> asr.descriptor.kind == ModelKind.ASR_STREAMING
+        TranscriptionMode.HIGH_QUALITY -> asr.descriptor.kind in setOf(ModelKind.ASR_SECOND_PASS, ModelKind.ASR_LARGE)
+    })
+    val models = FileTranscriptionModelMetadata(
+        vad = vad,
+        firstPass = asr.takeIf { mode == TranscriptionMode.FAST },
+        punctuation = punctuation,
+        secondPass = asr.takeIf { mode == TranscriptionMode.HIGH_QUALITY },
+        timelineAlignment = null, // No historical Qwen or other hidden product fallback.
+        realtimeAsrChoice = settings.realtimeAsrModel,
+        offlineAsrQualityChoice = settings.offlineAsrQuality,
+        realtimeSettings = settings.realtime,
+        performance = settings.resolvePerformance(),
+        senseVoiceSettings = settings.senseVoice,
+        funAsrSettings = settings.funAsr,
+        qwenSettings = settings.qwen,
+        vadSettings = settings.vad,
+    )
+    check(models.all.map { it.descriptor.modelId }.toSet() == required.keys)
+    return models
 }

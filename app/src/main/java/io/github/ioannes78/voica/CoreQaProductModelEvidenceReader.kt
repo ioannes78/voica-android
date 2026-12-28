@@ -1,5 +1,6 @@
 package io.github.ioannes78.voica
 
+import io.github.ioannes78.voica.model.ActiveModel
 import io.github.ioannes78.voica.model.ModelDescriptorSnapshot
 import io.github.ioannes78.voica.model.ModelSourceType
 import io.github.ioannes78.voica.model.ModelStorage
@@ -37,7 +38,7 @@ internal class CoreQaProductModelEvidenceReader(
         checkCancelled: () -> Unit,
         consume: (Map<String, CoreQaRuntimeModelEvidence>) -> T,
     ): T = lease.withMetadataLease { base, presence ->
-        consume(inspectProductModelEvidenceLocked(base, presence, modelIds, openBuiltinAsset, checkCancelled))
+        consume(inspectProductModelEvidenceLocked(base, presence, modelIds, openBuiltinAsset, checkCancelled).evidence)
     }
 
     /** Verify once while holding the same non-thread-affine storage lock, then
@@ -51,7 +52,7 @@ internal class CoreQaProductModelEvidenceReader(
         val storageLease = lease.acquireProductModelStorageLease(checkCancelled)
         val leases = mutableListOf<ModelLease>()
         try {
-            val evidence = inspectProductModelEvidenceLocked(storageLease.base, storageLease.presence,
+            val readback = inspectProductModelEvidenceLocked(storageLease.base, storageLease.presence,
                 modelIds, openBuiltinAsset, checkCancelled)
             for (id in modelIds) {
                 checkCancelled()
@@ -59,7 +60,7 @@ internal class CoreQaProductModelEvidenceReader(
                 leases.add(registry.acquire(id, descriptor.version, descriptor.revision))
             }
             checkCancelled()
-            return CoreQaProtectedModelUse(storageLease, leases.toList(), evidence)
+            return CoreQaProtectedModelUse(storageLease, leases.toList(), readback.evidence, readback.readyModels)
         } catch (failure: Throwable) {
             try {
                 leases.asReversed().forEach { it.close() }
@@ -71,13 +72,18 @@ internal class CoreQaProductModelEvidenceReader(
         }
     }
 
+    private data class Readback(
+        val evidence: Map<String, CoreQaRuntimeModelEvidence>,
+        val readyModels: Map<String, ActiveModel>,
+    )
+
     private fun inspectProductModelEvidenceLocked(
         base: Path,
         presence: CoreQaQuarantinePresence,
         modelIds: List<String>,
         openBuiltinAsset: (String) -> InputStream,
         checkCancelled: () -> Unit,
-    ): Map<String, CoreQaRuntimeModelEvidence> {
+    ): Readback {
         checkCancelled()
         check(presence != CoreQaQuarantinePresence.UNSAFE_ENTRY)
         check(modelIds.isNotEmpty() && modelIds.size == modelIds.toSet().size)
@@ -109,25 +115,38 @@ internal class CoreQaProductModelEvidenceReader(
             ModelStorage(modelRoot.toFile())
         }
         val evidence = linkedMapOf<String, CoreQaRuntimeModelEvidence>()
+        val readyModels = linkedMapOf<String, ActiveModel>()
         for (snapshot in requested) {
             checkCancelled()
             val model = snapshot.descriptor
             val record = records.singleOrNull { it.modelId == model.modelId }
             evidence[model.modelId] = if (record == null) {
                 requireVerifiedBuiltin(snapshot, openBuiltinAsset, checkCancelled)
+                readyModels[model.modelId] = ActiveModel(model, snapshot.manifestDigest, null)
                 CoreQaRuntimeModelEvidence.VERIFIED_BUILTIN
             } else {
                 val result = checkNotNull(journal).inspectLocalProductConfirmationJournal(
                     inventory, model.modelId, checkNotNull(storage), checkCancelled)
                 when (result) {
                     LocalConfirmationJournalEvidence.UNCONFIRMED -> CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED
-                    LocalConfirmationJournalEvidence.READY_DISK_MATCH -> CoreQaRuntimeModelEvidence.VERIFIED_READY
+                    LocalConfirmationJournalEvidence.READY_DISK_MATCH -> {
+                        val active = checkNotNull(storage).activeDirectory(model.modelId)
+                            ?: error("verified product activation pointer disappeared")
+                        // The strict journal readback already verified this exact tree,
+                        // confirmation marker and pointer under the same storage lease.
+                        val expected = modelRoot.resolve("installed").resolve(model.modelId)
+                            .resolve("${model.revision}-${model.version}")
+                        check(active.toPath() == expected)
+                        requireDirectory(expected)
+                        readyModels[model.modelId] = ActiveModel(model, snapshot.manifestDigest, active)
+                        CoreQaRuntimeModelEvidence.VERIFIED_READY
+                    }
                     else -> error("product model data unresolved")
                 }
             }
         }
         checkCancelled()
-        return evidence.toMap()
+        return Readback(evidence.toMap(), readyModels.toMap())
     }
 
     private fun requireDirectory(path: Path) {
@@ -182,9 +201,29 @@ internal class CoreQaProtectedModelUse internal constructor(
     private val storageLease: CoreQaProductStorageLease,
     private val modelLeases: List<ModelLease>,
     internal val evidence: Map<String, CoreQaRuntimeModelEvidence>,
+    private val readyModels: Map<String, ActiveModel>,
 ) : AutoCloseable {
     private var closed = false
     private var uncertain = false
+
+    /** Exact protected runtime data binding only. Neither paths nor model
+     * handles leave this scope, and an unconfirmed model cannot bind. */
+    @Synchronized
+    internal fun requireExactReadyModelBinding(expected: List<ModelDescriptorSnapshot>) {
+        check(!closed && !uncertain)
+        val ids = expected.map { it.descriptor.modelId }
+        check(ids.isNotEmpty() && ids.size == ids.toSet().size && readyModels.keys == ids.toSet())
+        for (snapshot in expected) {
+            val id = snapshot.descriptor.modelId
+            val active = readyModels.getValue(id)
+            check(ModelDescriptorSnapshot(active.descriptor, active.manifestDigest) == snapshot)
+            when (evidence.getValue(id)) {
+                CoreQaRuntimeModelEvidence.VERIFIED_BUILTIN -> check(active.installedDirectory == null)
+                CoreQaRuntimeModelEvidence.VERIFIED_READY -> check(active.installedDirectory != null)
+                CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED -> error("unconfirmed model cannot bind")
+            }
+        }
+    }
 
     @Synchronized
     override fun close() {

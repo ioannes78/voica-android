@@ -348,6 +348,53 @@ class ModelInstallJournalStoreTest {
     }
 
     @Test
+    fun protectedReadyModelBindingRequiresExactSnapshotAndDurableReady() {
+        val candidate = localProductFixture()
+        CoreQaProductInstallTransaction.forLocalProductTestFixture(root, candidate).installUnconfirmedLocalProduct {}
+        val model = candidate.descriptor
+        val inventory = mapOf(model.modelId to candidate)
+        val reader = CoreQaProductModelEvidenceReader(inventory, root)
+        val registry = ModelUseRegistry()
+        fun acquire() = reader.acquireVerifiedProductModelUse(listOf(model.modelId),
+            { error("managed model") }, {}, registry)
+
+        acquire().use { scope ->
+            assertThrows(IllegalStateException::class.java) {
+                scope.requireExactReadyModelBinding(listOf(candidate))
+            }
+        }
+        val journal = ModelInstallJournalStore(root.resolve("model-install-journal"))
+        val storage = ModelStorage(root.resolve("models"))
+        val staged = journal.readLocalProductInstallRecords(inventory).single()
+        val validating = journal.advanceLocalProductConfirmationJournal(inventory, staged,
+            ModelInstallPhase.RUNTIME_VALIDATE, storage) {}
+        storage.writeLocalConfirmationMarker(candidate) {}
+        val activating = journal.advanceLocalProductConfirmationJournal(inventory, validating,
+            ModelInstallPhase.ATOMIC_ACTIVATE, storage) {}
+        storage.writeLocalActivationPointer(candidate) {}
+        assertThrows(IllegalStateException::class.java) { acquire().close() }
+        journal.advanceLocalProductConfirmationJournal(inventory, activating, ModelInstallPhase.READY, storage) {}
+
+        val scope = acquire()
+        scope.use {
+            assertTrue(registry.isInUse(model.modelId, model.version, model.revision))
+            it.requireExactReadyModelBinding(listOf(candidate))
+            assertThrows(IllegalStateException::class.java) {
+                it.requireExactReadyModelBinding(listOf(candidate.copy(
+                    descriptor = model.copy(revision = model.revision + 1L),
+                )))
+            }
+            assertThrows(IllegalStateException::class.java) {
+                it.requireExactReadyModelBinding(emptyList())
+            }
+        }
+        assertFalse(registry.isInUse(model.modelId, model.version, model.revision))
+        assertThrows(IllegalStateException::class.java) {
+            scope.requireExactReadyModelBinding(listOf(candidate))
+        }
+    }
+
+    @Test
     fun productBuiltinEvidenceHashesExactAssetAndDoesNotCreateModelStorage() {
         val payload = "local-data".toByteArray()
         val digest = java.security.MessageDigest.getInstance("SHA-256").digest(payload)
@@ -363,6 +410,13 @@ class ModelInstallJournalStoreTest {
             payload.inputStream()
         }, {}) { it.getValue(builtin.descriptor.modelId) }
         assertEquals(CoreQaRuntimeModelEvidence.VERIFIED_BUILTIN, evidence)
+        val registry = ModelUseRegistry()
+        reader.acquireVerifiedProductModelUse(listOf(builtin.descriptor.modelId),
+            { payload.inputStream() }, {}, registry).use { scope ->
+            scope.requireExactReadyModelBinding(listOf(builtin))
+            assertTrue(registry.isInUse(builtin.descriptor.modelId, builtin.descriptor.version, builtin.descriptor.revision))
+        }
+        assertFalse(registry.isInUse(builtin.descriptor.modelId, builtin.descriptor.version, builtin.descriptor.revision))
         assertThrows(IllegalStateException::class.java) {
             reader.withVerifiedProductModelEvidence(listOf(builtin.descriptor.modelId),
                 { ByteArray(payload.size).inputStream() }, {}) { error("invalid asset must not publish evidence") }
@@ -431,7 +485,7 @@ class ModelInstallJournalStoreTest {
         val storage = CoreQaProductStorageLease(root.toPath(), CoreQaQuarantinePresence.ABSENT) { storageReleased = true }
         val usage = arbiter.modelUseRegistry.acquire("fixture", "v1", 1L)
         val protection = CoreQaProtectedModelUse(storage, listOf(usage),
-            mapOf("fixture" to CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED))
+            mapOf("fixture" to CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED), emptyMap())
         arbiter.attachProtection(reservation, protection)
         val scope = CoreQaProtectedCpuTask(arbiter, reservation, protection)
         scope.recordAttempt { _, _ -> }
