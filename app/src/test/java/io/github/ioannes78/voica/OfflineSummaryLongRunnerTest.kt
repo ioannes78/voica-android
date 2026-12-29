@@ -13,6 +13,8 @@ import io.github.ioannes78.voica.ai.StructuredTranscriptInput
 import io.github.ioannes78.voica.ai.StructuredTranscriptUnit
 import io.github.ioannes78.voica.ai.TranscriptEvidenceSourceKind
 import io.github.ioannes78.voica.database.OfflineSummaryEvidencePersistenceDraft
+import io.github.ioannes78.voica.database.OfflineSummaryLongPersistenceException
+import io.github.ioannes78.voica.database.OfflineSummaryLongPersistenceErrorCode
 import io.github.ioannes78.voica.database.OfflineSummaryLongNodeDraft
 import io.github.ioannes78.voica.database.OfflineSummaryLongResumeSnapshot
 import io.github.ioannes78.voica.database.OfflineSummaryNodeEntity
@@ -33,6 +35,7 @@ import java.util.LinkedHashMap
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -174,12 +177,40 @@ class OfflineSummaryLongRunnerTest {
         assertNotNull(store.completedResult)
     }
 
+    @Test
+    fun changedSourceBeforeMapRepairStopsBeforeSecondGeneration() = runBlocking {
+        val store = FakeLongStore()
+        var checks = 0
+        var generationCalls = 0
+        store.beforeSourceCheck = {
+            checks += 1
+            if (checks == 2) throw OfflineSummaryLongPersistenceException(
+                OfflineSummaryLongPersistenceErrorCode.IDENTITY_MISMATCH, "source changed")
+        }
+        val runner = OfflineSummaryLongRunner(
+            store = store,
+            generateLocal = { _, _ ->
+                generationCalls += 1
+                generation("""{"schemaVersion":1}""")
+            },
+        )
+        val failure = runCatching {
+            runner.executeNew(SUMMARY_ID, longInput(), modelIdentity(), 3500, {})
+        }.exceptionOrNull()
+        assertTrue(failure is OfflineSummaryLongPersistenceException)
+        assertEquals(2, checks)
+        assertEquals(1, generationCalls)
+        assertEquals(OfflineSummaryNodeStateValue.FAILED, store.nodeByOrdinal(0)?.status)
+        assertNull(store.completedResult)
+    }
+
     private class FakeLongStore : OfflineSummaryLongStateStore {
         private var task: OfflineSummaryTaskEntity? = null
         private val nodes = LinkedHashMap<String, OfflineSummaryNodeEntity>()
         var completedResult: AiSummaryResult? = null
         var completedEvidence: List<OfflineSummaryEvidencePersistenceDraft> = emptyList()
         var initialLeafCount: Int = 0
+        var beforeSourceCheck: () -> Unit = {}
 
         override suspend fun create(
             summaryId: String,
@@ -281,7 +312,16 @@ class OfflineSummaryLongRunnerTest {
                 )
         }
 
-        override suspend fun checkpointIntermediate(nodeId: String, rawPayload: String) {
+        override suspend fun requireRunningSource(summaryId: String, nodeId: String, input: StructuredTranscriptInput) {
+            assertEquals(input.inputContentDigest, task?.inputContentDigest)
+            assertEquals(summaryId, nodes[nodeId]?.aiSummaryId)
+            assertEquals(OfflineSummaryNodeStateValue.RUNNING, nodes[nodeId]?.status)
+            beforeSourceCheck()
+        }
+
+        override suspend fun checkpointIntermediate(summaryId: String, nodeId: String,
+            input: StructuredTranscriptInput, rawPayload: String) {
+            requireRunningSource(summaryId, nodeId, input)
             val node = checkNotNull(nodes[nodeId])
             nodes[nodeId] =
                 node.copy(
@@ -329,6 +369,7 @@ class OfflineSummaryLongRunnerTest {
 
         override suspend fun complete(
             summaryId: String,
+            input: StructuredTranscriptInput,
             result: AiSummaryResult,
             evidence: List<OfflineSummaryEvidencePersistenceDraft>,
         ): String? {

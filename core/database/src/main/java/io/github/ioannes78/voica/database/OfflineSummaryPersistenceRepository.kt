@@ -138,26 +138,7 @@ class OfflineSummaryPersistenceRepository(
             current.transcriptionId == input.transcriptionId &&
             current.alignmentIdSnapshot == input.alignmentId &&
             current.sourceLineageSnapshot == OfflineSummarySourceLineageCodec.encode(input))
-        requireSource(database.recordingDao().isRecordingActive(input.recordingId))
-        val canonical = database.recordingDao().readCanonicalTranscriptionLineage(
-            input.recordingId, input.canonicalProfileId,
-        )
-        requireSource(canonical != null &&
-            canonical.canonicalAssetId == input.canonicalAssetId &&
-            canonical.canonicalSha256.equals(input.canonicalSha256, ignoreCase = true))
-        val rebuilt = try {
-            StructuredTranscriptInputBuilder(database).buildSnapshot(
-                input.transcriptionId, input.transcriptionRevisionId,
-            )
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: IllegalArgumentException) {
-            throw OfflineSummaryDirectSourceChangedException()
-        } catch (_: IllegalStateException) {
-            throw OfflineSummaryDirectSourceChangedException()
-        }
-        // Includes units, text digest, sample coordinates, revision and alignment.
-        requireSource(rebuilt == input)
+        requireSource(matchesExactRoomSummarySource(database, input))
     }
 
     suspend fun complete(
@@ -347,4 +328,30 @@ class OfflineSummaryPersistenceRepository(
             )
         const val MAX_SANITIZED_ERROR_CHARS = 240
     }
+}
+
+
+/** Caller must hold the existing Room transaction. No file or native runtime access. */
+internal suspend fun matchesExactRoomSummarySource(
+    database: VoicaDatabase,
+    input: StructuredTranscriptInput,
+): Boolean {
+    if (!database.recordingDao().isRecordingActive(input.recordingId)) return false
+    val canonical = database.recordingDao().readCanonicalTranscriptionLineage(
+        input.recordingId, input.canonicalProfileId,
+    ) ?: return false
+    if (canonical.canonicalAssetId != input.canonicalAssetId ||
+        !canonical.canonicalSha256.equals(input.canonicalSha256, ignoreCase = true)) return false
+    val rebuilt = try {
+        StructuredTranscriptInputBuilder(database).buildSnapshot(
+            input.transcriptionId, input.transcriptionRevisionId,
+        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: IllegalArgumentException) {
+        return false
+    } catch (_: IllegalStateException) {
+        return false
+    }
+    return rebuilt == input
 }

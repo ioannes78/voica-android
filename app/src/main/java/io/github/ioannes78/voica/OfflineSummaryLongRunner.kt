@@ -38,6 +38,8 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.LinkedHashSet
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -151,8 +153,12 @@ internal interface OfflineSummaryLongStateStore {
 
     suspend fun markNodeRunning(nodeId: String)
 
+    suspend fun requireRunningSource(summaryId: String, nodeId: String, input: StructuredTranscriptInput)
+
     suspend fun checkpointIntermediate(
+        summaryId: String,
         nodeId: String,
+        input: StructuredTranscriptInput,
         rawPayload: String,
     )
 
@@ -169,6 +175,7 @@ internal interface OfflineSummaryLongStateStore {
 
     suspend fun complete(
         summaryId: String,
+        input: StructuredTranscriptInput,
         result: AiSummaryResult,
         evidence: List<OfflineSummaryEvidencePersistenceDraft>,
     ): String?
@@ -194,7 +201,7 @@ internal class RoomOfflineSummaryLongStateStore(
         plan: OfflineSummaryLongPlan,
         directPromptEstimatedTokens: Int,
     ) {
-        longPersistence.create(
+        longPersistence.createBound(
             summaryId = summaryId,
             input = input,
             modelIdentitySnapshot = Stage172OfflineSummaryModelContract.persistedIdentitySnapshot,
@@ -218,8 +225,15 @@ internal class RoomOfflineSummaryLongStateStore(
         longPersistence.markNodeRunning(nodeId)
     }
 
-    override suspend fun checkpointIntermediate(nodeId: String, rawPayload: String) {
-        longPersistence.persistValidatedIntermediate(nodeId, rawPayload)
+    override suspend fun requireRunningSource(summaryId: String, nodeId: String, input: StructuredTranscriptInput) {
+        longPersistence.requireRunningSource(summaryId, nodeId, input,
+            Stage172OfflineSummaryModelContract.persistedIdentitySnapshot)
+    }
+
+    override suspend fun checkpointIntermediate(summaryId: String, nodeId: String,
+        input: StructuredTranscriptInput, rawPayload: String) {
+        longPersistence.checkpointBound(summaryId, nodeId, input,
+            Stage172OfflineSummaryModelContract.persistedIdentitySnapshot, rawPayload)
     }
 
     override suspend fun markNodeFailed(nodeId: String, code: String, message: String?) {
@@ -230,7 +244,7 @@ internal class RoomOfflineSummaryLongStateStore(
         summaryId: String,
         input: StructuredTranscriptInput,
     ): OfflineSummaryLongResumeSnapshot =
-        longPersistence.prepareResume(
+        longPersistence.prepareResumeBound(
             summaryId = summaryId,
             input = input,
             modelIdentitySnapshot = Stage172OfflineSummaryModelContract.persistedIdentitySnapshot,
@@ -238,10 +252,14 @@ internal class RoomOfflineSummaryLongStateStore(
 
     override suspend fun complete(
         summaryId: String,
+        input: StructuredTranscriptInput,
         result: AiSummaryResult,
         evidence: List<OfflineSummaryEvidencePersistenceDraft>,
     ): String? {
-        directPersistence.complete(summaryId, result, evidence)
+        longPersistence.withBoundFinalSource(summaryId, input,
+            Stage172OfflineSummaryModelContract.persistedIdentitySnapshot, result, evidence) {
+            directPersistence.complete(summaryId, result, evidence)
+        }
         return runCatching { longPersistence.markCompletedAndCleanup(summaryId) }
             .exceptionOrNull()
             ?.message
@@ -378,12 +396,13 @@ internal class OfflineSummaryLongRunner(
             try {
                 val generated =
                     generateValidated(
+                        summaryId = summaryId, nodeId = node.id, input = input,
                         prompt = mapRenderer.render(chunk.fragments),
                         preparedIdentity = preparedIdentity,
                         finalResult = false,
                     )
                 anyRepair = anyRepair || generated.repairAttempted
-                store.checkpointIntermediate(node.id, generated.text)
+                store.checkpointIntermediate(summaryId, node.id, input, generated.text)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -481,13 +500,14 @@ internal class OfflineSummaryLongRunner(
                 try {
                     val generated =
                         generateValidated(
+                            summaryId = summaryId, nodeId = node.id, input = input,
                             prompt = reduceRenderer.render(group.nodes),
                             preparedIdentity = preparedIdentity,
                             finalResult = false,
                             reduceInputNodes = group.nodes,
                         )
                     anyRepair = anyRepair || generated.repairAttempted
-                    store.checkpointIntermediate(node.id, generated.text)
+                    store.checkpointIntermediate(summaryId, node.id, input, generated.text)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
@@ -517,6 +537,7 @@ internal class OfflineSummaryLongRunner(
         try {
             val generated =
                 generateValidated(
+                    summaryId = summaryId, nodeId = finalNode.id, input = input,
                     prompt = finalRenderer.render(current),
                     preparedIdentity = preparedIdentity,
                     finalResult = true,
@@ -524,7 +545,7 @@ internal class OfflineSummaryLongRunner(
             val allowedEvidenceRefs = current.flatMapTo(LinkedHashSet()) { it.evidenceRefs }
             val result = SummaryResultCodec.decode(generated.text, allowedEvidenceRefs)
             val evidence = OfflineSummaryEvidenceMapper.map(input, result)
-            val cleanupWarning = withContext(NonCancellable) { store.complete(summaryId, result, evidence) }
+            val cleanupWarning = withContext(NonCancellable) { store.complete(summaryId, input, result, evidence) }
             return OfflineSummaryLongRunResult(
                 finalGeneration = generated.generation,
                 repairAttempted = inheritedRepairAttempted || generated.repairAttempted,
@@ -545,6 +566,7 @@ internal class OfflineSummaryLongRunner(
     )
 
     private suspend fun generateValidated(
+        summaryId: String, nodeId: String, input: StructuredTranscriptInput,
         prompt: RenderedOfflineSummaryLongPrompt,
         preparedIdentity: LocalLlmModelIdentity,
         finalResult: Boolean,
@@ -560,6 +582,8 @@ internal class OfflineSummaryLongRunner(
                     allowedEvidenceRefs = prompt.allowedEvidenceRefs,
                 )
             }
+        store.requireRunningSource(summaryId, nodeId, input)
+        currentCoroutineContext().ensureActive()
         val first = generateLocal(prompt.text, config)
         requireGenerationIdentity(first, preparedIdentity)
         val firstValidation = validateStructured(first.text, prompt, finalResult)
@@ -569,6 +593,8 @@ internal class OfflineSummaryLongRunner(
 
         val repairPrompt = offlineSummaryLongRepairPrompt(prompt.text, firstValidation)
         requirePromptWithinHardBudget(repairPrompt)
+        store.requireRunningSource(summaryId, nodeId, input)
+        currentCoroutineContext().ensureActive()
         val repaired = generateLocal(repairPrompt, config)
         requireGenerationIdentity(repaired, preparedIdentity)
         val secondValidation = validateStructured(repaired.text, prompt, finalResult)

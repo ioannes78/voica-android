@@ -1,6 +1,7 @@
 package io.github.ioannes78.voica.database
 
 import androidx.room.withTransaction
+import io.github.ioannes78.voica.ai.AiSummaryResult
 import io.github.ioannes78.voica.ai.OfflineSummaryFailureCode
 import io.github.ioannes78.voica.ai.OfflineSummaryIntermediateCodec
 import io.github.ioannes78.voica.ai.OfflineSummaryLongContract
@@ -84,6 +85,89 @@ class OfflineSummaryLongPersistenceRepository(
 ) {
     private val longDao = database.offlineSummaryLongDao()
     private val summaryDao = database.aiSummaryDao()
+
+    /** Product boundary: planning and resume use the existing frozen repository inside a source-bound transaction. */
+    suspend fun createBound(
+        summaryId: String,
+        input: StructuredTranscriptInput,
+        modelIdentitySnapshot: String,
+        plan: OfflineSummaryLongPlan,
+        directPromptEstimatedTokens: Int,
+    ): OfflineSummaryTaskEntity = database.withTransaction {
+        requireRoomSource(input)
+        create(summaryId, input, modelIdentitySnapshot, plan, directPromptEstimatedTokens)
+    }
+
+    suspend fun prepareResumeBound(
+        summaryId: String,
+        input: StructuredTranscriptInput,
+        modelIdentitySnapshot: String,
+    ): OfflineSummaryLongResumeSnapshot = database.withTransaction {
+        requireRoomSource(input)
+        prepareResume(summaryId, input, modelIdentitySnapshot)
+    }
+
+    /** Recheck the durable task, running node, and original source before each generation. */
+    suspend fun requireRunningSource(
+        summaryId: String, nodeId: String, input: StructuredTranscriptInput, modelIdentitySnapshot: String,
+    ) {
+        database.withTransaction { requireBoundRunningNode(summaryId, nodeId, input, modelIdentitySnapshot) }
+    }
+
+    /** Checkpoint validation and write share the exact source check transaction. */
+    suspend fun checkpointBound(
+        summaryId: String, nodeId: String, input: StructuredTranscriptInput,
+        modelIdentitySnapshot: String, rawPayload: String,
+    ): OfflineSummaryNodeEntity = database.withTransaction {
+        requireBoundRunningNode(summaryId, nodeId, input, modelIdentitySnapshot)
+        persistValidatedIntermediate(nodeId, rawPayload)
+    }
+
+    /** Keep the existing final result writer and subsequent cleanup policy. The supplied block is
+     * only the existing Room summary completion write, never a runtime call.
+     */
+    suspend fun withBoundFinalSource(
+        summaryId: String, input: StructuredTranscriptInput, modelIdentitySnapshot: String,
+        result: AiSummaryResult, evidence: List<OfflineSummaryEvidencePersistenceDraft>,
+        persist: suspend () -> AiSummaryEntity,
+    ): AiSummaryEntity = database.withTransaction {
+        val task = requireBoundActiveSource(summaryId, input, modelIdentitySnapshot)
+        requireState(task.status == OfflineSummaryTaskStateValue.VALIDATING, "task is not validating")
+        requireCheckpoint(evidence == OfflineSummaryEvidenceMapper.map(input, result),
+            "final evidence differs from the exact source snapshot")
+        val completed = persist()
+        requireState(completed.id == summaryId && completed.status == AiSummaryStateValue.COMPLETED &&
+            requireSummary(summaryId) == completed, "bound final writer did not complete the exact summary")
+        completed
+    }
+
+    private suspend fun requireRoomSource(input: StructuredTranscriptInput) {
+        requireIdentity(matchesExactRoomSummarySource(database, input),
+            "recording, canonical audio or transcript snapshot changed")
+    }
+
+    private suspend fun requireBoundActiveSource(
+        summaryId: String, input: StructuredTranscriptInput, modelIdentitySnapshot: String,
+    ): OfflineSummaryTaskEntity {
+        val task = requireTask(summaryId)
+        val summary = requireSummary(summaryId)
+        requireState(task.status in OfflineSummaryTaskStateValue.ACTIVE && summary.status == task.status,
+            "long summary task is not active or summary phase changed")
+        validateContract(task)
+        validateIdentity(summary, input, modelIdentitySnapshot)
+        requireIdentity(task.inputContentDigest == input.inputContentDigest, "task input digest changed")
+        requireRoomSource(input)
+        return task
+    }
+
+    private suspend fun requireBoundRunningNode(
+        summaryId: String, nodeId: String, input: StructuredTranscriptInput, modelIdentitySnapshot: String,
+    ) {
+        requireBoundActiveSource(summaryId, input, modelIdentitySnapshot)
+        val node = requireNode(nodeId)
+        requireState(node.aiSummaryId == summaryId && node.status == OfflineSummaryNodeStateValue.RUNNING,
+            "node is not running for the bound summary")
+    }
 
     suspend fun create(
         summaryId: String,

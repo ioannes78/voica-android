@@ -9,12 +9,26 @@ import io.github.ioannes78.voica.ai.AiSummaryItem
 import io.github.ioannes78.voica.ai.AiSummaryResult
 import io.github.ioannes78.voica.ai.AiSummarySection
 import io.github.ioannes78.voica.ai.AiSummarySectionType
-import io.github.ioannes78.voica.ai.EvidenceSourceRef
+import io.github.ioannes78.voica.ai.OfflineSummaryIntermediate
+import io.github.ioannes78.voica.ai.OfflineSummaryIntermediateCodec
+import io.github.ioannes78.voica.ai.OfflineSummaryIntermediateItem
+import io.github.ioannes78.voica.ai.OfflineSummaryIntermediateItemType
+import io.github.ioannes78.voica.ai.OfflineSummaryFailureCode
 import io.github.ioannes78.voica.ai.OfflineSummaryChunkPlanner
 import io.github.ioannes78.voica.ai.StructuredTranscriptInput
-import io.github.ioannes78.voica.ai.StructuredTranscriptUnit
 import io.github.ioannes78.voica.ai.SummaryResultCodec
 import io.github.ioannes78.voica.ai.TranscriptEvidenceSourceKind
+import io.github.ioannes78.voica.database.AudioAssetEntity
+import io.github.ioannes78.voica.database.AudioAssetRole
+import io.github.ioannes78.voica.database.AudioDerivationEntity
+import io.github.ioannes78.voica.database.AudioDerivationState
+import io.github.ioannes78.voica.database.AudioIntegrityState
+import io.github.ioannes78.voica.database.AudioValidationState
+import io.github.ioannes78.voica.database.OfflineSummaryLongPersistenceException
+import io.github.ioannes78.voica.database.OfflineSummaryLongPersistenceErrorCode
+import io.github.ioannes78.voica.database.OfflineSummaryNodeStateValue
+import io.github.ioannes78.voica.database.StructuredTranscriptInputBuilder
+import io.github.ioannes78.voica.database.TranscriptSegmentEntity
 import io.github.ioannes78.voica.database.AiSummaryStateValue
 import io.github.ioannes78.voica.database.OfflineSummaryEvidencePersistenceDraft
 import io.github.ioannes78.voica.database.OfflineSummaryLongPersistenceRepository
@@ -81,6 +95,7 @@ class OfflineSummaryLongCompatibilityRegressionTest {
         runBlocking {
             insertRecording()
             insertCompletedTranscription()
+            insertBoundSource()
         }
     }
 
@@ -124,19 +139,32 @@ class OfflineSummaryLongCompatibilityRegressionTest {
             )
         directPersistence.markPreparing(summary.id)
         val plan = OfflineSummaryChunkPlanner().plan(input)
-        longPersistence.create(
+        longStore.create(
             summaryId = summary.id,
             input = input,
-            modelIdentitySnapshot = Stage172OfflineSummaryModelContract.persistedIdentitySnapshot,
             plan = plan,
             directPromptEstimatedTokens = 3_200,
         )
-        longPersistence.markTaskPhase(summary.id, OfflineSummaryTaskStateValue.MAPPING, currentLevel = 0)
-        longPersistence.markTaskPhase(summary.id, OfflineSummaryTaskStateValue.VALIDATING, currentLevel = 1)
+        longStore.markTaskPhase(summary.id, OfflineSummaryTaskStateValue.MAPPING, 0)
+        val mapNode = checkNotNull(longStore.snapshot(summary.id)).nodes.single()
+        longStore.markNodeRunning(mapNode.id)
+        longStore.checkpointIntermediate(summary.id, mapNode.id, input,
+            OfflineSummaryIntermediateCodec.encode(OfflineSummaryIntermediate(
+                schemaVersion = 1, synopsis = "确认测试安排和发布计划。",
+                items = listOf(OfflineSummaryIntermediateItem(
+                    id = "i1", type = OfflineSummaryIntermediateItemType.KEY_POINT,
+                    text = "周四前完成测试。", sourceRefs = listOf("U00001"), evidenceRefs = listOf("S00001"),
+                    epistemicStatus = AiEpistemicStatus.TRANSCRIPT_STATED,
+                )),
+            )))
+        assertEquals(OfflineSummaryNodeStateValue.VALIDATED,
+            longStore.snapshot(summary.id)?.nodes?.single()?.status)
+        longStore.markTaskPhase(summary.id, OfflineSummaryTaskStateValue.VALIDATING, 1)
 
         val warning =
             longStore.complete(
                 summaryId = summary.id,
+                input = input,
                 result = result(title),
                 evidence = listOf(evidenceDraft()),
             )
@@ -175,40 +203,74 @@ class OfflineSummaryLongCompatibilityRegressionTest {
         assertEquals(16_000L, evidence.single().endSampleIndexExclusive)
     }
 
-    private fun input(): StructuredTranscriptInput =
-        StructuredTranscriptInput(
-            recordingId = RECORDING_ID,
-            transcriptionId = TRANSCRIPTION_ID,
-            transcriptionRevisionId = REVISION_ID,
-            inputContentDigest = SHA_C,
-            transcriptionMode = TranscriptionModeValue.HIGH_QUALITY,
-            canonicalAssetId = CANONICAL_ASSET_ID,
-            canonicalSha256 = SHA_A,
-            canonicalProfileId = "CANONICAL_PCM16_16000_MONO_WAV_V1",
-            totalSampleCount = 16_000L,
-            languageConfig = "auto",
-            alignmentId = ALIGNMENT_ID,
-            units =
-                listOf(
-                    StructuredTranscriptUnit(
-                        evidence =
-                            EvidenceSourceRef(
-                                ref = "S00001",
-                                sourceKind = TranscriptEvidenceSourceKind.TRANSCRIPT_SEGMENT,
-                                sourceId = SEGMENT_ID,
-                                speakerId = null,
-                                speakerDisplayName = null,
-                                assignmentQuality = null,
-                                overlap = false,
-                                ambiguous = false,
-                                startSampleIndex = 0L,
-                                endSampleIndexExclusive = 16_000L,
-                            ),
-                        text = "周四前完成测试，周五发布第一版。",
-                        detectedLanguage = "zh",
-                    ),
-                ),
+    private suspend fun input(): StructuredTranscriptInput =
+        StructuredTranscriptInputBuilder(database).buildSnapshot(TRANSCRIPTION_ID, null)
+
+    @Test
+    fun changedSourceDeniesCheckpointAndFinalWithoutDurableResult() = runBlocking {
+        val input = input()
+        val summary = directPersistence.create(input, Stage172OfflineSummaryModelContract.persistedIdentitySnapshot)
+        directPersistence.markPreparing(summary.id)
+        longStore.create(summary.id, input, OfflineSummaryChunkPlanner().plan(input), 3200)
+        longStore.markTaskPhase(summary.id, OfflineSummaryTaskStateValue.MAPPING, 0)
+        val node = checkNotNull(longStore.snapshot(summary.id)).nodes.first()
+        longStore.markNodeRunning(node.id)
+        longStore.requireRunningSource(summary.id, node.id, input)
+        val dao = database.recordingDao()
+        val asset = checkNotNull(dao.findAsset(RECORDING_ID, AudioAssetRole.CANONICAL_WAV))
+        dao.upsertAsset(asset.copy(sha256 = SHA_B))
+
+        val checkpointFailure = runCatching {
+            longStore.checkpointIntermediate(summary.id, node.id, input, "{}")
+        }.exceptionOrNull()
+        assertEquals(OfflineSummaryLongPersistenceErrorCode.IDENTITY_MISMATCH,
+            (checkpointFailure as? OfflineSummaryLongPersistenceException)?.code)
+        val failedNode = checkNotNull(longStore.snapshot(summary.id)).nodes.first()
+        assertEquals(OfflineSummaryNodeStateValue.RUNNING, failedNode.status)
+        assertNull(failedNode.validatedPayloadJson)
+        longStore.markTaskPhase(summary.id, OfflineSummaryTaskStateValue.VALIDATING, 1)
+        val finalFailure = runCatching {
+            longStore.complete(summary.id, input, result("不得发布"), listOf(evidenceDraft()))
+        }.exceptionOrNull()
+        assertEquals(OfflineSummaryLongPersistenceErrorCode.IDENTITY_MISMATCH,
+            (finalFailure as? OfflineSummaryLongPersistenceException)?.code)
+        assertEquals(AiSummaryStateValue.VALIDATING, directPersistence.find(summary.id)?.status)
+        assertTrue(database.aiSummaryDao().loadEvidence(summary.id).isEmpty())
+        assertTrue(longStore.fail(summary.id, OfflineSummaryFailureCode.INPUT_NOT_AVAILABLE, "source changed"))
+        val beforeResume = longStore.snapshot(summary.id)
+        val resumeFailure = runCatching { longStore.prepareResume(summary.id, input) }.exceptionOrNull()
+        assertEquals(OfflineSummaryLongPersistenceErrorCode.IDENTITY_MISMATCH,
+            (resumeFailure as? OfflineSummaryLongPersistenceException)?.code)
+        assertEquals(beforeResume, longStore.snapshot(summary.id))
+    }
+
+    private suspend fun insertBoundSource() {
+        database.transcriptionDao().insertSegment(
+            TranscriptSegmentEntity(SEGMENT_ID, TRANSCRIPTION_ID, 0, 0L, 16_000L,
+                "周四前完成测试", null, "周四前完成测试，周五发布第一版。", "zh", null),
         )
+        val dao = database.recordingDao()
+        dao.insertAssetIgnore(
+            AudioAssetEntity(
+                assetId = CANONICAL_ASSET_ID, recordingId = RECORDING_ID,
+                role = AudioAssetRole.CANONICAL_WAV, relativePath = "canonical/summary.wav",
+                container = "WAV", codec = "PCM", sampleFormat = "PCM16_LE",
+                sampleRateHz = 16_000, channelCount = 1, sizeBytes = 32_044,
+                sha256 = SHA_A, integrityState = AudioIntegrityState.VERIFIED,
+                formatValidationState = AudioValidationState.VALID,
+                createdAtMs = 1_000, verifiedAtMs = 1_000,
+            ),
+        )
+        dao.upsertDerivation(
+            AudioDerivationEntity(
+                recordingId = RECORDING_ID, profileId = "CANONICAL_PCM16_16000_MONO_WAV_V1",
+                sourceSha256 = SHA_B, sourceAssetId = "fixture-source",
+                outputAssetId = CANONICAL_ASSET_ID, pipelineVersion = 1,
+                state = AudioDerivationState.READY, startedAtMs = 1_000, updatedAtMs = 1_001,
+                completedAtMs = 1_001, errorCode = null, errorDetail = null,
+            ),
+        )
+    }
 
     private fun result(title: String): AiSummaryResult =
         AiSummaryResult(

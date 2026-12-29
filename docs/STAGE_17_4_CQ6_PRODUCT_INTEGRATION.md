@@ -223,3 +223,13 @@ C1-R2 实测 HEAD `f883237532d24f93c1eb56fd87a9254df422a0b6`：Android PR CI #33
 - Direct finalization 同一 Room 事务复验上述条件并比较 mapper 生成的每条证据草稿（不仅 ref，还包括 source ID/kind/起止样本/speaker/assignment），之后调用原 complete 事务；拒绝时无部分 evidence/result，原 coordinator 安全失败路径。Long FINAL 仍使用原 complete；没有新表/迁移、第二套引擎或云回退。
 - 新增两个真实 Room fixture（合法原始版本、伪造 evidence 坐标/原文本、音频 SHA 变化不落库）和 coordinator fake-boundary 源变化禁止第二次生成回归；Long routing fake 对 Direct 检查 fail closed。原冻结脚本及 R19 本地检查通过，新 JVM/Robolectric 覆盖等待 CI。Room 元数据检查不是实际音频字节重哈希，也不能证明非合作文件写入；未启用 CoreQA native product adapter，C1 准备层依然只有 pinned metadata CPU 计划，后续仍需把该准备层与具体运行任务安全绑定，不称为正式推理验收。
 - Room17/version97、main、P6 关闭、P7B NO-GO、历史 Poison、M4B/生产隔离及全部独立授权不变。没有实际权重、安装、激活、推理、APK 交接或真机执行。
+
+C2 实测 HEAD `d5251c2ebabbeba85b8d6c6d54947f36a694dc5b`：Android PR CI #3355 / 52470025296 / Fast PR Gate 162319172405 SUCCESS，实际日志 `CQ6_DIRECT_SOURCE_BINDING roomSnapshot=true exactEvidence=true changedSourceDenied=true nativeExecution=false`、R8 compile-only/no publish/device，三个 APK gate SKIPPED；Quality #543 / 52470025254 SUCCESS；Cloud #188 / 52470025899 SUCCESS；Production #1956 SKIPPED。
+
+### C3：Long Transcript Intelligence 产品来源绑定
+
+- 提取 C2 已有 Room-only exact source 校验为 database 内部共享函数；Direct 的状态/错误/事务约束保持原样。Long 真实 Room state store 在 task 创建和显式 Resume 的同一事务中核验 ACTIVE recording、canonical ID/SHA/profile metadata 与精确原转写 revision/alignment/units。继续使用原 v3 lineage、长文任务/节点表、冻结 model/prompt/planner/pipeline/schema 版本；既有低层 persistence 方法保留用于历史契约回归，实际 Room state store 仅走 bound 入口。
+- MAP/REDUCE/FINAL 串行节点各次原始生成及至多一次修复前复核 active task、running node 归属、冻结模型/谱系、完整原始输入；MAP/REDUCE checkpoint 提交同一 Room 事务内再次复验后走原 codec/validated checkpoint 持久化，不修改原分层、锚点保留、reduce recovery、prompt、repair 或推理入口。已验证节点不重跑，source drift 不重置历史 checkpoint。
+- FINAL 与原 `directPersistence.complete(summaryId, result, evidence)` 共用原结果表：同一 Room transaction 校验 task/原谱系及 mapper 的全部证据坐标，再提交并确认 exact summary COMPLETED；原后置 cleanup 及 warning/reconcile 契约保留。无第二套引擎、任务库或云 fallback。
+- 扩展原 Long Room compatibility 回归为真实 DB source fixture，验证 bound MAP checkpoint/最终结果与 current/candidate surface，源 SHA 变化拒绝 checkpoint/final/resume 且不修改 resume snapshot；原 runner fake 测试检验首次 MAP 输出不合法且来源变化时不得调用第二次生成。原冻结 verifier 与 R19 本地通过，新增 JVM/Robolectric 等待新 CI。每节点重建原完整快照会增加长录音 Room 读取成本，需 D 真机性能评估；合作式 Room 校验不是音频文件实际重哈希，也非 native runtime close 证明。CoreQA 准备层尚未连接真实推理。
+- Room17/version97、main、P6 关闭、P7B NO-GO、历史 Poison、M4B/生产隔离及独立授权不变。无权重获取、安装、激活、推理、APK 交接或真机执行。
