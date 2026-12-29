@@ -205,3 +205,11 @@ C1 HEAD `02e285c05f9d103d0d9f143306ca64e99d0f42e5` 实测：Android PR CI #3352 
 - CoreQA CPU 准备继续使用原冻结 preset、identity 和 R4 containment；新增 envelope 校验移至 CoreQaProductSummaryRuntimePreparation，review/pinned preparation-only，原安全门禁保持不变。禁止新 alternate generate 入口，含普通 coordinator/runtime。现有 exact-model 检查仅在 CoreQA preparation 验证，不代表真实运行授权。C2 必须在 C1-R1 CI 通过后进入。
 - 未修改原 Stage 17.2/17.3 冻结 verifier、Direct/Long prompt/schema/repair、Room、历史 Poison、模型通道、CI APK 授权或 P6/P7B 门禁。没有实际权重、安装、激活、推理、APK 交接或真机操作。
 - 原 Stage 17.2/17.3 冻结源码 verifier 已在受限本地通过（已从当前 GitHub HEAD 补齐检查所需源文件），Kotlin 编译、JUnit 和完整 CI 待新 HEAD 实测。
+
+#### C1-R2：实时音频关闭竞争回归修复
+
+C1-R1 HEAD `49db21a3db677003959badcd9e4a77120241b9a3` 实测：Android PR CI #3353 / 52393232015（Fast PR Gate 162062823682）FAILURE；原冻结源码检查已通过，Kotlin 编译进入 app JVM unit tests，907 tests / 1 failed，唯一失败 `RealtimeAudioRuntimeTest.stopWithoutAnyAudioDoesNotRemainDraining`（IllegalStateException at RealtimeCanonicalAudioPipeline.kt:95）。Quality Diagnostic #541 / 52393231914 SUCCESS；Cloud #186 / 52393231867 FAILURE（job 162062823568 cancelled、日志 BlobNotFound，原因未知）；Production #1954 SKIPPED，三项 APK gate SKIPPED。未将历史失败视为 PASS。
+
+- 现有 RealtimeAudioRuntime 的 worker 由 scope.launch(workerDispatcher) 异步调度；关闭 owner 先关闭 ingress/pipeline 后 join worker。若无音频且 STOP/断连/关闭抢先，已关闭 pipeline 的迟到 run() 在第95行抛 IllegalStateException 并可取消 parent。修正为生命周期锁内已关闭未运行时直接退出，无 decoder 创建；close 与 run 进入阶段使用同一锁，保持单 consumer 重入拒绝。运行中解码、时间轴、顺序 join、release 及终态路径不改。
+- 在原 RealtimeAudioRuntimeTest 增加可控 dispatcher 的确定性回归：启动/停止后保持 worker 未调度，关闭到 join，再运行已排队 worker；检查 CLOSED、owner 释放一次、decoder 创建/释放均为零、没有 active canonical session 或开放音频 gate。原失败测试及其他历史测试保留。新 JVM 测试等待 CI；受限主机无 Android 构建环境。
+- C1 frozen summary / CPU preparation、模型通道、Room17、version97、main、P6、P7B NO-GO、历史 Poison、M4B 隔离及全部独立授权不变；无权重、安装、激活、推理、APK 交接或真机执行。C2 暂缓至有效完整 CI 通过。
