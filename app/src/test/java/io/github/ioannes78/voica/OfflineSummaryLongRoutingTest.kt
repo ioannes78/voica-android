@@ -255,8 +255,13 @@ class OfflineSummaryLongRoutingTest {
             transitions += "VALIDATING"
         }
 
+        override suspend fun requireDirectSource(summaryId: String, input: StructuredTranscriptInput) {
+            error("Long must not enter Direct source validation")
+        }
+
         override suspend fun complete(
             summaryId: String,
+            input: StructuredTranscriptInput,
             result: AiSummaryResult,
             evidence: List<OfflineSummaryEvidencePersistenceDraft>,
         ) {

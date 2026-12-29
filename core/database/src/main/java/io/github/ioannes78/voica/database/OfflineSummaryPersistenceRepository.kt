@@ -10,6 +10,7 @@ import io.github.ioannes78.voica.ai.StructuredTranscriptInput
 import io.github.ioannes78.voica.ai.SummaryResultCodec
 import io.github.ioannes78.voica.ai.TranscriptEvidenceSourceKind
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 
 data class OfflineSummaryEvidencePersistenceDraft(
     val summaryItemId: String,
@@ -29,6 +30,10 @@ data class OfflineSummaryEvidencePersistenceDraft(
         require(endSampleIndexExclusive > startSampleIndex)
     }
 }
+
+/** A new Direct operation may not publish against a replaced or unavailable source. */
+class OfflineSummaryDirectSourceChangedException :
+    IllegalStateException("offline summary source changed or is no longer available")
 
 /**
  * Write-oriented persistence boundary for Stage 17.2 local summaries.
@@ -97,6 +102,63 @@ class OfflineSummaryPersistenceRepository(
             expectedStates = setOf(AiSummaryStateValue.ANALYZING),
             targetState = AiSummaryStateValue.VALIDATING,
         )
+
+    /** Revalidate the exact selected version, not today's effective selection.
+     * Direct uses this before each generation. No inference, file access, or writes.
+     */
+    suspend fun requireDirectSource(summaryId: String, input: StructuredTranscriptInput) {
+        database.withTransaction { requireBoundDirectSource(summaryId, input) }
+    }
+
+    /** Existing Direct finalization uses the same Room transaction and result/evidence write path.
+     * Validate the source and every evidence coordinate before any durable result is published.
+     * Long retains its existing checkpoint/finalization contract.
+     */
+    suspend fun completeDirect(
+        summaryId: String,
+        input: StructuredTranscriptInput,
+        result: AiSummaryResult,
+        evidence: List<OfflineSummaryEvidencePersistenceDraft>,
+    ): AiSummaryEntity = database.withTransaction {
+        requireBoundDirectSource(summaryId, input)
+        require(evidence == OfflineSummaryEvidenceMapper.map(input, result)) {
+            "Direct summary evidence differs from the exact source snapshot"
+        }
+        complete(summaryId, result, evidence)
+    }
+
+    private suspend fun requireBoundDirectSource(summaryId: String, input: StructuredTranscriptInput) {
+        val current = requireStage172Summary(summaryId)
+        fun requireSource(condition: Boolean) {
+            if (!condition) throw OfflineSummaryDirectSourceChangedException()
+        }
+        requireSource(current.status == AiSummaryStateValue.ANALYZING ||
+            current.status == AiSummaryStateValue.VALIDATING)
+        requireSource(current.recordingId == input.recordingId &&
+            current.transcriptionId == input.transcriptionId &&
+            current.alignmentIdSnapshot == input.alignmentId &&
+            current.sourceLineageSnapshot == OfflineSummarySourceLineageCodec.encode(input))
+        requireSource(database.recordingDao().isRecordingActive(input.recordingId))
+        val canonical = database.recordingDao().readCanonicalTranscriptionLineage(
+            input.recordingId, input.canonicalProfileId,
+        )
+        requireSource(canonical != null &&
+            canonical.canonicalAssetId == input.canonicalAssetId &&
+            canonical.canonicalSha256.equals(input.canonicalSha256, ignoreCase = true))
+        val rebuilt = try {
+            StructuredTranscriptInputBuilder(database).buildSnapshot(
+                input.transcriptionId, input.transcriptionRevisionId,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: IllegalArgumentException) {
+            throw OfflineSummaryDirectSourceChangedException()
+        } catch (_: IllegalStateException) {
+            throw OfflineSummaryDirectSourceChangedException()
+        }
+        // Includes units, text digest, sample coordinates, revision and alignment.
+        requireSource(rebuilt == input)
+    }
 
     suspend fun complete(
         summaryId: String,

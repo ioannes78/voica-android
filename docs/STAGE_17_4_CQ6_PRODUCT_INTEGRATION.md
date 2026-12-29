@@ -213,3 +213,13 @@ C1-R1 HEAD `49db21a3db677003959badcd9e4a77120241b9a3` 实测：Android PR CI #33
 - 现有 RealtimeAudioRuntime 的 worker 由 scope.launch(workerDispatcher) 异步调度；关闭 owner 先关闭 ingress/pipeline 后 join worker。若无音频且 STOP/断连/关闭抢先，已关闭 pipeline 的迟到 run() 在第95行抛 IllegalStateException 并可取消 parent。修正为生命周期锁内已关闭未运行时直接退出，无 decoder 创建；close 与 run 进入阶段使用同一锁，保持单 consumer 重入拒绝。运行中解码、时间轴、顺序 join、release 及终态路径不改。
 - 在原 RealtimeAudioRuntimeTest 增加可控 dispatcher 的确定性回归：启动/停止后保持 worker 未调度，关闭到 join，再运行已排队 worker；检查 CLOSED、owner 释放一次、decoder 创建/释放均为零、没有 active canonical session 或开放音频 gate。原失败测试及其他历史测试保留。新 JVM 测试等待 CI；受限主机无 Android 构建环境。
 - C1 frozen summary / CPU preparation、模型通道、Room17、version97、main、P6、P7B NO-GO、历史 Poison、M4B 隔离及全部独立授权不变；无权重、安装、激活、推理、APK 交接或真机执行。C2 暂缓至有效完整 CI 通过。
+
+C1-R2 实测 HEAD `f883237532d24f93c1eb56fd87a9254df422a0b6`：Android PR CI #3354 / 52419858228 / Fast PR Gate 162152752247 SUCCESS，实际日志 `COREQA_PRODUCT_SUMMARY_RUNTIME frozenPreset=true exactGemma=true cpuOnly=true missingModelDenied=true actualWeights=false execution=false`，R8 compile-only/no publish/device，三项 APK gate SKIPPED；Quality #542 / 52419858240 SUCCESS；Cloud #187 / 52419858185 SUCCESS；Production #1955 SKIPPED。#3353 和 #186 历史失败保留，#186 取消原因仍未知。
+
+### C2：Direct Summary 源谱系及证据绑定
+
+- 复用现有 OfflineSummaryCoordinator、StructuredTranscriptInputBuilder、OfflineSummaryPersistenceRepository、OfflineSummaryEvidenceMapper 和 v3 sourceLineageSnapshot；原 Direct/Long generateLocal 入口、AUTO/R4 containment、prompt/schema/budget/repair、Long durable MAP/REDUCE/FINAL 路径不变。
+- Direct 分支在首次生成和至多一次结构修复之前，以已有 summary ID 和原已解析 input 作 Room 读事务校验：行状态、recording ID、transcription ID、revision、alignment、lineage JSON、ACTIVE recording、READY/VERIFIED canonical metadata ID/SHA/profile 和重新构建的完整 input（文本 digest、全部 units/证据锚点、sample count）。不重新选择 today's effective version；历史已选原 revision 可继续，只要原谱系仍可重建。新对齐替换导致快照不一致时拒绝。取消仍沿原流程传播。
+- Direct finalization 同一 Room 事务复验上述条件并比较 mapper 生成的每条证据草稿（不仅 ref，还包括 source ID/kind/起止样本/speaker/assignment），之后调用原 complete 事务；拒绝时无部分 evidence/result，原 coordinator 安全失败路径。Long FINAL 仍使用原 complete；没有新表/迁移、第二套引擎或云回退。
+- 新增两个真实 Room fixture（合法原始版本、伪造 evidence 坐标/原文本、音频 SHA 变化不落库）和 coordinator fake-boundary 源变化禁止第二次生成回归；Long routing fake 对 Direct 检查 fail closed。原冻结脚本及 R19 本地检查通过，新 JVM/Robolectric 覆盖等待 CI。Room 元数据检查不是实际音频字节重哈希，也不能证明非合作文件写入；未启用 CoreQA native product adapter，C1 准备层依然只有 pinned metadata CPU 计划，后续仍需把该准备层与具体运行任务安全绑定，不称为正式推理验收。
+- Room17/version97、main、P6 关闭、P7B NO-GO、历史 Poison、M4B/生产隔离及全部独立授权不变。没有实际权重、安装、激活、推理、APK 交接或真机执行。

@@ -93,6 +93,35 @@ class OfflineSummaryCoordinatorTest {
     }
 
     @Test
+    fun directSourceChangeBeforeRepairPreventsSecondGenerationOrCompletion() = runBlocking {
+        val appScope = appScope()
+        try {
+            val persistence = FakePersistence()
+            var checks = 0
+            var calls = 0
+            persistence.beforeDirectSourceCheck = {
+                checks += 1
+                if (checks == 2) throw io.github.ioannes78.voica.database.OfflineSummaryDirectSourceChangedException()
+            }
+            val coordinator = coordinator(
+                scope = appScope, persistence = persistence,
+                generateLocal = { _, _ ->
+                    calls += 1
+                    generation("""{"schemaVersion":1}""")
+                },
+            )
+            assertTrue(coordinator.start(RECORDING_ID) is OfflineSummaryStartOutcome.Started)
+            assertEquals(OfflineSummaryRunPhase.FAILED, awaitTerminal(coordinator).phase)
+            assertEquals(2, checks)
+            assertEquals(1, calls)
+            assertEquals(OfflineSummaryFailureCode.INPUT_NOT_AVAILABLE, persistence.failedCode)
+            assertTrue(persistence.completedEvidence.isEmpty())
+        } finally {
+            appScope.cancel()
+        }
+    }
+
+    @Test
     fun invalidFirstOutputGetsExactlyOneRepairAndCompletes() = runBlocking {
         val appScope = appScope()
         try {
@@ -636,6 +665,7 @@ class OfflineSummaryCoordinatorTest {
         var afterCreate: suspend () -> Unit = {}
         var afterPreparing: suspend () -> Unit = {}
         var beforeCancel: suspend () -> Unit = {}
+        var beforeDirectSourceCheck: suspend () -> Unit = {}
 
         override suspend fun create(
             input: StructuredTranscriptInput,
@@ -643,6 +673,7 @@ class OfflineSummaryCoordinatorTest {
         ): String {
             assertEquals(RECORDING_ID, input.recordingId)
             this.modelIdentitySnapshot = modelIdentitySnapshot
+            originalInput = input
             transitions += "CREATED"
             afterCreate()
             return "summary-1"
@@ -664,12 +695,22 @@ class OfflineSummaryCoordinatorTest {
             transitions += "VALIDATING"
         }
 
+        private var originalInput: StructuredTranscriptInput? = null
+
+        override suspend fun requireDirectSource(summaryId: String, input: StructuredTranscriptInput) {
+            assertEquals("summary-1", summaryId)
+            assertEquals(originalInput, input)
+            beforeDirectSourceCheck()
+        }
+
         override suspend fun complete(
             summaryId: String,
+            input: StructuredTranscriptInput,
             result: AiSummaryResult,
             evidence: List<OfflineSummaryEvidencePersistenceDraft>,
         ) {
             assertEquals("summary-1", summaryId)
+            assertEquals(originalInput, input)
             completedResult = result
             completedEvidence = evidence
             transitions += "COMPLETED"

@@ -18,6 +18,7 @@ import io.github.ioannes78.voica.ai.SummaryResultCodec
 import io.github.ioannes78.voica.ai.SummaryStructuredOutputErrorCode
 import io.github.ioannes78.voica.ai.SummaryStructuredOutputException
 import io.github.ioannes78.voica.database.OfflineSummaryEvidenceMapper
+import io.github.ioannes78.voica.database.OfflineSummaryDirectSourceChangedException
 import io.github.ioannes78.voica.database.OfflineSummaryEvidenceMappingException
 import io.github.ioannes78.voica.database.OfflineSummaryEvidencePersistenceDraft
 import io.github.ioannes78.voica.database.OfflineSummaryLongPersistenceErrorCode
@@ -94,8 +95,11 @@ internal interface OfflineSummaryPersistencePort {
 
     suspend fun markValidating(summaryId: String)
 
+    suspend fun requireDirectSource(summaryId: String, input: StructuredTranscriptInput)
+
     suspend fun complete(
         summaryId: String,
+        input: StructuredTranscriptInput,
         result: AiSummaryResult,
         evidence: List<OfflineSummaryEvidencePersistenceDraft>,
     )
@@ -131,12 +135,17 @@ private class RoomOfflineSummaryPersistencePort(
         delegate.markValidating(summaryId)
     }
 
+    override suspend fun requireDirectSource(summaryId: String, input: StructuredTranscriptInput) {
+        delegate.requireDirectSource(summaryId, input)
+    }
+
     override suspend fun complete(
         summaryId: String,
+        input: StructuredTranscriptInput,
         result: AiSummaryResult,
         evidence: List<OfflineSummaryEvidencePersistenceDraft>,
     ) {
-        delegate.complete(summaryId, result, evidence)
+        delegate.completeDirect(summaryId, input, result, evidence)
     }
 
     override suspend fun fail(
@@ -502,6 +511,8 @@ class OfflineSummaryCoordinator internal constructor(
                 ),
             )
 
+            persistence.requireDirectSource(summaryId, input)
+            currentCoroutineContext().ensureActive()
             val generated =
                 generateLocal(
                     prompt.text,
@@ -543,6 +554,8 @@ class OfflineSummaryCoordinator internal constructor(
                             tooLarge,
                         )
                     }
+                    persistence.requireDirectSource(summaryId, input)
+                    currentCoroutineContext().ensureActive()
                     val repaired =
                         try {
                             generateLocal(
@@ -595,7 +608,7 @@ class OfflineSummaryCoordinator internal constructor(
                 }
 
             val evidence = OfflineSummaryEvidenceMapper.map(input, result)
-            persistence.complete(summaryId, result, evidence)
+            persistence.complete(summaryId, input, result, evidence)
             completedPersisted = true
             publishCompleted(
                 recordingId = recordingId,
@@ -991,6 +1004,9 @@ class OfflineSummaryCoordinator internal constructor(
                     OfflineSummaryFailureCode.INPUT_TOO_LARGE_FOR_DIRECT_SUMMARY,
                     "当前离线总结请求超过安全预算",
                 )
+
+            is OfflineSummaryDirectSourceChangedException ->
+                ClassifiedFailure(OfflineSummaryFailureCode.INPUT_NOT_AVAILABLE, "转写或音频来源已变化，请重新生成总结")
 
             is OfflineSummaryEvidenceMappingException ->
                 ClassifiedFailure(

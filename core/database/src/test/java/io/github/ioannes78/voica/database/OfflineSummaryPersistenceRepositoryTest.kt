@@ -218,6 +218,82 @@ class OfflineSummaryPersistenceRepositoryTest {
         assertTrue(database.aiSummaryDao().loadEvidence(created.id).isEmpty())
     }
 
+    @Test
+    fun directCompletionBindsRoomSnapshotAndExactEvidence() = runBlocking {
+        insertBoundDirectSource()
+        val source = StructuredTranscriptInputBuilder(database).buildSnapshot(TRANSCRIPTION_ID, null)
+        val created = repository.create(source, MODEL_IDENTITY)
+        repository.markPreparing(created.id)
+        repository.markAnalyzing(created.id)
+        repository.requireDirectSource(created.id, source)
+        repository.markValidating(created.id)
+        val evidence = OfflineSummaryEvidenceMapper.map(source, result())
+        // Same external ref and item but false coordinates or text must never publish.
+        assertTrue(runCatching {
+            repository.completeDirect(created.id, source, result(),
+                listOf(evidence.single().copy(startSampleIndex = 1)))
+        }.isFailure)
+        val changed = source.copy(units = source.units.map { it.copy(text = "changed source") })
+        assertTrue(runCatching { repository.requireDirectSource(created.id, changed) }
+            .exceptionOrNull() is OfflineSummaryDirectSourceChangedException)
+        assertTrue(database.aiSummaryDao().loadEvidence(created.id).isEmpty())
+        assertEquals(AiSummaryStateValue.VALIDATING, repository.find(created.id)?.status)
+        val completed = repository.completeDirect(created.id, source, result(), evidence)
+        assertEquals(AiSummaryStateValue.COMPLETED, completed.status)
+        assertEquals(SEGMENT_ID, database.aiSummaryDao().loadEvidence(created.id).single().sourceId)
+    }
+
+    @Test
+    fun directCompletionRejectsChangedCanonicalLineageWithoutPublishing() = runBlocking {
+        insertBoundDirectSource()
+        val source = StructuredTranscriptInputBuilder(database).buildSnapshot(TRANSCRIPTION_ID, null)
+        val created = repository.create(source, MODEL_IDENTITY)
+        repository.markPreparing(created.id)
+        repository.markAnalyzing(created.id)
+        repository.requireDirectSource(created.id, source)
+        repository.markValidating(created.id)
+        val dao = database.recordingDao()
+        val canonical = checkNotNull(dao.findAsset(RECORDING_ID, AudioAssetRole.CANONICAL_WAV))
+        dao.upsertAsset(canonical.copy(sha256 = SHA_B))
+        assertTrue(runCatching {
+            repository.completeDirect(created.id, source, result(),
+                OfflineSummaryEvidenceMapper.map(source, result()))
+        }.exceptionOrNull() is OfflineSummaryDirectSourceChangedException)
+        assertEquals(AiSummaryStateValue.VALIDATING, repository.find(created.id)?.status)
+        assertTrue(database.aiSummaryDao().loadEvidence(created.id).isEmpty())
+    }
+
+    private suspend fun insertBoundDirectSource() {
+        database.transcriptionDao().insertSegment(
+            TranscriptSegmentEntity(SEGMENT_ID, TRANSCRIPTION_ID, 0, 0L, 16_000L,
+                "周四前完成测试", null, "周四前完成测试，周五发布第一版。", "zh", null),
+        )
+        val dao = database.recordingDao()
+        dao.insertAssetIgnore(
+            AudioAssetEntity(
+                assetId = CANONICAL_ASSET_ID,
+                recordingId = RECORDING_ID,
+                role = AudioAssetRole.CANONICAL_WAV,
+                relativePath = "canonical/summary.wav",
+                container = "WAV", codec = "PCM", sampleFormat = "PCM16_LE",
+                sampleRateHz = 16_000, channelCount = 1, sizeBytes = 32_044,
+                sha256 = SHA_A, integrityState = AudioIntegrityState.VERIFIED,
+                formatValidationState = AudioValidationState.VALID,
+                createdAtMs = 1_000, verifiedAtMs = 1_000,
+            ),
+        )
+        dao.upsertDerivation(
+            AudioDerivationEntity(
+                recordingId = RECORDING_ID,
+                profileId = "CANONICAL_PCM16_16000_MONO_WAV_V1",
+                sourceSha256 = SHA_B, sourceAssetId = "fixture-source",
+                outputAssetId = CANONICAL_ASSET_ID, pipelineVersion = 1,
+                state = AudioDerivationState.READY, startedAtMs = 1_000, updatedAtMs = 1_001,
+                completedAtMs = 1_001, errorCode = null, errorDetail = null,
+            ),
+        )
+    }
+
     private suspend fun completeNewSummary(): AiSummaryEntity {
         val created = repository.create(input(), MODEL_IDENTITY)
         repository.markPreparing(created.id)
