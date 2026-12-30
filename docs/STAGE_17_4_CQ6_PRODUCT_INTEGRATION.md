@@ -262,3 +262,11 @@ C5 实测 HEAD `b0756636756f6d78693316023c923130e71cc0af`：Android PR CI #3358 
 - 现有 CoreQaAndroidModelImportBackend 接上原 CoreQaProductInstallTransaction 的 Gemma-only data path，根固定现有 application.noBackupFilesDir，调用前独立 CoreQaPolicy.allowsProductModelInstallation hard-deny（exact package && false），前台 coordinator 再次检查，UI 本构建不展示实际安装入口。未来真实授权需要独立审查新的 build/操作范围，不能用 UI 点击、fixture、偏好或 debug intent 改变此锁。未接语音导入/确认/激活/CPU native；不产生实际安装。
 - R19 词法 tripwire 仅允许上述一处 exact checked method body，对任意其他引用、额外调用、policy 改为 true、guard 删除保持拒绝；原 CPU、ASR、LLM、确认、激活、权限、QA/M4B/P7B 约束未改。新增原前台 owner 测试验证真实 gate 拒绝与现有 install-state 数据保留；CI marker 待实测。当前执行环境中断，未运行本地 Kotlin 或完整 Python gate，候选尚未推送开发分支。
 - 不应将编译接线当作实际安装/READY。真实权重、安装、激活、推理、APK、真机仍独立授权。下一步在当前闭锁下审核完整 speech multi-model owner、实际 native validation/release 证据与统一 CPU scope。
+
+### C5-B：正式语音模型本地包接线（独立闭锁候选）
+
+- ASR/VAD/标点/说话人等 pinned catalog 的可导入来源（MANAGED_DOWNLOAD / BUILTIN_WITH_OVERRIDE）使用同一个前台本地文件选择器、绑定模型 ID、显式确认和取消；未授权构建不显示实际导入/复核/安装操作。
+- 独立 speech import hard-deny 与既有 actual install hard-deny 分别检查；来源只允许受控 local document provider、单次 read-only regular file、精确 pinned length。既有 transaction 负责 SHA-256、空间、临时包、原子提交、journal 和 ModelStorage，保留原始包、不自动重试；本次没有新建模型库或引擎。
+- 复用同一 foreground owner/active job/admission/release/cancel，语音暂存/重新校验/安装使用独立状态与目标 ID，重启后需显式复核完整包；只有本次 verified 或显式重新校验 NO_INTENT 才能提出未确认安装。UNCONFIRMED 返回不等于 READY。无激活、native validation、推理或实际权重读取。
+- R19 仅精确允许三个 guarded speech adapter 方法；增加 denied-entry fixture 测试与 CI XML marker，尚未运行。此受限主机无本地 Kotlin/Python 完整门禁；本提交候选需精确 CI 验证。C5-A CI 尚未全部完成时不得更新分支。
+- 后续需要独立批准真实 speech 包读取、安装范围、受保护 CPU validation/release 设计及每项实际操作；不能将任意模型 ID、文件选择器、fixture 或安装完成当作设备准入。Room17/version97、P6 关闭、P7B NO-GO、历史 Poison 与生产/M4B 隔离保留。

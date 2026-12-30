@@ -26,6 +26,12 @@ import kotlinx.coroutines.withContext
 internal fun CoreQaPinnedModelCatalogPanel(
     importState: CoreQaModelImportState,
     hasSelection: Boolean,
+    selectedSpeechModelId: String?,
+    speechImportAllowed: Boolean,
+    onChooseSpeech: (String) -> Unit,
+    onConfirmSpeech: (String) -> Unit,
+    onReviewSpeech: (String) -> Unit,
+    onInstallSpeech: (String) -> Unit,
     foreground: Boolean,
     onChoose: () -> Unit,
     onConfirm: () -> Unit,
@@ -37,13 +43,25 @@ internal fun CoreQaPinnedModelCatalogPanel(
 ) {
     var discardConfirm by remember { mutableStateOf(false) }
     var installConfirm by remember { mutableStateOf(false) }
+    var speechInstallConfirm by remember { mutableStateOf<String?>(null) }
     val phase = importState.phase
-    val canDiscard = foreground && phase in setOf(
+    val canDiscard = foreground && importState.speechModelId == null && phase in setOf(
         CoreQaModelImportPhase.QUARANTINED, CoreQaModelImportPhase.UNTRUSTED,
     )
-    val canInstall = foreground && installationAllowed && phase in setOf(
+    val canInstall = foreground && importState.speechModelId == null && installationAllowed && phase in setOf(
         CoreQaModelImportPhase.QUARANTINED, CoreQaModelImportPhase.UNTRUSTED,
     )
+    val speechTarget = speechInstallConfirm
+    if (speechTarget != null && foreground && installationAllowed &&
+        phase == CoreQaModelImportPhase.SPEECH_VERIFIED && importState.speechModelId == speechTarget) {
+        AlertDialog(
+            onDismissRequest = { speechInstallConfirm = null },
+            title = { Text("安装未确认的语音模型？") },
+            text = { Text("重新校验原始包并保留源；不会确认、启用或启动推理。") },
+            confirmButton = { TextButton(onClick = { speechInstallConfirm = null; onInstallSpeech(speechTarget) }) { Text("确认安装") } },
+            dismissButton = { TextButton(onClick = { speechInstallConfirm = null }) { Text("取消") } },
+        )
+    }
     if (installConfirm && canInstall) {
         AlertDialog(
             onDismissRequest = { installConfirm = false },
@@ -102,7 +120,7 @@ internal fun CoreQaPinnedModelCatalogPanel(
                     modifier = Modifier.padding(top = 8.dp))
             }
         }
-        Text("Gemma 隔离暂存", style = MaterialTheme.typography.titleMedium,
+        Text(importState.speechModelId?.let { "语音模型：$it" } ?: "Gemma 隔离暂存", style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(top = 16.dp))
         val status = when (phase) {
             CoreQaModelImportPhase.UNKNOWN -> "隔离状态未知"
@@ -121,6 +139,11 @@ internal fun CoreQaPinnedModelCatalogPanel(
             CoreQaModelImportPhase.INSTALLING -> "正在重新校验并安装（不启用）…"
             CoreQaModelImportPhase.INSTALLED_UNCONFIRMED -> "已安装但未确认、未启用"
             CoreQaModelImportPhase.INSTALL_REVIEW_REQUIRED -> "安装状态待复核；保留源和日志"
+            CoreQaModelImportPhase.SPEECH_IMPORTING -> "正在隔离并校验语音模型包…"
+            CoreQaModelImportPhase.SPEECH_REVIEWING -> "正在重新校验语音模型包…"
+            CoreQaModelImportPhase.SPEECH_VERIFIED -> "语音模型包已校验，未安装"
+            CoreQaModelImportPhase.SPEECH_INSTALLING -> "正在安装未确认语音模型…"
+            CoreQaModelImportPhase.SPEECH_REVIEW_REQUIRED -> "语音模型状态待复核；保留源和日志"
         }
         Text(status, modifier = Modifier.padding(vertical = 8.dp))
         importState.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -134,7 +157,8 @@ internal fun CoreQaPinnedModelCatalogPanel(
             }
         }
         if (phase in setOf(CoreQaModelImportPhase.COPYING, CoreQaModelImportPhase.VERIFYING,
-                CoreQaModelImportPhase.CANCELLING, CoreQaModelImportPhase.INSTALLING)) {
+                CoreQaModelImportPhase.CANCELLING, CoreQaModelImportPhase.INSTALLING,
+                CoreQaModelImportPhase.SPEECH_IMPORTING, CoreQaModelImportPhase.SPEECH_REVIEWING, CoreQaModelImportPhase.SPEECH_INSTALLING)) {
             Button(onClick = onCancel, enabled = foreground && phase != CoreQaModelImportPhase.CANCELLING) {
                 Text("取消操作")
             }
@@ -171,6 +195,16 @@ internal fun CoreQaPinnedModelCatalogPanel(
                 } else "外部来源声明；未验证权重或安装状态",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall)
+                if (foreground && !importState.busy && model.sourceType in setOf(ModelSourceType.MANAGED_DOWNLOAD, ModelSourceType.BUILTIN_WITH_OVERRIDE)) {
+                    if (speechImportAllowed) {
+                        Button(onClick = { onChooseSpeech(model.modelId) }) { Text("选择本地模型包") }
+                        if (selectedSpeechModelId == model.modelId) Button(onClick = { onConfirmSpeech(model.modelId) }) { Text("确认隔离暂存") }
+                        TextButton(onClick = { onReviewSpeech(model.modelId) }) { Text("重新校验模型包") }
+                    }
+                    if (installationAllowed && importState.speechModelId == model.modelId && phase == CoreQaModelImportPhase.SPEECH_VERIFIED) {
+                        Button(onClick = { speechInstallConfirm = model.modelId }) { Text("安装未确认模型") }
+                    }
+                }
             }
         }
     }

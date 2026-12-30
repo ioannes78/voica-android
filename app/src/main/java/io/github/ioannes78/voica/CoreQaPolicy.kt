@@ -42,6 +42,7 @@ internal object CoreQaPolicy {
     // Build-time denial. A separate reviewed build and actual installation grant
     // are mandatory; a local confirmation or a fixture is not authority.
     fun allowsProductModelInstallation(applicationId: String): Boolean = isCoreQa(applicationId) && false
+    fun allowsProductSpeechImport(applicationId: String): Boolean = isCoreQa(applicationId) && false
 
     // R3 library only: bounded PCM WAV from a user-selected local Android provider.
     // Provider identity is not proof of file provenance; operator must use fresh fixtures.

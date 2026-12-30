@@ -89,8 +89,12 @@ internal class CoreQaLibraryContainer(private val application: Application) {
             withContext(Dispatchers.Main.immediate) { playback.releaseForModelImport(owner) }
         },
         allowInstall = { CoreQaPolicy.allowsProductModelInstallation(application.packageName) },
+        allowSpeechImport = { CoreQaPolicy.allowsProductSpeechImport(application.packageName) },
     )
     fun modelSource(uri: Uri) = CoreQaAndroidLocalModelSource(application, uri, modelImportScope)
+    fun speechModelSource(uri: Uri, modelId: String) = CoreQaModelImportSource { cancellation ->
+        CoreQaAndroidLocalModelSource.forPinnedSpeechModel(application, uri, modelImportScope, modelId).open(cancellation)
+    }
 
     // No onImported automatic conversion, no startup recovery, no model/ASR/BLE owner.
     private val importer = LocalAudioImportCoordinator(
@@ -125,12 +129,18 @@ class CoreQaLibraryActivity : ComponentActivity() {
     private var resumed by mutableStateOf(false)
     private var chosenUri by mutableStateOf<Uri?>(null)
     private var pendingPicker = false
+    private var pendingSpeechModelId: String? = null
+    private var chosenSpeechModelId by mutableStateOf<String?>(null)
     private val picker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val expected = pendingPicker
+        val target = pendingSpeechModelId
         pendingPicker = false
+        pendingSpeechModelId = null
         val uri = result.data?.data
         if (expected && catalogVisible && result.resultCode == Activity.RESULT_OK && uri != null) {
-            if (CoreQaPolicy.allowsModelDocument(packageName, uri.scheme, uri.authority)) {
+            if (CoreQaPolicy.allowsModelDocument(packageName, uri.scheme, uri.authority) &&
+                (target == null || CoreQaPolicy.allowsProductSpeechImport(packageName))) {
+                chosenSpeechModelId = target
                 chosenUri = uri
             } else {
                 Toast.makeText(this, "仅允许受控的本地文档提供者。", Toast.LENGTH_SHORT).show()
@@ -139,9 +149,20 @@ class CoreQaLibraryActivity : ComponentActivity() {
     }
 
     private fun chooseModel() {
-        if (!resumed || !catalogVisible || pendingPicker ||
-            library.modelImport.state.value.phase != CoreQaModelImportPhase.EMPTY) return
+        if (library.modelImport.state.value.phase != CoreQaModelImportPhase.EMPTY) return
+        launchModelPicker(null)
+    }
+
+    private fun chooseSpeechModel(modelId: String) {
+        if (!CoreQaPolicy.allowsProductSpeechImport(packageName)) return
+        launchModelPicker(modelId)
+    }
+
+    private fun launchModelPicker(modelId: String?) {
+        if (!resumed || !catalogVisible || pendingPicker || library.modelImport.state.value.busy) return
         chosenUri = null
+        chosenSpeechModelId = null
+        pendingSpeechModelId = modelId
         pendingPicker = true
         try {
             picker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -152,15 +173,26 @@ class CoreQaLibraryActivity : ComponentActivity() {
             })
         } catch (_: Exception) {
             pendingPicker = false
+            pendingSpeechModelId = null
             Toast.makeText(this, "无法打开本地文件选择器。", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun confirmModel() {
-        if (!resumed || !catalogVisible) return
+        if (!resumed || !catalogVisible || chosenSpeechModelId != null) return
         val uri = chosenUri ?: return
         if (library.modelImport.stage(foregroundOwner, library.modelSource(uri)) != null) {
             chosenUri = null
+        }
+    }
+
+    private fun confirmSpeechModel(modelId: String) {
+        if (!resumed || !catalogVisible || chosenSpeechModelId != modelId ||
+            !CoreQaPolicy.allowsProductSpeechImport(packageName)) return
+        val uri = chosenUri ?: return
+        if (library.modelImport.stageSpeech(foregroundOwner, modelId, library.speechModelSource(uri, modelId)) != null) {
+            chosenUri = null
+            chosenSpeechModelId = null
         }
     }
 
@@ -177,6 +209,8 @@ class CoreQaLibraryActivity : ComponentActivity() {
             return
         }
         pendingPicker = false
+        pendingSpeechModelId = null
+        chosenSpeechModelId = null
         chosenUri = null
         library.modelImport.leave(foregroundOwner)
         catalogVisible = false
@@ -201,6 +235,7 @@ class CoreQaLibraryActivity : ComponentActivity() {
 
     override fun onPause() {
         resumed = false
+        chosenSpeechModelId = null
         chosenUri = null
         library.modelImport.leave(foregroundOwner)
         library.playback.leave(foregroundOwner)
@@ -252,7 +287,13 @@ class CoreQaLibraryActivity : ComponentActivity() {
                                 Text("返回录音库")
                             }
                             CoreQaPinnedModelCatalogPanel(
-                                importState = importState, hasSelection = chosenUri != null,
+                                importState = importState, hasSelection = chosenUri != null && chosenSpeechModelId == null,
+                                selectedSpeechModelId = chosenSpeechModelId,
+                                speechImportAllowed = CoreQaPolicy.allowsProductSpeechImport(packageName),
+                                onChooseSpeech = { id -> if (!vm.hasPendingLocalFileOperation()) chooseSpeechModel(id) },
+                                onConfirmSpeech = { id -> if (!vm.hasPendingLocalFileOperation()) confirmSpeechModel(id) },
+                                onReviewSpeech = { id -> if (resumed && catalogVisible && !vm.hasPendingLocalFileOperation()) library.modelImport.reviewSpeech(foregroundOwner, id) },
+                                onInstallSpeech = { id -> if (resumed && catalogVisible && !vm.hasPendingLocalFileOperation()) library.modelImport.installSpeech(foregroundOwner, id) },
                                 foreground = resumed && catalogVisible,
                                 onChoose = ::chooseModel, onConfirm = {
                                     if (!vm.hasPendingLocalFileOperation()) confirmModel()

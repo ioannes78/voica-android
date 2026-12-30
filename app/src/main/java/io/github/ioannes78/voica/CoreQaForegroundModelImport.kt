@@ -48,6 +48,9 @@ internal interface CoreQaModelImportBackend {
     fun inspect(): CoreQaQuarantinePresence
     fun stage(source: CoreQaModelImportSource, cancellation: CoreQaImportCancellation,
         progress: (Long, Long) -> Unit): CoreQaQuarantineReceipt
+    fun importSpeechPackage(modelId: String, source: CoreQaModelImportSource, cancellation: CoreQaImportCancellation): CoreQaQuarantineReceipt = error(CoreQaPolicy.EXECUTION_DENIED)
+    fun reviewSpeechPackage(modelId: String, cancellation: CoreQaImportCancellation): CoreQaProductInstallEvidence = error(CoreQaPolicy.EXECUTION_DENIED)
+    fun installSpeechPackage(modelId: String, cancellation: CoreQaImportCancellation): CoreQaProductInstallEvidence = error(CoreQaPolicy.EXECUTION_DENIED)
     fun discard()
     fun hasLocalInstallState(): Boolean = false
     fun installRetainedGemma(cancellation: CoreQaImportCancellation): CoreQaProductInstallEvidence =
@@ -58,6 +61,7 @@ internal enum class CoreQaModelImportPhase {
     UNKNOWN, INSPECTING, EMPTY, COPYING, VERIFYING, CANCELLING,
     QUARANTINED, UNTRUSTED, UNSAFE, DISCARDING,
     INSTALLING, INSTALLED_UNCONFIRMED, INSTALL_REVIEW_REQUIRED,
+    SPEECH_IMPORTING, SPEECH_REVIEWING, SPEECH_VERIFIED, SPEECH_INSTALLING, SPEECH_REVIEW_REQUIRED,
 }
 
 internal data class CoreQaModelImportState(
@@ -65,10 +69,12 @@ internal data class CoreQaModelImportState(
     val copied: Long = 0L,
     val total: Long = 0L,
     val notice: String? = null,
+    val speechModelId: String? = null,
 ) {
     val busy: Boolean get() = phase in setOf(CoreQaModelImportPhase.INSPECTING,
         CoreQaModelImportPhase.COPYING, CoreQaModelImportPhase.VERIFYING,
-        CoreQaModelImportPhase.CANCELLING, CoreQaModelImportPhase.DISCARDING, CoreQaModelImportPhase.INSTALLING)
+        CoreQaModelImportPhase.CANCELLING, CoreQaModelImportPhase.DISCARDING, CoreQaModelImportPhase.INSTALLING,
+        CoreQaModelImportPhase.SPEECH_IMPORTING, CoreQaModelImportPhase.SPEECH_REVIEWING, CoreQaModelImportPhase.SPEECH_INSTALLING)
 }
 
 /**
@@ -81,8 +87,9 @@ internal class CoreQaForegroundModelImport(
     private val createBackend: () -> CoreQaModelImportBackend,
     private val admitStage: suspend (Any) -> Boolean,
     private val allowInstall: () -> Boolean = { false },
+    private val allowSpeechImport: () -> Boolean = { false },
 ) {
-    private enum class Kind { INSPECT, STAGE, DISCARD, INSTALL }
+    private enum class Kind { INSPECT, STAGE, DISCARD, INSTALL, SPEECH_IMPORT, SPEECH_REVIEW, SPEECH_INSTALL }
     private class Operation(val kind: Kind, val cancellation: CoreQaImportCancellation)
     private var owner: Any? = null
     private var active: Operation? = null
@@ -111,7 +118,7 @@ internal class CoreQaForegroundModelImport(
 
     private fun cancelStageLocked() {
         val op = active ?: return
-        if (op.kind != Kind.STAGE && op.kind != Kind.INSTALL) return
+        if (op.kind !in setOf(Kind.STAGE, Kind.INSTALL, Kind.SPEECH_IMPORT, Kind.SPEECH_REVIEW, Kind.SPEECH_INSTALL)) return
         mutableState.value = mutableState.value.copy(phase = CoreQaModelImportPhase.CANCELLING)
         op.cancellation.cancel()
     }
@@ -124,14 +131,80 @@ internal class CoreQaForegroundModelImport(
             runLocked(Kind.STAGE, activity, source) else null
 
     @Synchronized fun discard(activity: Any): Job? =
-        if (owner === activity && active == null && mutableState.value.phase in
+        if (owner === activity && active == null && mutableState.value.speechModelId == null && mutableState.value.phase in
             setOf(CoreQaModelImportPhase.QUARANTINED, CoreQaModelImportPhase.UNTRUSTED))
             runLocked(Kind.DISCARD, activity, null) else null
 
     @Synchronized fun install(activity: Any): Job? =
-        if (owner === activity && active == null && allowInstall() && mutableState.value.phase in
+        if (owner === activity && active == null && allowInstall() && mutableState.value.speechModelId == null && mutableState.value.phase in
             setOf(CoreQaModelImportPhase.QUARANTINED, CoreQaModelImportPhase.UNTRUSTED))
             runLocked(Kind.INSTALL, activity, null) else null
+
+    @Synchronized fun stageSpeech(activity: Any, modelId: String, source: CoreQaModelImportSource): Job? =
+        if (owner === activity && active == null && allowSpeechImport() && modelId.isNotBlank())
+            runSpeechLocked(Kind.SPEECH_IMPORT, activity, modelId, source) else null
+
+    @Synchronized fun reviewSpeech(activity: Any, modelId: String): Job? =
+        if (owner === activity && active == null && allowSpeechImport() && modelId.isNotBlank())
+            runSpeechLocked(Kind.SPEECH_REVIEW, activity, modelId, null) else null
+
+    @Synchronized fun installSpeech(activity: Any, modelId: String): Job? =
+        if (owner === activity && active == null && allowInstall() &&
+            mutableState.value.speechModelId == modelId && mutableState.value.phase == CoreQaModelImportPhase.SPEECH_VERIFIED)
+            runSpeechLocked(Kind.SPEECH_INSTALL, activity, modelId, null) else null
+
+    private fun runSpeechLocked(kind: Kind, activity: Any, modelId: String, source: CoreQaModelImportSource?): Job {
+        val op = Operation(kind, CoreQaImportCancellation())
+        active = op
+        val phase = when (kind) {
+            Kind.SPEECH_IMPORT -> CoreQaModelImportPhase.SPEECH_IMPORTING
+            Kind.SPEECH_REVIEW -> CoreQaModelImportPhase.SPEECH_REVIEWING
+            Kind.SPEECH_INSTALL -> CoreQaModelImportPhase.SPEECH_INSTALLING
+            else -> error("unexpected speech operation")
+        }
+        mutableState.value = CoreQaModelImportState(phase, speechModelId = modelId)
+        return scope.launch {
+            var verified = false
+            var installed = false
+            try {
+                check(if (kind == Kind.SPEECH_INSTALL) allowInstall() else allowSpeechImport())
+                op.cancellation.check()
+                check(admitStage(activity))
+                op.cancellation.check()
+                check(if (kind == Kind.SPEECH_INSTALL) allowInstall() else allowSpeechImport())
+                val backend = createBackend()
+                when (kind) {
+                    Kind.SPEECH_IMPORT -> {
+                        backend.importSpeechPackage(modelId, checkNotNull(source), op.cancellation)
+                        verified = true
+                    }
+                    Kind.SPEECH_REVIEW -> {
+                        val result = backend.reviewSpeechPackage(modelId, op.cancellation)
+                        verified = result == CoreQaProductInstallEvidence.NO_INTENT
+                        installed = result == CoreQaProductInstallEvidence.INSTALLED_UNCONFIRMED
+                    }
+                    Kind.SPEECH_INSTALL -> installed = backend.installSpeechPackage(modelId, op.cancellation) ==
+                        CoreQaProductInstallEvidence.INSTALLED_UNCONFIRMED
+                    else -> error("unexpected speech operation")
+                }
+            } catch (_: Exception) {
+                // Preserve package and journal for explicit review; never retry automatically.
+            } finally {
+                synchronized(this@CoreQaForegroundModelImport) {
+                    if (active === op) {
+                        val terminal = when {
+                            installed -> CoreQaModelImportPhase.INSTALLED_UNCONFIRMED
+                            verified && owner === activity && !op.cancellation.cancelled -> CoreQaModelImportPhase.SPEECH_VERIFIED
+                            else -> CoreQaModelImportPhase.SPEECH_REVIEW_REQUIRED
+                        }
+                        active = null
+                        mutableState.value = CoreQaModelImportState(terminal, speechModelId = modelId,
+                            notice = if (installed) "已保存未确认模型；未启用或验证运行时。" else null)
+                    }
+                }
+            }
+        }
+    }
 
     private fun runLocked(kind: Kind, activity: Any, source: CoreQaModelImportSource?): Job {
         val op = Operation(kind, CoreQaImportCancellation())
@@ -141,6 +214,7 @@ internal class CoreQaForegroundModelImport(
             Kind.STAGE -> CoreQaModelImportPhase.COPYING
             Kind.DISCARD -> CoreQaModelImportPhase.DISCARDING
             Kind.INSTALL -> CoreQaModelImportPhase.INSTALLING
+            else -> error("unexpected Gemma operation")
         })
         return scope.launch {
             var backend: CoreQaModelImportBackend? = null
@@ -158,6 +232,7 @@ internal class CoreQaForegroundModelImport(
                 val current = createBackend()
                 backend = current
                 when (kind) {
+                    Kind.SPEECH_IMPORT, Kind.SPEECH_REVIEW, Kind.SPEECH_INSTALL -> error("unexpected Gemma operation")
                     Kind.INSPECT -> Unit
                     Kind.DISCARD -> current.discard()
                     Kind.INSTALL -> {

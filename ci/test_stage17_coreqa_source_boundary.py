@@ -114,6 +114,8 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
             lambda text: text.replace("check(CoreQaPolicy.allowsProductModelInstallation(application.packageName))",
                                       "check(true)"),
             lambda text: text + "\nfun bypass() = installUnconfirmedLocalProduct()",
+            lambda text: text.replace("check(CoreQaPolicy.allowsProductSpeechImport(application.packageName))", "check(true)"),
+            lambda text: text + "\nfun bypassSpeech() = fromPinnedLocalSpeechManifest()",
         ):
             mutated = dict(self.sources)
             mutated[boundary.PRODUCT_INSTALL_ADAPTER] = change(mutated[boundary.PRODUCT_INSTALL_ADAPTER])

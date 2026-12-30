@@ -31,6 +31,33 @@ PRODUCT_INSTALL_ADAPTER_BODY = '''    override fun installRetainedGemma(cancella
         )
         return transaction.installUnconfirmedLocalProduct(cancellation::check)
     }'''
+PRODUCT_SPEECH_ADAPTER_BODY = '''    override fun importSpeechPackage(modelId: String, source: CoreQaModelImportSource,
+        cancellation: CoreQaImportCancellation): CoreQaQuarantineReceipt {
+        check(CoreQaPolicy.allowsProductSpeechImport(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        cancellation.check()
+        val transaction = CoreQaProductInstallTransaction.fromPinnedLocalSpeechManifest(
+            application, application.assets.open(CoreQaPinnedModelCatalog.ASSET_NAME), modelId,
+        )
+        return transaction.importLocalSpeechPackage({ source.open(cancellation) }, cancellation::check)
+    }
+
+    override fun reviewSpeechPackage(modelId: String, cancellation: CoreQaImportCancellation): CoreQaProductInstallEvidence {
+        check(CoreQaPolicy.allowsProductSpeechImport(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        cancellation.check()
+        val transaction = CoreQaProductInstallTransaction.fromPinnedLocalSpeechManifest(
+            application, application.assets.open(CoreQaPinnedModelCatalog.ASSET_NAME), modelId,
+        )
+        return transaction.inspectUnconfirmedLocalSpeechPackage(cancellation::check)
+    }
+
+    override fun installSpeechPackage(modelId: String, cancellation: CoreQaImportCancellation): CoreQaProductInstallEvidence {
+        check(CoreQaPolicy.allowsProductModelInstallation(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        cancellation.check()
+        val transaction = CoreQaProductInstallTransaction.fromPinnedLocalSpeechManifest(
+            application, application.assets.open(CoreQaPinnedModelCatalog.ASSET_NAME), modelId,
+        )
+        return transaction.installUnconfirmedLocalSpeechPackage(cancellation::check)
+    }'''
 LOCAL_OWNER = MAIN + "CoreQaProductInstallTransaction.kt"
 LOCAL_OWNER_SYMBOLS = re.compile(r"\b(?:CoreQaProductInstallTransaction|installUnconfirmedLocalProduct|inspectUnconfirmedLocalProduct|fromPinnedLocalProductManifest|forLocalProductTestFixture|fromPinnedLocalSpeechManifest|forLocalSpeechProductTestFixture|importLocalSpeechPackage|installUnconfirmedLocalSpeechPackage|inspectUnconfirmedLocalSpeechPackage)\b")
 LOCAL_OWNER_HELPERS = {
@@ -158,7 +185,8 @@ def validate(sources):
             assert LOCAL_CONFIRM_JOURNAL.search(text) is None, f"Local confirmation journal outside store: {path}"
         if path == PRODUCT_INSTALL_ADAPTER:
             assert text.count(PRODUCT_INSTALL_ADAPTER_BODY) == 1, "Exact guarded installation call changed"
-            assert LOCAL_OWNER_SYMBOLS.search(text.replace(PRODUCT_INSTALL_ADAPTER_BODY, "")) is None, "Additional product install reference"
+            assert text.count(PRODUCT_SPEECH_ADAPTER_BODY) == 1, "Exact guarded speech installation calls changed"
+            assert LOCAL_OWNER_SYMBOLS.search(text.replace(PRODUCT_INSTALL_ADAPTER_BODY, "").replace(PRODUCT_SPEECH_ADAPTER_BODY, "")) is None, "Additional product install reference"
         elif path != LOCAL_OWNER:
             assert LOCAL_OWNER_SYMBOLS.search(text) is None, f"Local install owner outside reviewed scope: {path}"
         for symbol, implementation in LOCAL_OWNER_HELPERS.items():
@@ -180,8 +208,11 @@ def validate(sources):
     policy = sources[MAIN + "CoreQaPolicy.kt"]
     assert "fun allowsProductModelInstallation(applicationId: String): Boolean = isCoreQa(applicationId) && false" in policy, "Actual installation lock must remain false"
     assert policy.count("fun allowsProductModelInstallation(") == 1
+    assert "fun allowsProductSpeechImport(applicationId: String): Boolean = isCoreQa(applicationId) && false" in policy
+    assert policy.count("fun allowsProductSpeechImport(") == 1
     foreground = sources[MAIN + "CoreQaForegroundModelImport.kt"]
     assert "private val allowInstall: () -> Boolean = { false }" in foreground
+    assert "private val allowSpeechImport: () -> Boolean = { false }" in foreground
     assert "check(allowInstall() && !current.hasLocalInstallState())" in foreground
     for name in POLICY_DENIALS:
         assert re.search(r"fun\s+" + name + r"\(applicationId:\s*String\):\s*Boolean\s*=\s*!isCoreQa\(applicationId\)", policy), name

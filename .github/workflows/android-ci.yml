@@ -352,6 +352,9 @@ jobs:
           guarded_install_case = guarded_install_cases["realInstallGateDeniedAndExistingInstallStatePreserved"]
           assert all(guarded_install_case.find(k) is None for k in ("skipped","failure","error"))
           print("CQ6_PRODUCT_INSTALL_ENTRY compiledGuardedAdapter=true realInstallDenied=true installStatePreserved=true nativeExecution=false")
+          speech_entry_case = guarded_install_cases["actualSpeechReadAndInstallAreIndependentlyDenied"]
+          assert all(speech_entry_case.find(k) is None for k in ("skipped","failure","error"))
+          print("CQ6_SPEECH_PRODUCT_ENTRY realSpeechReadDenied=true realInstallDenied=true nativeExecution=false")
           for report, names in (
               ("core/database/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.database.DiarizationRepositoryTest.xml",
                {"boundDiarizationRejectsChangedSourceAndAssetMismatch", "oneCompletedDiarizationRunCanBackIndependentFastAndHqAlignments"}),

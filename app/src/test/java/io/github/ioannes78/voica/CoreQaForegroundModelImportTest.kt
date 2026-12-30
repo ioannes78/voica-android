@@ -141,6 +141,30 @@ class CoreQaForegroundModelImportTest {
         } finally { scope.cancel() }
     }
 
+    @Test fun actualSpeechReadAndInstallAreIndependentlyDenied() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val owner = Any()
+        val backend = FakeBackend()
+        val sourceCalls = AtomicInteger()
+        val controller = CoreQaForegroundModelImport(scope, { backend }, { true },
+            allowInstall = { CoreQaPolicy.allowsProductModelInstallation(CoreQaPolicy.PACKAGE) },
+            allowSpeechImport = { CoreQaPolicy.allowsProductSpeechImport(CoreQaPolicy.PACKAGE) })
+        try {
+            assertFalse(CoreQaPolicy.allowsProductSpeechImport(CoreQaPolicy.PACKAGE))
+            assertFalse(CoreQaPolicy.allowsProductModelInstallation(CoreQaPolicy.PACKAGE))
+            withTimeout(5000) { controller.enter(owner)!!.join() }
+            assertNull(controller.stageSpeech(owner, "speech-test", CoreQaModelImportSource {
+                sourceCalls.incrementAndGet()
+                error("actual source must remain closed")
+            }))
+            assertNull(controller.reviewSpeech(owner, "speech-test"))
+            assertNull(controller.installSpeech(owner, "speech-test"))
+            assertEquals(0, sourceCalls.get())
+            assertEquals(CoreQaModelImportPhase.EMPTY, controller.state.value.phase)
+            assertEquals(0, backend.installs.get())
+        } finally { scope.cancel() }
+    }
+
     @Test fun lateCancellationRegistrationNotifiesExactlyOnce() {
         val token = CoreQaImportCancellation()
         val calls = AtomicInteger()

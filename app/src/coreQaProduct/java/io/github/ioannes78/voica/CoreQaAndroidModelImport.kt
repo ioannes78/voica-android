@@ -46,20 +46,70 @@ internal class CoreQaAndroidModelImportBackend(private val application: Applicat
         )
         return transaction.installUnconfirmedLocalProduct(cancellation::check)
     }
+
+    override fun importSpeechPackage(modelId: String, source: CoreQaModelImportSource,
+        cancellation: CoreQaImportCancellation): CoreQaQuarantineReceipt {
+        check(CoreQaPolicy.allowsProductSpeechImport(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        cancellation.check()
+        val transaction = CoreQaProductInstallTransaction.fromPinnedLocalSpeechManifest(
+            application, application.assets.open(CoreQaPinnedModelCatalog.ASSET_NAME), modelId,
+        )
+        return transaction.importLocalSpeechPackage({ source.open(cancellation) }, cancellation::check)
+    }
+
+    override fun reviewSpeechPackage(modelId: String, cancellation: CoreQaImportCancellation): CoreQaProductInstallEvidence {
+        check(CoreQaPolicy.allowsProductSpeechImport(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        cancellation.check()
+        val transaction = CoreQaProductInstallTransaction.fromPinnedLocalSpeechManifest(
+            application, application.assets.open(CoreQaPinnedModelCatalog.ASSET_NAME), modelId,
+        )
+        return transaction.inspectUnconfirmedLocalSpeechPackage(cancellation::check)
+    }
+
+    override fun installSpeechPackage(modelId: String, cancellation: CoreQaImportCancellation): CoreQaProductInstallEvidence {
+        check(CoreQaPolicy.allowsProductModelInstallation(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        cancellation.check()
+        val transaction = CoreQaProductInstallTransaction.fromPinnedLocalSpeechManifest(
+            application, application.assets.open(CoreQaPinnedModelCatalog.ASSET_NAME), modelId,
+        )
+        return transaction.installUnconfirmedLocalSpeechPackage(cancellation::check)
+    }
 }
 
 /**
  * Single-use read-only local document. Provider metadata is only an early reject,
  * not provenance or integrity proof. The R6 writer verifies the actual bytes.
  */
-internal class CoreQaAndroidLocalModelSource(
+internal class CoreQaAndroidLocalModelSource private constructor(
     private val application: Application,
     private val uri: Uri,
     private val scope: CoroutineScope,
+    private val expectedName: String?,
+    private val expectedBytes: Long,
+    private val speech: Boolean,
 ) : CoreQaModelImportSource {
+    constructor(application: Application, uri: Uri, scope: CoroutineScope) :
+        this(application, uri, scope, "gemma-4-E2B-it.litertlm", CoreQaPolicy.GEMMA_BYTES, false)
+
+    companion object {
+        fun forPinnedSpeechModel(application: Application, uri: Uri, scope: CoroutineScope,
+            modelId: String): CoreQaAndroidLocalModelSource {
+            check(CoreQaPolicy.allowsProductSpeechImport(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+            val descriptor = application.assets.open(CoreQaPinnedModelCatalog.ASSET_NAME).use {
+                CoreQaPinnedModelCatalog.readSpeechInstallReviewSnapshot(it, modelId).descriptor
+            }
+            require(descriptor.sourceType in setOf(io.github.ioannes78.voica.model.ModelSourceType.MANAGED_DOWNLOAD,
+                io.github.ioannes78.voica.model.ModelSourceType.BUILTIN_WITH_OVERRIDE))
+            requireNotNull(descriptor.packageSha256)
+            val bytes = requireNotNull(descriptor.downloadSizeBytes)
+            require(bytes > 0)
+            return CoreQaAndroidLocalModelSource(application, uri, scope, null, bytes, true)
+        }
+    }
     private val used = AtomicBoolean(false)
 
     override fun open(cancellation: CoreQaImportCancellation): InputStream {
+        if (speech) check(CoreQaPolicy.allowsProductSpeechImport(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
         check(used.compareAndSet(false, true)) { "CoreQA source already consumed" }
         cancellation.check()
         check(CoreQaPolicy.allowsModelDocument(application.packageName, uri.scheme, uri.authority) &&
@@ -82,14 +132,14 @@ internal class CoreQaAndroidLocalModelSource(
                 check(it.moveToFirst()) { "CoreQA document metadata missing" }
                 val nameIndex = it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)
                 val sizeIndex = it.getColumnIndexOrThrow(OpenableColumns.SIZE)
-                check(!it.isNull(nameIndex) && it.getString(nameIndex) == "gemma-4-E2B-it.litertlm")
-                check(!it.isNull(sizeIndex) && it.getLong(sizeIndex) == CoreQaPolicy.GEMMA_BYTES)
+                check(!it.isNull(nameIndex) && (expectedName == null || it.getString(nameIndex) == expectedName))
+                check(!it.isNull(sizeIndex) && it.getLong(sizeIndex) == expectedBytes)
             }
             cancellation.check()
             val descriptor = checkNotNull(resolver.openFileDescriptor(uri, "r", signal))
             try {
                 val stat = Os.fstat(descriptor.fileDescriptor)
-                check(OsConstants.S_ISREG(stat.st_mode) && stat.st_size == CoreQaPolicy.GEMMA_BYTES) {
+                check(OsConstants.S_ISREG(stat.st_mode) && stat.st_size == expectedBytes) {
                     "CoreQA requires a regular local file of exact pinned length"
                 }
                 val stream = object : FilterInputStream(ParcelFileDescriptor.AutoCloseInputStream(descriptor)) {
