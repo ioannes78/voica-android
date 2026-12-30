@@ -340,6 +340,10 @@ jobs:
               assert names <= cases.keys(), "Long source binding tests missing"
               assert all(cases[name].find(k) is None for name in names for k in ("skipped","failure","error"))
           print("CQ6_LONG_SOURCE_BINDING boundNodes=true exactFinalEvidence=true changedSourceDenied=true resumeIdentity=true nativeExecution=false")
+          terminal_cases = {c.get("name"): c for c in ET.parse(Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.OfflineSummaryCoordinatorTest.xml")).getroot().findall(".//testcase")}
+          terminal_case = terminal_cases["cancellationAfterDurableDirectCommitPreservesCompletedResult"]
+          assert all(terminal_case.find(k) is None for k in ("skipped","failure","error"))
+          print("CQ6_SUMMARY_TERMINAL_COMMIT committedResultPreserved=true ownerHeldThroughCommit=true nativeExecution=false")
           for report, names in (
               ("core/database/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.database.DiarizationRepositoryTest.xml",
                {"boundDiarizationRejectsChangedSourceAndAssetMismatch", "oneCompletedDiarizationRunCanBackIndependentFastAndHqAlignments"}),

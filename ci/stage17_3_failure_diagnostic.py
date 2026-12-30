@@ -18,7 +18,7 @@ def replace_once(old: str, new: str) -> None:
 replace_once(
     '''                recordDiagnostic(summaryId, "MAP ${index + 1}/${plan.chunks.size} OUTPUT", generated.text)
                 anyRepair = anyRepair || generated.repairAttempted
-                store.checkpointIntermediate(node.id, generated.text)
+                store.checkpointIntermediate(summaryId, node.id, input, generated.text)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -27,7 +27,7 @@ replace_once(
             }''',
     '''                recordDiagnostic(summaryId, "MAP ${index + 1}/${plan.chunks.size} OUTPUT", generated.text)
                 anyRepair = anyRepair || generated.repairAttempted
-                store.checkpointIntermediate(node.id, generated.text)
+                store.checkpointIntermediate(summaryId, node.id, input, generated.text)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -50,7 +50,7 @@ replace_once(
                         generated.text,
                     )
                     anyRepair = anyRepair || generated.repairAttempted
-                    store.checkpointIntermediate(node.id, generated.text)
+                    store.checkpointIntermediate(summaryId, node.id, input, generated.text)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
@@ -63,7 +63,7 @@ replace_once(
                         generated.text,
                     )
                     anyRepair = anyRepair || generated.repairAttempted
-                    store.checkpointIntermediate(node.id, generated.text)
+                    store.checkpointIntermediate(summaryId, node.id, input, generated.text)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {

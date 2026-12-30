@@ -60,12 +60,13 @@ replace_once(
             try {
                 val generated =
                     generateValidated(
+                        summaryId = summaryId, nodeId = node.id, input = input,
                         prompt = mapRenderer.render(chunk.fragments),
                         preparedIdentity = preparedIdentity,
                         finalResult = false,
                     )
                 anyRepair = anyRepair || generated.repairAttempted
-                store.checkpointIntermediate(node.id, generated.text)''',
+                store.checkpointIntermediate(summaryId, node.id, input, generated.text)''',
     '''            store.markNodeRunning(node.id)
             try {
                 val renderedPrompt = mapRenderer.render(chunk.fragments)
@@ -76,13 +77,14 @@ replace_once(
                 )
                 val generated =
                     generateValidated(
+                        summaryId = summaryId, nodeId = node.id, input = input,
                         prompt = renderedPrompt,
                         preparedIdentity = preparedIdentity,
                         finalResult = false,
                     )
                 recordDiagnostic(summaryId, "MAP ${index + 1}/${plan.chunks.size} OUTPUT", generated.text)
                 anyRepair = anyRepair || generated.repairAttempted
-                store.checkpointIntermediate(node.id, generated.text)''',
+                store.checkpointIntermediate(summaryId, node.id, input, generated.text)''',
 )
 
 replace_once(
@@ -91,13 +93,14 @@ replace_once(
                 try {
                     val generated =
                         generateValidated(
+                            summaryId = summaryId, nodeId = node.id, input = input,
                             prompt = reduceRenderer.render(group.nodes),
                             preparedIdentity = preparedIdentity,
                             finalResult = false,
                             reduceInputNodes = group.nodes,
                         )
                     anyRepair = anyRepair || generated.repairAttempted
-                    store.checkpointIntermediate(node.id, generated.text)''',
+                    store.checkpointIntermediate(summaryId, node.id, input, generated.text)''',
     '''                store.markNodeRunning(node.id)
                 try {
                     val renderedPrompt = reduceRenderer.render(group.nodes)
@@ -108,6 +111,7 @@ replace_once(
                     )
                     val generated =
                         generateValidated(
+                            summaryId = summaryId, nodeId = node.id, input = input,
                             prompt = renderedPrompt,
                             preparedIdentity = preparedIdentity,
                             finalResult = false,
@@ -119,7 +123,7 @@ replace_once(
                         generated.text,
                     )
                     anyRepair = anyRepair || generated.repairAttempted
-                    store.checkpointIntermediate(node.id, generated.text)''',
+                    store.checkpointIntermediate(summaryId, node.id, input, generated.text)''',
 )
 
 replace_once(
@@ -128,6 +132,7 @@ replace_once(
         try {
             val generated =
                 generateValidated(
+                    summaryId = summaryId, nodeId = finalNode.id, input = input,
                     prompt = finalRenderer.render(current),
                     preparedIdentity = preparedIdentity,
                     finalResult = true,
@@ -135,7 +140,8 @@ replace_once(
             val allowedEvidenceRefs = current.flatMapTo(LinkedHashSet()) { it.evidenceRefs }
             val result = SummaryResultCodec.decode(generated.text, allowedEvidenceRefs)
             val evidence = OfflineSummaryEvidenceMapper.map(input, result)
-            val cleanupWarning = withContext(NonCancellable) { store.complete(summaryId, result, evidence) }
+            currentCoroutineContext().ensureActive()
+            val cleanupWarning = withContext(NonCancellable) { store.complete(summaryId, input, result, evidence) }
             return OfflineSummaryLongRunResult(
                 finalGeneration = generated.generation,
                 repairAttempted = inheritedRepairAttempted || generated.repairAttempted,
@@ -147,6 +153,7 @@ replace_once(
             recordDiagnostic(summaryId, "FINAL INPUT", renderedPrompt.text)
             val generated =
                 generateValidated(
+                    summaryId = summaryId, nodeId = finalNode.id, input = input,
                     prompt = renderedPrompt,
                     preparedIdentity = preparedIdentity,
                     finalResult = true,
@@ -156,7 +163,8 @@ replace_once(
             val result = SummaryResultCodec.decode(generated.text, allowedEvidenceRefs)
             val evidence = OfflineSummaryEvidenceMapper.map(input, result)
             val diagnosticLocation = publishDiagnostic(summaryId)
-            val cleanupWarning = withContext(NonCancellable) { store.complete(summaryId, result, evidence) }
+            currentCoroutineContext().ensureActive()
+            val cleanupWarning = withContext(NonCancellable) { store.complete(summaryId, input, result, evidence) }
             val warnings =
                 buildList {
                     cleanupWarning?.let {

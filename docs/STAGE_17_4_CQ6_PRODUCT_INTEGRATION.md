@@ -233,3 +233,12 @@ C2 实测 HEAD `d5251c2ebabbeba85b8d6c6d54947f36a694dc5b`：Android PR CI #3355 
 - FINAL 与原 `directPersistence.complete(summaryId, result, evidence)` 共用原结果表：同一 Room transaction 校验 task/原谱系及 mapper 的全部证据坐标，再提交并确认 exact summary COMPLETED；原后置 cleanup 及 warning/reconcile 契约保留。无第二套引擎、任务库或云 fallback。
 - 扩展原 Long Room compatibility 回归为真实 DB source fixture，验证 bound MAP checkpoint/最终结果与 current/candidate surface，源 SHA 变化拒绝 checkpoint/final/resume 且不修改 resume snapshot；原 runner fake 测试检验首次 MAP 输出不合法且来源变化时不得调用第二次生成。原冻结 verifier 与 R19 本地通过，新增 JVM/Robolectric 等待新 CI。每节点重建原完整快照会增加长录音 Room 读取成本，需 D 真机性能评估；合作式 Room 校验不是音频文件实际重哈希，也非 native runtime close 证明。CoreQA 准备层尚未连接真实推理。
 - Room17/version97、main、P6 关闭、P7B NO-GO、历史 Poison、M4B/生产隔离及独立授权不变。无权重获取、安装、激活、推理、APK 交接或真机执行。
+
+C3 实测 HEAD `17bda826b92a1c2113b3605c3895e54c66001096`：Android PR CI #3356 / 52497403092 / Fast PR Gate 162410386620 SUCCESS，实际日志 `CQ6_LONG_SOURCE_BINDING boundNodes=true exactFinalEvidence=true changedSourceDenied=true resumeIdentity=true nativeExecution=false`，三个 APK gate SKIPPED；Cloud #189 / 52497403153 SUCCESS；Production #1957 SKIPPED。Quality #544 / 52497403120 / 162410386176 FAILURE：临时诊断注入仍依赖旧的 Long runner 参数签名，未进入编译，保留失败记录。
+
+### C4：总结终态与取消竞争修正
+
+- 真实 Direct coordinator 在既有 evidence mapper 后进入最终事务前检查取消；原 complete 调用在同 dispatcher 的 NonCancellable 区间完成，并在区间内记录 durable completion，避免事务成功后取消导致 UI 错误显示 CANCELLED。Long FINAL 原 NonCancellable 完成事务前补充取消检查；不改变生成、修复、来源校验、证据格式、恢复契约及原 owner release 路径。已经进入提交边界的结果不因后续取消回滚；后处理失败保留原 COMPLETED warning。
+- 增加确定性 fake persistence 回归：模拟 durable complete 已写结果且返回尚未结束时取消，验证无 CANCELLED/FAILED 覆盖、证据保留、owner 在事务返回前仍被占用、终态完成后释放。CI XML marker 待验证；不代表真实 native release 或 Room 设备运行。
+- 同步两份既有临时 Stage 17.3 质量/失败诊断脚本的精确注入锚点，保留 C3 bound MAP/REDUCE/FINAL、checkpoint、final source 参数及 C4 cancellation boundary。在隔离副本顺序运行两份注入脚本成功；未提交诊断注入后的 Kotlin 文件，未生成诊断 APK、未执行推理。#544 的新 HEAD 复核待 CI。
+- 保持 Room17/version97、main、P6 关闭、P7B NO-GO、历史 Poison、M4B/生产隔离及所有独立授权条件。无真实权重、安装、激活、推理、APK 交接或真机执行。C5 仍需核对实际产品入口及闭锁，不能将准备计划等同于已实现实际产品推理。

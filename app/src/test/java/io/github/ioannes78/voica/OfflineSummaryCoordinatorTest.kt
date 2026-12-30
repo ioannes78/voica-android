@@ -93,6 +93,36 @@ class OfflineSummaryCoordinatorTest {
     }
 
     @Test
+    fun cancellationAfterDurableDirectCommitPreservesCompletedResult() = runBlocking {
+        val scope = appScope()
+        val admission = OfflineAiTaskAdmission()
+        val committed = CompletableDeferred<Unit>()
+        val finishCommit = CompletableDeferred<Unit>()
+        val persistence = FakePersistence().apply {
+            afterComplete = { committed.complete(Unit); finishCommit.await() }
+        }
+        val coordinator = coordinator(scope, persistence, taskAdmission = admission)
+        try {
+            assertTrue(coordinator.start(RECORDING_ID) is OfflineSummaryStartOutcome.Started)
+            withTimeout(5000) { committed.await() }
+            assertTrue(coordinator.cancel(RECORDING_ID))
+            assertEquals(null, admission.tryAcquire(OfflineAiTaskAdmission.Kind.QA, "other"))
+            finishCommit.complete(Unit)
+            assertEquals(OfflineSummaryRunPhase.COMPLETED, awaitTerminal(coordinator).phase)
+            assertFalse(persistence.cancelled)
+            assertEquals(null, persistence.failedCode)
+            assertEquals(1, persistence.completedEvidence.size)
+            assertEquals("COMPLETED", persistence.transitions.last())
+            withTimeout(5000) {
+                while (admission.current() != null) kotlinx.coroutines.yield()
+            }
+        } finally {
+            finishCommit.complete(Unit)
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun directSourceChangeBeforeRepairPreventsSecondGenerationOrCompletion() = runBlocking {
         val appScope = appScope()
         try {
@@ -666,6 +696,7 @@ class OfflineSummaryCoordinatorTest {
         var afterPreparing: suspend () -> Unit = {}
         var beforeCancel: suspend () -> Unit = {}
         var beforeDirectSourceCheck: suspend () -> Unit = {}
+        var afterComplete: suspend () -> Unit = {}
 
         override suspend fun create(
             input: StructuredTranscriptInput,
@@ -714,6 +745,7 @@ class OfflineSummaryCoordinatorTest {
             completedResult = result
             completedEvidence = evidence
             transitions += "COMPLETED"
+            afterComplete()
         }
 
         override suspend fun fail(

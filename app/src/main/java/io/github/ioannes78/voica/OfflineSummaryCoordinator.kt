@@ -608,8 +608,12 @@ class OfflineSummaryCoordinator internal constructor(
                 }
 
             val evidence = OfflineSummaryEvidenceMapper.map(input, result)
-            persistence.complete(summaryId, input, result, evidence)
-            completedPersisted = true
+            currentCoroutineContext().ensureActive()
+            // Once finalization starts, a cancellation cannot mislabel a committed result.
+            withContext(NonCancellable) {
+                persistence.complete(summaryId, input, result, evidence)
+                completedPersisted = true
+            }
             publishCompleted(
                 recordingId = recordingId,
                 summaryId = summaryId,

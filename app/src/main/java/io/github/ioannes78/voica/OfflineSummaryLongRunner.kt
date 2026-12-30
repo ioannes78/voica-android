@@ -545,6 +545,7 @@ internal class OfflineSummaryLongRunner(
             val allowedEvidenceRefs = current.flatMapTo(LinkedHashSet()) { it.evidenceRefs }
             val result = SummaryResultCodec.decode(generated.text, allowedEvidenceRefs)
             val evidence = OfflineSummaryEvidenceMapper.map(input, result)
+            currentCoroutineContext().ensureActive()
             val cleanupWarning = withContext(NonCancellable) { store.complete(summaryId, input, result, evidence) }
             return OfflineSummaryLongRunResult(
                 finalGeneration = generated.generation,
