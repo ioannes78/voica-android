@@ -242,3 +242,13 @@ C3 实测 HEAD `17bda826b92a1c2113b3605c3895e54c66001096`：Android PR CI #3356 
 - 增加确定性 fake persistence 回归：模拟 durable complete 已写结果且返回尚未结束时取消，验证无 CANCELLED/FAILED 覆盖、证据保留、owner 在事务返回前仍被占用、终态完成后释放。CI XML marker 待验证；不代表真实 native release 或 Room 设备运行。
 - 同步两份既有临时 Stage 17.3 质量/失败诊断脚本的精确注入锚点，保留 C3 bound MAP/REDUCE/FINAL、checkpoint、final source 参数及 C4 cancellation boundary。在隔离副本顺序运行两份注入脚本成功；未提交诊断注入后的 Kotlin 文件，未生成诊断 APK、未执行推理。#544 的新 HEAD 复核待 CI。
 - 保持 Room17/version97、main、P6 关闭、P7B NO-GO、历史 Poison、M4B/生产隔离及所有独立授权条件。无真实权重、安装、激活、推理、APK 交接或真机执行。C5 仍需核对实际产品入口及闭锁，不能将准备计划等同于已实现实际产品推理。
+
+C4 实测 HEAD `1e09d90c023d906182877f455c53d4fe656428eb`：Android PR CI #3357 / 52759739790 / Fast PR Gate 163297158187 SUCCESS，实际日志 `CQ6_SUMMARY_TERMINAL_COMMIT committedResultPreserved=true ownerHeldThroughCommit=true nativeExecution=false`、`CQ6_LONG_SOURCE_BINDING boundNodes=true exactFinalEvidence=true changedSourceDenied=true resumeIdentity=true nativeExecution=false`、R19 lexical 与 R8 compile-only/no publish/device 均输出。Quality #545 / 52759739776 / 163297157530 SUCCESS（临时诊断注入和 releaseQa compile 均通过）。Production #1958 及三个 handoff gate SKIPPED。Cloud #190 / 52759739796 SUCCESS（独立旧隔离 Lab observation，非 CoreQA 设备或 native 执行证据）。
+
+### C5：CoreQA 已有结果产品入口（受限代码准备）
+
+- 原 CoreQA 独立录音详情仅能播放，正式生产详情依赖完整 AppContainer、运行时、后台任务以及问答，不能直接复用整页。此次不移动、解除或弱化 R19 owner/permission lexical tripwire 或 CoreQaPolicy，原导入、播放、目录和 scoped manifest 不变。
+- 在原 Stage12CContentRepository 添加只读 Room 事务：ACTIVE recording、当前有效转写/当前修订及当前有效总结/当前修订、原证据关系同一事务读取；只返回属于目标录音的 COMPLETED rows，不采纳候选、不更新版本、不修改索引、不恢复任务；跨录音总结来源拒绝。沿用既有 Room17 schema, 不建第二套存储。
+- CoreQA 录音详情接通显式「查看已有内容」入口；仅前台目标录音加载，切换录音/退出前台释放显示状态；阅读段落按 30 段增量显示；已知 16 kHz canonical 时间轴显示时间标签并标注不精确锚点；原结果复用原 displayText，人工修订复用 AiSummaryRevisionCodec，不读取失败修订后偷偷回退，来源转写版本不同有提示。摘要证据仅显示原关联数，尚无可靠保护 scope 证据跳转或执行入口，未接实际模型、转写、说话人分离或总结运行时。既有 CoreQA 64 MiB WAV 限制不变。
+- 扩展真实 Room Stage12CContentRepositoryTest：指定旧 current 而非最新候选，验证人工修订及转写锚点、原 summary source id、inactive/missing 禁止，CI XML marker 待实测。本地已对变更的 CoreQA Kotlin 源运行原 R19 禁止符号子集检查成功；非完整源码门禁、Kotlin 编译或真机验证。
+- C4 完整 CI 已通过；C5 本提交需进行精确新 HEAD 的实际分支回归。D 必须明确列出实际模型导入/安装/确认/激活、受保护 native CPU adapter 及可靠释放、实机 UI/性能/数据隔离、APK 交接与设备授权仍未完成；不能将只读结果入口称为 CQ6 产品完成。

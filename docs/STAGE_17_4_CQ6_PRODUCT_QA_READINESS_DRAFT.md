@@ -1,0 +1,56 @@
+# CQ6 正式产品集成 — D 综合 QA 准入审计草案（未签核）
+
+日期：2026-12-30（Asia/Shanghai）。本文件是产品缺口与串行验收计划，不是新代码测试报告、真实操作许可、Freeze/Handoff 或 P6 许可。A–E 开发授权不能替代真实权重获取、安装、激活、推理、APK 交付及设备执行的独立许可。
+
+## 1. 精确基线和证据边界
+
+- 已核验 main `28ec9a837c5b0debac8e6d32ab99e0cf8d80be12`，开发分支 `1e09d90c023d906182877f455c53d4fe656428eb` 相对 main ahead 722/behind 0；PR #37 OPEN/DRAFT/UNMERGED；模型通道 main `6aa111fd973f87254ac7edbcae7260ac17d4b5d1` 未变化。
+- C4 实测 HEAD `1e09d90c023d906182877f455c53d4fe656428eb`：Android PR CI #3357 / 52759739790 / Fast PR Gate 163297158187 SUCCESS，实际日志 `CQ6_SUMMARY_TERMINAL_COMMIT committedResultPreserved=true ownerHeldThroughCommit=true nativeExecution=false`、`CQ6_LONG_SOURCE_BINDING boundNodes=true exactFinalEvidence=true changedSourceDenied=true resumeIdentity=true nativeExecution=false`、R19 lexical 与 R8 compile-only/no publish/device 均输出。Quality #545 / 52759739776 / 163297157530 SUCCESS（临时诊断注入和 releaseQa compile 均通过）。Production #1958 及三个 handoff gate SKIPPED。Cloud #190 / 52759739796 SUCCESS（独立旧隔离 Lab observation，非 CoreQA 设备或 native 执行证据）。
+- C5 独立候选 `d4932676d04ce504c6157587056dec494f9ac9fb`，只读结果界面与现有 Room 事务，尚未推送开发分支及运行 CI。审阅候选不能替代精确最终 HEAD 的 Fast Gate。
+- 独立复核 R20、CQ6_PROGRESS、Stage17 ROADMAP、17.4 dependency revision、17.3 automated gate 和 P7B2R6 acceptance。R20 文档评审用 R19 的测试基线；不能当作新代码测试。历史设备记录、P2-M4B1、Poison、P7B holdout 未发生变化。
+
+## 2. 产品功能与未闭环点（源码事实）
+
+| 项目 | 已有实际代码 | P1 产品闭环缺口/判定 |
+|---|---|---|
+| 固定模型身份/目录 | readProductInventory、精确 raw manifest SHA 与 descriptor 校验，9 项语音模型元数据 + Gemma | 真实权重未获取、未装载、未验证。目录只读元数据不代表 READY。 |
+| 安装/源保留 | CoreQaProductInstallTransaction、现有 ModelStorage/Journal、Gemma quarantine、speech cache 的 strict import/stage/atomic promote | 数据事务代码存在；CoreQA UI 仅 Gemma 隔离暂存，正式本地 speech import 与 install caller 仍被 R19 gate 拒绝。安装数据路径不是 native-ready。 |
+| 确认/激活 | CoreQaProductConfirmationTransaction 复用 marker/pointer、journal CAS、明确 recovery | pinned real factory 的 fixtureWriteScope 为 false；mutateFixture guard 在打开 storage 前拒绝。不得用 caller boolean 替换、直接写 marker 或跳过真实 CPU validation/release receipt。 |
+| CPU owner/resource | CoreQaProductCpuAdmission、CoreQaProtectedCpuTask、model-use registry、OS storage lease、exact ready/builtin binding、fresh resource 预算 | executionAllowed 恒 false；无 native handle/caller。completeProtectedCpuTask 的 releaseConfirmed boolean 仅为准备契约，不是真实 release 证据。实际 native release/uncertainty 需同一 owner 证明，不能清 Poison。 |
+| 文件 ASR / VAD / 标点 | 既有 TranscriptionCoordinator、FileTranscriptionPipelineRunner、bound canonical lineage、现有 TranscriptionRepository | 既有 provider 使用普通 active model 路径；CoreQA preparation 未直接复用 native pipeline。需受保护 scope-to-provider 适配、业务 cancellation/close，不能创建第二套 pipeline/数据库。 |
+| 说话人分离 | DiarizationCoordinator、AutoDiarizationPostProcessor、既有 alignment 与 Room lineage 事务 | CoreQA 没有运行入口；须 ASR 确认释放后独立重新准入，对应 speaker/alignment exact inputs，不能同时占用两个重型任务。 |
+| CPU Direct/Long | AppLocalLlmRuntime、OfflineSummaryCoordinator、OfflineSummaryLongRunner、既有 frozen AUTO→CPU safety、Room exact source/evidence binding | AppLocalLlmRuntime 的构造/registry 和生成仍被 CoreQaPolicy 拒绝；普通 ModelManager 不可引入隔离包。当前 protected preparation 无实际 generate adapter；普通 runtime 的 lease.close 不能直接当作 native release receipt。 |
+| 内容和证据 | C5 当前有效转写/修订/总结读取，原 Room selection 和 AiSummaryRevisionCodec | C5 只读，未完整提供 edit/adopt/history/search/export、证据 playback jump/word-level sync；未做 UI 真机验证。完整产品页面不得直接构造全 AppContainer。 |
+| QA/隐私 | 独立包名、现有 noBackup 私有数据、manifest/source tripwire、Fast PR Gate | 设备签名/UID/存储/权限/网络、热、内存、真实 native lifetime、异常恢复均需后续独立验证。源码 gate 不是穷尽调用图。 |
+
+**判定：不能签发 CQ6 P1 completion 或 P0–P5 总体 PASS。** C5 是产品只读增量，不是正式安装或推理闭环。当前仍没有适合以「可执行完整核心产品」名义交付的 QA APK。
+
+## 3. 后续需实现的正式入口及串行依赖（不是执行许可）
+
+1. A 实际入口：在既有隔离容器内审核最小 app-private root、固定 catalog、用户明确单项请求、防进程/后台自动执行，复用已有 strict install owner。确认与激活拆独立调用，前者必须由同一已验证 model identity/journal/lease 的真实验证与可靠释放证据驱动；后者复核 marker/pointer、权限和 CAS。对未确认/取消/不确定 journal 保留源和历史，不盲目恢复。任何授权信号不得由 package、preference、debug intent、fixture、caller boolean 推导。
+2. Native adapter 实现前审核现有 runtime/provider 实际 close、failure、cancellation、process lifetime、resource probe 和 frozen contracts。仅复用原 engine/coordinator；验证和业务推理严格 CPU；严禁 structured GPU、M4B/IPC/fault/Poison reset。scope 绑定真实模型句柄须不暴露路径给 UI。需明确一个真正的 typed terminal/lifetime receipt，不能转换 fake evidence 或只看 Closeable 调用成功；无法证明释放则保留保护并拒绝新 owner。
+3. B：ready/builtin snapshot、BoundFileTranscriptionInput、原 shared pipeline 与 Room persistence 在同一受保护任务串接；先完成/释放 ASR，再独立准入 diarization；用 canonical lineage 验证时间轴和音频同步。保留版本选择和原现有数据。
+4. C：在同一既有 application-scoped summary coordinator 与 runtime 路径复用 bound Direct/Long source 和 exact model/CPU request，全程持有重型任务保护；MAP/REDUCE/FINAL 严格串行，原 prompt/schema/repair/route 不变，显式 Resume，取消不覆盖已提交结果。不可接入 Q&A。
+5. C UI：已有结果的可验证证据回链、历史/修订、文本导出与搜索必须复用现有原始内容和索引体系，逐个检查实际依赖，不导入完整生产容器、联网或后台服务。
+6. D：以上真实代码接入完成后，进行精确 HEAD 的完整自动化、manifest/调用与隔离复审；只有完成且无未解释红灯才提出独立 QA 候选生成/交付审批。
+
+## 4. 最小 QA 节点和独立授权（规划）
+
+| 节点 | 前置 | 验收与证据 |
+|---|---|---|
+| D0 编译/源码及实际 Room 回归 | C4/C5 CI 串行通过；真实入口审查后的新 HEAD | 具名 XML/stdout、Fast、Quality、Cloud 独立结果；冻结 verifier、R19 tripwire、manifest、Room17、版本与 main/PR 保持；不产生可交付 APK。 |
+| D1 独立 QA 候选 | D0 通过且单独批准 APK 构建/交付；若仍不具备实际入口，只能明确名为「受限只读候选」 | 精确 HEAD、APK SHA-256、签名指纹、package/version/ABI、merged manifest、禁止组件、retention 1 day；不得利用历史 [COREQA-APK] gate 交付 v92 替代 v97 或使用过期 QA 产物。 |
+| D2 真机只读与隔离 | 设备操作单独许可；确认现有同包名安装升级风险、备份和新素材 | 包/UID/签名核实、<=64 MiB fresh rights-cleared WAV、本地导入与播放、取消/退出、默认导出及隔离；不获取/安装权重、不启动模型。 |
+| D3 真正模型安装 | 权重来源/版本/许可证与完整 SHA 获取独立许可；真实 import/install 独立许可；设备 scope 通过 | 每个模型单独 verify/package/stage/promote，真实目录 force/atomic move、journal、保留源、取消/恢复；只得 UNCONFIRMED。确认需要单独 CPU validation 执行许可与可靠 release 证明。 |
+| D4 确认、激活 | 真实验证证据与单独激活许可 | 回读 exact marker/pointer/CAS/READY，未知中断停，不能把状态写入当实际推理通过。 |
+| D5 CPU ASR/Direct/Long | 推理与设备执行独立许可；D4 对应模型 READY | 先短音频 ASR/时间轴，后说话人重新准入；Direct→Long→显式 Resume→取消/终态→证据→历史/修订/导出→离线；性能/稳定性/内存/温度记录。所有重型任务串行。 |
+| E Stage17.3 | D5 完整验收、正式精确 QA APK 与 17.3 真机回归全部 PASS | Freeze/Handoff 精确证据，禁止把 CI/Cloud 等同真机；在 dependency revision 与 P7B 独立质量条件未满足时不能正式 17.4/P6/Q&A。 |
+
+止损：任一 hash/身份/权限/签名/UID/空间/热/内存/owner 证据不符、native close 不明、历史数据异常、未知 marker/journal、异常退出或网络访问，立即停止并保留源/现状，不自动删除、回滚或重试。只收最小脱敏诊断，不上传录音、转写、权重或数据库。历史 P7B holdout 88.24% micro / 87.10% macro 低于双 90% 门槛仍 NO-GO，不得调优 fixed holdout。P2-M4B1 DEFERRED/NOT CLOSED、历史 Poison 保持。
+
+本草案不变更任何 APK gate、运行许可、Room、模型通道或 main。执行环境中断期间仅基于 GitHub exact source 完成只读审计；未做新的编译或测试。
+
+## 5. 具体原生边界追加核查（只读）
+
+- LiteRtLmModelCandidateValidator.observeCpuCandidateValidation 仅报告 conversation initialization / EXPLICIT_CPU / CLOSE_CALLS_RETURNED；SherpaModelCandidateValidator 同类 observation。现有 CpuCandidateValidationObservation.confirmsNativeRelease及 authorizesConfirmation 恒 false；A4 review 按 exact identity、runtime、coverage/backend 检查，但不授予释放。不得修改 observation 使其自证授权。
+- LiteRtLocalLlmRuntime.generate 既有 phase callback 包含 NATIVE_CANCEL_TERMINAL_RECEIVED、CONVERSATION_CLOSED、ENGINE_CLOSED、RELEASE_UNCONFIRMED；LocalLlmRuntimeCoordinator 已有 process-local sticky Poison，AppLocalLlmRuntime.generate 仍有 CoreQA deny。将来若审查可信 release receipt，须同时考虑同一次 attempt 的阶段、CPU identity、取消 terminal、资源生命周期及异常接管；绝不能使用全局 IDLE、普通 close 或旧历史观察替代。当前未修改这些 frozen/native 边界，也未打开 M4B/IPC。

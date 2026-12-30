@@ -147,6 +147,46 @@ class Stage12CContentRepositoryTest {
         )
     }
 
+    @Test
+    fun currentContentReadUsesSelectedVersionsAndDoesNotExposeInactiveRecording() = runBlocking {
+        insertRecording()
+        insertCompletedTranscription()
+        insertCompletedTranscription(SECOND_TRANSCRIPTION_ID, 6L, 7L)
+        insertCompletedSummary()
+        insertCompletedSummary(SECOND_SUMMARY_ID, 8L, 9L)
+        repository.setCurrentTranscriptionVersion(RECORDING_ID, TRANSCRIPTION_ID)
+        repository.setCurrentAiSummaryVersion(RECORDING_ID, SUMMARY_ID)
+        val transcriptRevision = repository.createTranscriptionRevision(
+            transcriptionId = TRANSCRIPTION_ID,
+            paragraphs = listOf(TranscriptionRevisionParagraphDraft(
+                text = "人工修订转写",
+                sourceAnchorRefsJson = "[]",
+                anchorStartSampleIndex = 100L,
+                anchorEndSampleIndexExclusive = 200L,
+                timingQuality = TranscriptRevisionTimingQualityValue.ANCHORED,
+                isUserModified = true,
+            )),
+        )
+        val revision = repository.createAiSummaryRevision(
+            summaryId = SUMMARY_ID,
+            revisionPayloadJson = """{"schemaVersion":1,"title":"人工稿"}""",
+        )
+        val snapshot = checkNotNull(repository.loadRecordingCurrentContent(RECORDING_ID))
+        assertEquals(TRANSCRIPTION_ID, snapshot.transcription?.transcriptionId)
+        assertEquals(transcriptRevision, snapshot.transcription?.revisionId)
+        assertEquals("人工修订转写", snapshot.paragraphs.single().text)
+        assertEquals(100L, snapshot.paragraphs.single().anchorStartSampleIndex)
+        assertEquals(SUMMARY_ID, snapshot.summary?.summaryId)
+        assertEquals(revision, snapshot.summary?.revisionId)
+        assertEquals("""{"schemaVersion":1,"title":"人工稿"}""", snapshot.summaryRevisionPayload)
+        assertEquals(TRANSCRIPTION_ID, snapshot.summarySourceTranscriptionId)
+        assertEquals(TRANSCRIPTION_ID, repository.resolveCurrentTranscriptionId(RECORDING_ID))
+        assertEquals(SUMMARY_ID, repository.resolveCurrentAiSummaryId(RECORDING_ID))
+        assertNull(repository.loadRecordingCurrentContent("missing-recording"))
+        database.recordingDao().updateState(RECORDING_ID, RecordingState.DELETING, 11L)
+        assertNull(repository.loadRecordingCurrentContent(RECORDING_ID))
+    }
+
     private suspend fun insertRecording() {
         database.recordingDao().insertRecordingIgnore(
             RecordingEntity(

@@ -38,6 +38,21 @@ data class EffectiveAiSummaryRef(
     val revisionId: String?,
 )
 
+/** Read-only current content from one Room snapshot; no adoption, recovery or writes. */
+data class RecordingCurrentContentSnapshot(
+    val recordingId: String,
+    val transcription: EffectiveTranscriptionRef?,
+    val transcriptionMode: String?,
+    val canonicalProfileId: String?,
+    val paragraphs: List<EffectiveTranscriptParagraph>,
+    val summary: EffectiveAiSummaryRef?,
+    val summaryModel: String?,
+    val summaryDisplayText: String?,
+    val summaryRevisionPayload: String?,
+    val summarySourceTranscriptionId: String?,
+    val summaryEvidence: List<AiSummaryEvidenceEntity>,
+)
+
 data class ContentCompletionDecision(
     val currentId: String?,
     val candidateId: String?,
@@ -321,6 +336,38 @@ class Stage12CContentRepository(
         }
         return deleted
     }
+
+    /** Read the existing current-effective selections and their payloads atomically.
+     *  Inactive/deleting recordings must not expose retained content. */
+    suspend fun loadRecordingCurrentContent(recordingId: String): RecordingCurrentContentSnapshot? =
+        database.withTransaction {
+            if (!database.recordingDao().isRecordingActive(recordingId)) return@withTransaction null
+            val transcription = resolveEffectiveTranscription(recordingId)
+            val transcript = transcription?.let { transcriptionDao.findTranscription(it.transcriptionId) }
+            check(transcription == null || (transcript?.recordingId == recordingId &&
+                transcript.state == TranscriptionStateValue.COMPLETED))
+            val paragraphs = transcription?.let {
+                loadEffectiveTranscriptParagraphs(it.transcriptionId)
+            }.orEmpty()
+            val summary = resolveEffectiveAiSummary(recordingId)
+            val entity = summary?.let { aiSummaryDao.findSummary(it.summaryId) }
+            check(summary == null || (entity?.recordingId == recordingId &&
+                entity.status == AiSummaryStateValue.COMPLETED))
+            entity?.transcriptionId?.let { sourceId ->
+                check(transcriptionDao.findTranscription(sourceId)?.recordingId == recordingId)
+            }
+            val revision = summary?.let { ref ->
+                ref.revisionId?.let { revisionId ->
+                    dao.findAiSummaryRevision(revisionId).also {
+                        check(it?.aiSummaryId == ref.summaryId)
+                    }
+                }
+            }
+            RecordingCurrentContentSnapshot(recordingId, transcription, transcript?.mode,
+                transcript?.canonicalProfileId, paragraphs, summary, entity?.model,
+                entity?.displayText, revision?.revisionPayloadJson, entity?.transcriptionId,
+                summary?.let { aiSummaryDao.loadEvidence(it.summaryId) }.orEmpty())
+        }
 
     suspend fun resolveCurrentTranscriptionId(recordingId: String): String? {
         val selectedId = dao.findContentSelection(recordingId)?.currentTranscriptionId

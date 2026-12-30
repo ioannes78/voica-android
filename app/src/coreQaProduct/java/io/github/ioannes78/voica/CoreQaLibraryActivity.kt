@@ -30,6 +30,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.ioannes78.voica.audio.PlaybackSnapshot
 import io.github.ioannes78.voica.audio.PlaybackState
 import io.github.ioannes78.voica.database.RecordingLibraryRepository
+import io.github.ioannes78.voica.database.Stage12CContentRepository
 import io.github.ioannes78.voica.playback.AndroidPlaybackController
 import io.github.ioannes78.voica.database.VoicaDatabase
 import io.github.ioannes78.voica.ui.library.RecordingLibraryRoute
@@ -55,6 +56,7 @@ internal class CoreQaLibraryContainer(private val application: Application) {
     private val root = File(application.noBackupFilesDir, "recordings")
     private val database = VoicaDatabase.create(application)
     val repository = RecordingLibraryRepository(database = database, recordingsRoot = root)
+    val contentRepository = Stage12CContentRepository(database)
     private val canonical = CanonicalAudioCoordinator(
         repository = repository, recordingsRoot = root, applicationScope = scope,
         sourceAllowed = { source ->
@@ -240,7 +242,7 @@ class CoreQaLibraryActivity : ComponentActivity() {
                     } else contentModifier) {
                         Text("闻知 CoreQA · 本地录音库", style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.padding(horizontal = 16.dp))
-                        Text("R8 · 本地 WAV、前台播放与受控隔离暂存",
+                        Text("本地 WAV · 前台播放 · 受控模型暂存",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                         if (showCatalog) {
@@ -290,6 +292,10 @@ class CoreQaLibraryActivity : ComponentActivity() {
                                     Button(onClick = { player.stop(foregroundOwner, id) },
                                         modifier = Modifier.padding(16.dp)) { Text("停止并释放") }
                                 }
+                                CoreQaRecordingContentPanel(
+                                    recordingId = id, foreground = resumed,
+                                    repository = library.contentRepository,
+                                )
                             }
                         } else {
                             Button(onClick = {
