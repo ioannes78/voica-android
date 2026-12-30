@@ -144,3 +144,8 @@ CoreQaLibraryContainer 仅复用 RecordingLibraryRepository、Room、现有 cano
 审查发现之前 Gemma 旧隔离入口可在 compile-only product build 被用户确认后读取文件，而 speech 已有明确硬闭锁。为防止未来误交付或操作扩大，本候选将 Gemma 实际读取/暂存和清除分别硬闭锁，仍保留 original transaction、metadata-only review/fixture 和历史隔离。禁用当前 picker/stage/discard 实际入口；真实读取、清除、安装需独立批准后重新审查授权构建。UI 不得用提示文本或按钮状态替代 backend/source hard gate。未在此轮读取、安装、清除任何模型文件。
 
 未来经独立许可的 D2/D5：在确认 exact APK package/signature/version、备份及设备状态后，测试 release-like merged 权限、uid/data path 与旧 .qa/.m4blab/main 数据隔离、禁止外部 intent/自启/job/网络、合规本地文档选择与拒绝来源、导出目录、跨录音与 stale playback binding、异常安全终态；实际网络观察和设备隐私检查不得由源审计或 Cloud Lab observation 替代。仅采集最小脱敏证据，不上传原音频、转写、数据库或权重。
+
+
+## 11. C5-C 前置门禁精确结论（2026-12-31）
+
+C5-C 精确实测 HEAD `0250a4658490cfdd59a933a52e299e3040f236b5`：Android PR CI #3361 / 52861817720 / Fast PR Gate 163644999424 SUCCESS；实际 stdout `CQ6_CURRENT_EVIDENCE_SEEK exactSegment=true exactTranscript=true revisionDenied=true exactLoadedAsset=true staleSelectionDenied=true autoPlay=false nativeInference=false`、`COREQA_LOCK_R8 compile_and_manifest_only=true publish=false deviceExecution=false`、`CQ6_SPEECH_PRODUCT_ENTRY realSpeechReadDenied=true realInstallDenied=true nativeExecution=false` 与 R19 lexical。Quality #549 / 52861817712 SUCCESS；Cloud #194 / 52861817755 / 163644999102 SUCCESS；Production #1962 与三个 handoff gates SKIPPED。无真实模型/设备执行或产品 APK 交付；C5-C latest-wins 修正、Gemma 独立实际读取/清除闭锁与 D 隐私/技术审计联合候选须重新接受精确新 HEAD 完整 CI，不把旧 evidence marker 当作新修正测试。
