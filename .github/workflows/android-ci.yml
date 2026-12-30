@@ -348,6 +348,12 @@ jobs:
           current_content_case = current_content_cases["currentContentReadUsesSelectedVersionsAndDoesNotExposeInactiveRecording"]
           assert all(current_content_case.find(k) is None for k in ("skipped","failure","error"))
           print("CQ6_CURRENT_CONTENT_READ selectedVersions=true exactRevision=true inactiveDenied=true nativeExecution=false")
+          summary_seek_case = current_content_cases["currentSummarySegmentSeekRequiresExactSourceAssetAndCurrentSummary"]
+          assert all(summary_seek_case.find(k) is None for k in ("skipped","failure","error"))
+          player_cases = {c.get("name"): c for c in ET.parse(Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaForegroundPlaybackTest.xml")).getroot().findall(".//testcase")}
+          evidence_seek_case = player_cases["evidenceSeekRequiresLoadedExactAssetWithoutStartingPlayback"]
+          assert all(evidence_seek_case.find(k) is None for k in ("skipped","failure","error"))
+          print("CQ6_CURRENT_EVIDENCE_SEEK exactSegment=true exactLoadedAsset=true staleSelectionDenied=true autoPlay=false nativeInference=false")
           guarded_install_cases = {c.get("name"): c for c in ET.parse(Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaForegroundModelImportTest.xml")).getroot().findall(".//testcase")}
           guarded_install_case = guarded_install_cases["realInstallGateDeniedAndExistingInstallStatePreserved"]
           assert all(guarded_install_case.find(k) is None for k in ("skipped","failure","error"))

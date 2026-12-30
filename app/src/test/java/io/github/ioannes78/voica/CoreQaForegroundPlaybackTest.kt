@@ -90,6 +90,33 @@ class CoreQaForegroundPlaybackTest {
         } finally { scope.cancel() }
     }
 
+    @Test fun evidenceSeekRequiresLoadedExactAssetWithoutStartingPlayback() = runBlocking {
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        try {
+            val engine = FakeController()
+            var created = 0
+            var rejected = 0
+            val player = CoreQaForegroundPlayback(scope, { true }, { true }) { created++; engine }
+            val owner = Any()
+            val anchor = io.github.ioannes78.voica.database.CurrentSummarySegmentSeek("asset-a", 16000L, 100L)
+            player.enter(owner, "a")
+            player.seekCurrentEvidence(owner, "a", { anchor }, { rejected++ })!!.join()
+            assertEquals(0, created)
+            assertEquals(1, rejected)
+            player.play(owner, "a")!!.join()
+            player.pause(owner, "a")!!.join()
+            player.seekCurrentEvidence(owner, "a", { anchor.copy(assetId = "other") }, { rejected++ })!!.join()
+            player.seekCurrentEvidence(owner, "a", { anchor.copy(totalSampleCount = 17000L) }, { rejected++ })!!.join()
+            assertEquals(3, rejected)
+            assertTrue(engine.seeks.isEmpty())
+            player.seekCurrentEvidence(owner, "a", { anchor }, { rejected++ })!!.join()
+            assertEquals(listOf(100L), engine.seeks)
+            assertEquals(1, engine.playCalls)
+            player.leave(owner)!!.join()
+            assertNull(player.seekCurrentEvidence(owner, "a", { anchor }, { rejected++ }))
+        } finally { scope.cancel() }
+    }
+
     @Test fun backgroundDuringDelayedPreparationNeverCreatesOrStartsOwner() = runBlocking {
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         try {

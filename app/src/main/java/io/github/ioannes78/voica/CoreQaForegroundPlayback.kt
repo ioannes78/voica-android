@@ -250,6 +250,30 @@ internal class CoreQaForegroundPlayback(
         }
     }
 
+    /** Explicit evidence seek only on an already-loaded exact canonical asset. No prepare/play. */
+    fun seekCurrentEvidence(
+        activity: Any, recordingId: String,
+        resolve: suspend () -> io.github.ioannes78.voica.database.CurrentSummarySegmentSeek?,
+        onRejected: () -> Unit,
+    ): Job? {
+        if (owner !== activity || selected != recordingId) return null
+        val request = ++latestSeek
+        return command(activity, recordingId) { requestEpoch ->
+            val target = slot?.takeIf { it.epoch == requestEpoch && it.recordingId == recordingId }
+            val anchor = if (target != null) resolve() else null
+            if (request != latestSeek || !stillActive(requestEpoch, recordingId)) return@command
+            val snapshot = target?.controller?.snapshot?.value
+            if (anchor == null || snapshot == null || snapshot.recordingId != recordingId ||
+                snapshot.sourceAssetId != anchor.assetId || snapshot.durationSampleCount != anchor.totalSampleCount ||
+                anchor.startSampleIndex !in 0L until anchor.totalSampleCount ||
+                snapshot.state !in setOf(PlaybackState.READY, PlaybackState.PLAYING, PlaybackState.PAUSED, PlaybackState.COMPLETED)) {
+                onRejected()
+                return@command
+            }
+            checkNotNull(target).controller.seekToSample(anchor.startSampleIndex)
+        }
+    }
+
     fun speed(activity: Any, recordingId: String, speed: Float): Job? =
         command(activity, recordingId) { requestEpoch ->
             if (speed in setOf(0.5f, 0.75f, 1.0f, 1.5f, 2.0f)) {

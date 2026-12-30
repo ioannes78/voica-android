@@ -53,6 +53,13 @@ data class RecordingCurrentContentSnapshot(
     val summaryEvidence: List<AiSummaryEvidenceEntity>,
 )
 
+/** Read-only projection of a verified existing transcript segment; never a runtime handle. */
+data class CurrentSummarySegmentSeek(
+    val assetId: String,
+    val totalSampleCount: Long,
+    val startSampleIndex: Long,
+)
+
 data class ContentCompletionDecision(
     val currentId: String?,
     val candidateId: String?,
@@ -368,6 +375,40 @@ class Stage12CContentRepository(
                 entity?.displayText, revision?.revisionPayloadJson, entity?.transcriptionId,
                 summary?.let { aiSummaryDao.loadEvidence(it.summaryId) }.orEmpty())
         }
+
+    /**
+     * Re-resolve the exact current summary at click time. Only original, exact segment evidence
+     * is admitted here; speaker spans and edited anchors require their own verified mapping.
+     */
+    suspend fun resolveCurrentSummarySegmentSeek(
+        recordingId: String, summaryId: String, evidenceId: String,
+    ): CurrentSummarySegmentSeek? = database.withTransaction {
+        if (!database.recordingDao().isRecordingActive(recordingId) ||
+            resolveCurrentAiSummaryId(recordingId) != summaryId) return@withTransaction null
+        val summary = aiSummaryDao.findSummary(summaryId) ?: return@withTransaction null
+        if (summary.recordingId != recordingId || summary.status != AiSummaryStateValue.COMPLETED) return@withTransaction null
+        val sourceId = summary.transcriptionId ?: return@withTransaction null
+        val transcript = transcriptionDao.findTranscription(sourceId) ?: return@withTransaction null
+        if (transcript.recordingId != recordingId || transcript.state != TranscriptionStateValue.COMPLETED ||
+            transcript.canonicalProfileId != "CANONICAL_PCM16_16000_MONO_WAV_V1") return@withTransaction null
+        val evidence = aiSummaryDao.loadEvidence(summaryId).singleOrNull { it.id == evidenceId }
+            ?: return@withTransaction null
+        if (evidence.aiSummaryId != summaryId || evidence.sourceKind != "TRANSCRIPT_SEGMENT" ||
+            evidence.startSampleIndex < 0L || evidence.endSampleIndexExclusive <= evidence.startSampleIndex ||
+            evidence.endSampleIndexExclusive > transcript.totalSampleCount) return@withTransaction null
+        val segment = transcriptionDao.loadSegments(sourceId).singleOrNull { it.id == evidence.sourceId }
+            ?: return@withTransaction null
+        if (segment.transcriptionId != sourceId || segment.startSampleIndex != evidence.startSampleIndex ||
+            segment.endSampleIndexExclusive != evidence.endSampleIndexExclusive) return@withTransaction null
+        val asset = database.recordingDao().findAsset(recordingId, AudioAssetRole.CANONICAL_WAV)
+            ?: return@withTransaction null
+        if (asset.recordingId != recordingId || asset.assetId != transcript.sourceCanonicalAssetId ||
+            asset.integrityState != AudioIntegrityState.VERIFIED || asset.formatValidationState != AudioValidationState.VALID ||
+            asset.sampleRateHz != 16_000 || asset.channelCount != 1 ||
+            !asset.sha256.matches(Regex("[0-9a-fA-F]{64}")) ||
+            !asset.sha256.equals(transcript.sourceCanonicalSha256, ignoreCase = true)) return@withTransaction null
+        CurrentSummarySegmentSeek(asset.assetId, transcript.totalSampleCount, evidence.startSampleIndex)
+    }
 
     suspend fun resolveCurrentTranscriptionId(recordingId: String): String? {
         val selectedId = dao.findContentSelection(recordingId)?.currentTranscriptionId

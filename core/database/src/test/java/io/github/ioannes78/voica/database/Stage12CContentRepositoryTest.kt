@@ -187,6 +187,46 @@ class Stage12CContentRepositoryTest {
         assertNull(repository.loadRecordingCurrentContent(RECORDING_ID))
     }
 
+    @Test
+    fun currentSummarySegmentSeekRequiresExactSourceAssetAndCurrentSummary() = runBlocking {
+        insertRecording()
+        insertCompletedTranscription()
+        insertCompletedSummary()
+        repository.setCurrentAiSummaryVersion(RECORDING_ID, SUMMARY_ID)
+        database.recordingDao().insertAssetIgnore(AudioAssetEntity(
+            assetId = "canonical", recordingId = RECORDING_ID, role = AudioAssetRole.CANONICAL_WAV,
+            relativePath = "fixture.wav", container = "WAV", codec = "PCM", sampleFormat = "PCM_S16LE",
+            sampleRateHz = 16_000, channelCount = 1, sizeBytes = 32_044L,
+            sha256 = "a".repeat(64), integrityState = AudioIntegrityState.VERIFIED,
+            formatValidationState = AudioValidationState.VALID, createdAtMs = 1L, verifiedAtMs = 2L,
+        ))
+        database.transcriptionDao().insertSegment(TranscriptSegmentEntity(
+            id = "segment", transcriptionId = TRANSCRIPTION_ID, segmentIndex = 0,
+            startSampleIndex = 100L, endSampleIndexExclusive = 200L,
+            firstPassRawText = "source", secondPassRawText = null, finalText = "source",
+            detectedLanguage = null, confidence = null,
+        ))
+        val evidence = AiSummaryEvidenceEntity(
+            id = "evidence", aiSummaryId = SUMMARY_ID, summaryItemId = "item", sourceRef = "S00001",
+            sourceKind = "TRANSCRIPT_SEGMENT", sourceId = "segment", startSampleIndex = 100L,
+            endSampleIndexExclusive = 200L, speakerId = null, assignmentQuality = null,
+        )
+        database.aiSummaryDao().insertEvidence(listOf(evidence,
+            evidence.copy(id = "bad-evidence", sourceRef = "S00002", startSampleIndex = 101L),
+            evidence.copy(id = "span-evidence", sourceRef = "S00003", sourceKind = "SPEAKER_SPAN")))
+        assertEquals(CurrentSummarySegmentSeek("canonical", 16_000L, 100L),
+            repository.resolveCurrentSummarySegmentSeek(RECORDING_ID, SUMMARY_ID, "evidence"))
+        assertNull(repository.resolveCurrentSummarySegmentSeek(RECORDING_ID, SUMMARY_ID, "bad-evidence"))
+        assertNull(repository.resolveCurrentSummarySegmentSeek(RECORDING_ID, SUMMARY_ID, "span-evidence"))
+        assertNull(repository.resolveCurrentSummarySegmentSeek("missing", SUMMARY_ID, "evidence"))
+        insertCompletedSummary(SECOND_SUMMARY_ID, 8L, 9L)
+        repository.setCurrentAiSummaryVersion(RECORDING_ID, SECOND_SUMMARY_ID)
+        assertNull(repository.resolveCurrentSummarySegmentSeek(RECORDING_ID, SUMMARY_ID, "evidence"))
+        repository.setCurrentAiSummaryVersion(RECORDING_ID, SUMMARY_ID)
+        database.recordingDao().updateState(RECORDING_ID, RecordingState.DELETING, 11L)
+        assertNull(repository.resolveCurrentSummarySegmentSeek(RECORDING_ID, SUMMARY_ID, "evidence"))
+    }
+
     private suspend fun insertRecording() {
         database.recordingDao().insertRecordingIgnore(
             RecordingEntity(

@@ -30,6 +30,8 @@ internal fun CoreQaRecordingContentPanel(
     recordingId: String,
     foreground: Boolean,
     repository: Stage12CContentRepository,
+    evidenceSeekAvailable: Boolean,
+    onSeekEvidence: (String, String) -> Unit,
 ) {
     // Dispose all loaded text when the foreground recording changes or the activity pauses.
     if (!foreground) return
@@ -62,7 +64,7 @@ internal fun CoreQaRecordingContentPanel(
                         loaded == null -> Text("正在读取本地内容…")
                         loaded.isFailure -> Text("读取内容失败，请刷新。", color = MaterialTheme.colorScheme.error)
                         loaded.getOrNull()?.recordingId != recordingId -> Text("录音不存在或不可用。")
-                        else -> CurrentContent(requireNotNull(loaded.getOrNull()))
+                        else -> CurrentContent(requireNotNull(loaded.getOrNull()), evidenceSeekAvailable, onSeekEvidence)
                     }
                 }
             }
@@ -71,7 +73,8 @@ internal fun CoreQaRecordingContentPanel(
 }
 
 @Composable
-private fun CurrentContent(content: RecordingCurrentContentSnapshot) {
+private fun CurrentContent(content: RecordingCurrentContentSnapshot, evidenceSeekAvailable: Boolean,
+    onSeekEvidence: (String, String) -> Unit) {
     Text("当前转写", style = MaterialTheme.typography.titleSmall,
         modifier = Modifier.padding(top = 12.dp))
     val transcription = content.transcription
@@ -128,7 +131,24 @@ private fun CurrentContent(content: RecordingCurrentContentSnapshot) {
         } else {
             Text(content.summaryDisplayText?.takeIf { it.isNotBlank() } ?: "该总结没有可显示的内容。")
         }
-        Text("原始总结已保存 ${content.summaryEvidence.size} 条证据关联；当前仅只读查看，不提供证据跳转。",
-            style = MaterialTheme.typography.bodySmall)
+        Text("原始总结证据（${content.summaryEvidence.size} 条）", style = MaterialTheme.typography.titleSmall)
+        var evidenceCount by remember(summary) { mutableStateOf(20) }
+        content.summaryEvidence.take(evidenceCount).forEach { evidence ->
+            Text(evidence.sourceRef, style = MaterialTheme.typography.bodySmall)
+            if (evidence.sourceKind == "TRANSCRIPT_SEGMENT") {
+                TextButton(enabled = evidenceSeekAvailable, onClick = { onSeekEvidence(summary.summaryId, evidence.id) }) {
+                    Text("定位原录音")
+                }
+            } else {
+                Text("说话人片段暂不支持精确定位", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (!evidenceSeekAvailable && content.summaryEvidence.isNotEmpty()) {
+            Text("请先播放并加载本录音，然后选择证据。", style = MaterialTheme.typography.bodySmall)
+        }
+        if (evidenceCount < content.summaryEvidence.size) {
+            TextButton(onClick = { evidenceCount += 20 }) { Text("更多证据") }
+        }
+        Text("只定位原始证据；不代表人工修订内容的全部证据。", style = MaterialTheme.typography.bodySmall)
     }
 }

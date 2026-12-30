@@ -270,3 +270,9 @@ C5 实测 HEAD `b0756636756f6d78693316023c923130e71cc0af`：Android PR CI #3358 
 - 复用同一 foreground owner/active job/admission/release/cancel，语音暂存/重新校验/安装使用独立状态与目标 ID，重启后需显式复核完整包；只有本次 verified 或显式重新校验 NO_INTENT 才能提出未确认安装。UNCONFIRMED 返回不等于 READY。无激活、native validation、推理或实际权重读取。
 - R19 仅精确允许三个 guarded speech adapter 方法；增加 denied-entry fixture 测试与 CI XML marker，尚未运行。此受限主机无本地 Kotlin/Python 完整门禁；本提交候选需精确 CI 验证。C5-A CI 尚未全部完成时不得更新分支。
 - 后续需要独立批准真实 speech 包读取、安装范围、受保护 CPU validation/release 设计及每项实际操作；不能将任意模型 ID、文件选择器、fixture 或安装完成当作设备准入。Room17/version97、P6 关闭、P7B NO-GO、历史 Poison 与生产/M4B 隔离保留。
+
+### C5-C：已有结果的安全证据回听（候选）
+
+- 复用原 Room17 当前总结查询和原 foreground playback owner，显式点击时重验当前 summary ID、ACTIVE recording、COMPLETED 原 source transcription、原 TRANSCRIPT_SEGMENT ID/精确区间和 canonical profile、asset ID、SHA-256 元数据、完整性/格式状态。已加载播放器还必须匹配相同 canonical asset ID、总 sample 数及可定位状态。
+- 不自动准备文件、创建播放器或开始播放；当前选择/前台变化或目标不符时拒绝 seek。展示的是原始总结证据，不冒充人工修订证据；SPEAKER_SPAN 暂不支持定位。依赖现有 RoomAudioSourceResolver 加载时文件 SHA；不是点击时重新对音频 bytes 取哈希。
+- 新增现有真实 Room fixture 和 foreground controller 测试以及 XML marker；候选等待 C5-B 完整 CI 后再推进。尚未执行 Kotlin/CI/设备验证。无模型执行/权重/安装/激活、APK 交付或设备操作；不改原 Direct/Long evidence mapper 或冻结契约。

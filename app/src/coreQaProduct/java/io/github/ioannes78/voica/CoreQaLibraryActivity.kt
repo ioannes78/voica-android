@@ -343,6 +343,17 @@ class CoreQaLibraryActivity : ComponentActivity() {
                                 CoreQaRecordingContentPanel(
                                     recordingId = id, foreground = resumed,
                                     repository = library.contentRepository,
+                                    evidenceSeekAvailable = visible.state in setOf(PlaybackState.READY, PlaybackState.PLAYING, PlaybackState.PAUSED, PlaybackState.COMPLETED),
+                                    onSeekEvidence = { summaryId, evidenceId ->
+                                        if (resumed && selectedId == id && !catalogVisible &&
+                                            !vm.hasPendingLocalFileOperation()) {
+                                            player.seekCurrentEvidence(foregroundOwner, id,
+                                                resolve = { library.contentRepository.resolveCurrentSummarySegmentSeek(id, summaryId, evidenceId) },
+                                                onRejected = {
+                                                    Toast.makeText(this@CoreQaLibraryActivity, "证据来源与当前播放不一致，未定位。", Toast.LENGTH_SHORT).show()
+                                                })
+                                        }
+                                    },
                                 )
                             }
                         } else {
