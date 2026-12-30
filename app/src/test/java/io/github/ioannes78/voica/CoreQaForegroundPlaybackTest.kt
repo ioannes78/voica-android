@@ -117,6 +117,43 @@ class CoreQaForegroundPlaybackTest {
         } finally { scope.cancel() }
     }
 
+    @Test fun evidenceSeekRechecksLatestRequestAfterSuspendingRecordingValidation() = runBlocking {
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        try {
+            val engine = FakeController()
+            val finalValidationStarted = CompletableDeferred<Unit>()
+            val finishValidation = CompletableDeferred<Unit>()
+            var holdFinalValidation = false
+            val player = CoreQaForegroundPlayback(scope, { true }, {
+                if (holdFinalValidation) {
+                    holdFinalValidation = false
+                    finalValidationStarted.complete(Unit)
+                    finishValidation.await()
+                }
+                true
+            }) { engine }
+            val owner = Any()
+            val anchor = io.github.ioannes78.voica.database.CurrentCanonicalSegmentSeek("asset-a", 16000L, 100L)
+            player.enter(owner, "a")
+            player.play(owner, "a")!!.join()
+            player.pause(owner, "a")!!.join()
+            val older = player.seekCurrentEvidence(owner, "a", {
+                // The command's initial recording check has finished. Suspend its final check.
+                holdFinalValidation = true
+                anchor
+            }, { fail("valid evidence unexpectedly rejected") })!!
+            finalValidationStarted.await()
+            val newer = player.seekCurrentEvidence(owner, "a", { anchor.copy(startSampleIndex = 200L) },
+                { fail("new evidence unexpectedly rejected") })!!
+            finishValidation.complete(Unit)
+            older.join()
+            newer.join()
+            assertEquals(listOf(200L), engine.seeks)
+            assertEquals(1, engine.playCalls)
+            player.leave(owner)!!.join()
+        } finally { scope.cancel() }
+    }
+
     @Test fun backgroundDuringDelayedPreparationNeverCreatesOrStartsOwner() = runBlocking {
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         try {

@@ -261,7 +261,8 @@ internal class CoreQaForegroundPlayback(
         return command(activity, recordingId) { requestEpoch ->
             val target = slot?.takeIf { it.epoch == requestEpoch && it.recordingId == recordingId }
             val anchor = if (target != null) resolve() else null
-            if (request != latestSeek || !stillActive(requestEpoch, recordingId)) return@command
+            // Recheck the request generation after the final suspension: a newer seek may have arrived during Room validation.
+            if (!stillActive(requestEpoch, recordingId) || request != latestSeek) return@command
             val snapshot = target?.controller?.snapshot?.value
             if (anchor == null || snapshot == null || snapshot.recordingId != recordingId ||
                 snapshot.sourceAssetId != anchor.assetId || snapshot.durationSampleCount != anchor.totalSampleCount ||
