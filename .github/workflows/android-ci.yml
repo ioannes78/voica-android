@@ -363,6 +363,9 @@ jobs:
           speech_entry_case = guarded_install_cases["actualSpeechReadAndInstallAreIndependentlyDenied"]
           assert all(speech_entry_case.find(k) is None for k in ("skipped","failure","error"))
           print("CQ6_SPEECH_PRODUCT_ENTRY realSpeechReadDenied=true realInstallDenied=true nativeExecution=false")
+          gemma_quarantine_case = cpu_cases["realProductGemmaQuarantineReadAndDiscardStayDenied"]
+          assert all(gemma_quarantine_case.find(k) is None for k in ("skipped","failure","error"))
+          print("CQ6_GEMMA_QUARANTINE_GATE realReadDenied=true realDiscardDenied=true realInstallDenied=true nativeExecution=false")
           for report, names in (
               ("core/database/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.database.DiarizationRepositoryTest.xml",
                {"boundDiarizationRejectsChangedSourceAndAssetMismatch", "oneCompletedDiarizationRunCanBackIndependentFastAndHqAlignments"}),

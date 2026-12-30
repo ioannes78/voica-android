@@ -134,3 +134,13 @@ T 不是 V、W、I、A 或设备运行许可。当前 `CoreQaProductCpuAdmission
 5. 后续确认/激活/业务 ASR/Direct/Long 分别重新审核。validation 生命周期证明不能直接推广到业务推理 engine 的 release。P6、P7B、M4B 与 production 隔离不因 T-A/B 决策自动变化。
 
 当前结论：T-A/B 尚未取得明确选择，不提交任何真实 CPU admission、服务 manifest、native 执行或确认写入改动。本节补充原有 D 草案的精确技术决策条件，不新增合成数据测试阶段或伪造实机证据。
+
+## 10. D 隐私与数据隔离源码核查（2026-12-31，非设备测试）
+
+精确 C5-C 源码：CoreQA product manifest 明确移除 INTERNET / ACCESS_NETWORK_STATE / Bluetooth / microphone / notification / foreground-service / job / boot / wake-lock 权限；移除 validator、后台任务、诊断 probe，关闭 MainActivity 与 FileProvider，保留唯一 CoreQA Library launcher。继承 main 的 allowBackup=false、cleartext=false 与 backup/extraction rules；独立 .coreqa package/QA 签名，不推断实际设备 UID 或签名升级。APK verifier 检查 merged permissions 唯一允许 scoped dynamic receiver permission、launcher、组件和固定 catalog metadata；实际新 HEAD CI 仍待验证。不得把源码 absence 或 verifier 当作真实网络观测。
+
+CoreQaLibraryContainer 仅复用 RecordingLibraryRepository、Room、现有 canonical/foreground player、内容 read-only repository，录音根为 application.noBackupFilesDir/recordings；model quarantine/installed roots 为现有私有 noBackupFilesDir，与 QA/M4B/production package 分离。录音导入限制 user-selected 本地 content provider、WAV、64 MiB；模型 provider 范围更窄，local-only picker、只读临时 URI grant，不持久化 URI；provider identity 不证明文件实际 provenance，必须以既有 length/SHA/正规文件校验为准。默认导出目录仅 WENZHI-CoreQA，不允许任意 SAF 导出。RoomAudioSourceResolver 检查原 canonical file SHA；C5-C seek 进一步验证当前记录/原转写/segment/evidence/asset ID 和 loaded duration，不访问模型。
+
+审查发现之前 Gemma 旧隔离入口可在 compile-only product build 被用户确认后读取文件，而 speech 已有明确硬闭锁。为防止未来误交付或操作扩大，本候选将 Gemma 实际读取/暂存和清除分别硬闭锁，仍保留 original transaction、metadata-only review/fixture 和历史隔离。禁用当前 picker/stage/discard 实际入口；真实读取、清除、安装需独立批准后重新审查授权构建。UI 不得用提示文本或按钮状态替代 backend/source hard gate。未在此轮读取、安装、清除任何模型文件。
+
+未来经独立许可的 D2/D5：在确认 exact APK package/signature/version、备份及设备状态后，测试 release-like merged 权限、uid/data path 与旧 .qa/.m4blab/main 数据隔离、禁止外部 intent/自启/job/网络、合规本地文档选择与拒绝来源、导出目录、跨录音与 stale playback binding、异常安全终态；实际网络观察和设备隐私检查不得由源审计或 Cloud Lab observation 替代。仅采集最小脱敏证据，不上传原音频、转写、数据库或权重。

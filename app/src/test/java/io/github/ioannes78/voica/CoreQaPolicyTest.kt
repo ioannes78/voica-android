@@ -27,6 +27,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CoreQaPolicyTest {
+    @Test fun realProductGemmaQuarantineReadAndDiscardStayDenied() {
+        for (id in listOf(CoreQaPolicy.PACKAGE, "io.github.ioannes78.voica", "io.github.ioannes78.voica.qa",
+            "io.github.ioannes78.voica.m4blab")) {
+            assertFalse(CoreQaPolicy.allowsProductGemmaImport(id))
+            assertFalse(CoreQaPolicy.allowsProductGemmaDiscard(id))
+            assertFalse(CoreQaPolicy.allowsProductModelInstallation(id))
+        }
+    }
+
     @Test fun exactIdentityAndDefaultExportIsolation() {
         val id = CoreQaPolicy.PACKAGE
         assertTrue(CoreQaPolicy.isCoreQa(id))

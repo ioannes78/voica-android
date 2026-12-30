@@ -22,6 +22,18 @@ HOST_SYMBOLS = re.compile(
 # One guarded product adapter may compile, but the real installation lock is hard false.
 # No alternate callers, worker, startup, confirmation or runtime admission.
 PRODUCT_INSTALL_ADAPTER = PRODUCT + "java/io/github/ioannes78/voica/CoreQaAndroidModelImport.kt"
+PRODUCT_GEMMA_QUARANTINE_BODY = '''    override fun stage(source: CoreQaModelImportSource, cancellation: CoreQaImportCancellation,
+        progress: (Long, Long) -> Unit): CoreQaQuarantineReceipt {
+        check(CoreQaPolicy.allowsProductGemmaImport(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        cancellation.check()
+        return quarantine.stage({ source.open(cancellation) }, cancellation::check, progress)
+    }
+    override fun discard() {
+        check(CoreQaPolicy.allowsProductGemmaDiscard(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        quarantine.discard()
+    }'''
+PRODUCT_LOCAL_SOURCE_GATE = '''        if (speech) check(CoreQaPolicy.allowsProductSpeechImport(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        else check(CoreQaPolicy.allowsProductGemmaImport(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }'''
 PRODUCT_INSTALL_ADAPTER_BODY = '''    override fun installRetainedGemma(cancellation: CoreQaImportCancellation): CoreQaProductInstallEvidence {
         check(CoreQaPolicy.allowsProductModelInstallation(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
         cancellation.check()
@@ -184,6 +196,11 @@ def validate(sources):
         elif path not in (LOCAL_JOURNAL_FILE, PRODUCT_CONFIRM_FILE):
             assert LOCAL_CONFIRM_JOURNAL.search(text) is None, f"Local confirmation journal outside store: {path}"
         if path == PRODUCT_INSTALL_ADAPTER:
+            assert text.count(PRODUCT_GEMMA_QUARANTINE_BODY) == 1, "Exact guarded Gemma quarantine calls changed"
+            assert text.count("quarantine.stage(") == text.count("quarantine.discard(") == 1, "Extra Gemma quarantine writer"
+            assert text.count("resolver.query(") == text.count("resolver.openFileDescriptor(") == 1, "Extra document provider read"
+            assert text.count(PRODUCT_LOCAL_SOURCE_GATE) == 1, "Exact local provider read gate changed"
+            assert text.index(PRODUCT_LOCAL_SOURCE_GATE) < text.index("val resolver = application.contentResolver"), "Read gate must precede provider access"
             assert text.count(PRODUCT_INSTALL_ADAPTER_BODY) == 1, "Exact guarded installation call changed"
             assert text.count(PRODUCT_SPEECH_ADAPTER_BODY) == 1, "Exact guarded speech installation calls changed"
             assert LOCAL_OWNER_SYMBOLS.search(text.replace(PRODUCT_INSTALL_ADAPTER_BODY, "").replace(PRODUCT_SPEECH_ADAPTER_BODY, "")) is None, "Additional product install reference"
@@ -210,6 +227,9 @@ def validate(sources):
     assert policy.count("fun allowsProductModelInstallation(") == 1
     assert "fun allowsProductSpeechImport(applicationId: String): Boolean = isCoreQa(applicationId) && false" in policy
     assert policy.count("fun allowsProductSpeechImport(") == 1
+    for operation in ("allowsProductGemmaImport", "allowsProductGemmaDiscard"):
+        assert f"fun {operation}(applicationId: String): Boolean = isCoreQa(applicationId) && false" in policy
+        assert policy.count(f"fun {operation}(") == 1
     foreground = sources[MAIN + "CoreQaForegroundModelImport.kt"]
     assert "private val allowInstall: () -> Boolean = { false }" in foreground
     assert "private val allowSpeechImport: () -> Boolean = { false }" in foreground

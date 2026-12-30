@@ -116,6 +116,9 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
             lambda text: text + "\nfun bypass() = installUnconfirmedLocalProduct()",
             lambda text: text.replace("check(CoreQaPolicy.allowsProductSpeechImport(application.packageName))", "check(true)"),
             lambda text: text + "\nfun bypassSpeech() = fromPinnedLocalSpeechManifest()",
+            lambda text: text.replace("check(CoreQaPolicy.allowsProductGemmaImport(application.packageName))", "check(true)"),
+            lambda text: text.replace("check(CoreQaPolicy.allowsProductGemmaDiscard(application.packageName))", "check(true)"),
+            lambda text: text + "\nfun bypassGemma() = quarantine.discard()",
         ):
             mutated = dict(self.sources)
             mutated[boundary.PRODUCT_INSTALL_ADAPTER] = change(mutated[boundary.PRODUCT_INSTALL_ADAPTER])

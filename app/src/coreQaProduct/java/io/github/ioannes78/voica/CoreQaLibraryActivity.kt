@@ -139,7 +139,7 @@ class CoreQaLibraryActivity : ComponentActivity() {
         val uri = result.data?.data
         if (expected && catalogVisible && result.resultCode == Activity.RESULT_OK && uri != null) {
             if (CoreQaPolicy.allowsModelDocument(packageName, uri.scheme, uri.authority) &&
-                (target == null || CoreQaPolicy.allowsProductSpeechImport(packageName))) {
+                (if (target == null) CoreQaPolicy.allowsProductGemmaImport(packageName) else CoreQaPolicy.allowsProductSpeechImport(packageName))) {
                 chosenSpeechModelId = target
                 chosenUri = uri
             } else {
@@ -149,7 +149,7 @@ class CoreQaLibraryActivity : ComponentActivity() {
     }
 
     private fun chooseModel() {
-        if (library.modelImport.state.value.phase != CoreQaModelImportPhase.EMPTY) return
+        if (!CoreQaPolicy.allowsProductGemmaImport(packageName) || library.modelImport.state.value.phase != CoreQaModelImportPhase.EMPTY) return
         launchModelPicker(null)
     }
 
@@ -159,7 +159,8 @@ class CoreQaLibraryActivity : ComponentActivity() {
     }
 
     private fun launchModelPicker(modelId: String?) {
-        if (!resumed || !catalogVisible || pendingPicker || library.modelImport.state.value.busy) return
+        if (!resumed || !catalogVisible || pendingPicker || library.modelImport.state.value.busy ||
+            !(if (modelId == null) CoreQaPolicy.allowsProductGemmaImport(packageName) else CoreQaPolicy.allowsProductSpeechImport(packageName))) return
         chosenUri = null
         chosenSpeechModelId = null
         pendingSpeechModelId = modelId
@@ -179,7 +180,7 @@ class CoreQaLibraryActivity : ComponentActivity() {
     }
 
     private fun confirmModel() {
-        if (!resumed || !catalogVisible || chosenSpeechModelId != null) return
+        if (!resumed || !catalogVisible || chosenSpeechModelId != null || !CoreQaPolicy.allowsProductGemmaImport(packageName)) return
         val uri = chosenUri ?: return
         if (library.modelImport.stage(foregroundOwner, library.modelSource(uri)) != null) {
             chosenUri = null
@@ -299,6 +300,8 @@ class CoreQaLibraryActivity : ComponentActivity() {
                                     if (!vm.hasPendingLocalFileOperation()) confirmModel()
                                     else Toast.makeText(this@CoreQaLibraryActivity, "请先等待录音文件操作结束。", Toast.LENGTH_SHORT).show()
                                 },
+                                gemmaImportAllowed = CoreQaPolicy.allowsProductGemmaImport(packageName),
+                                gemmaDiscardAllowed = CoreQaPolicy.allowsProductGemmaDiscard(packageName),
                                 installationAllowed = CoreQaPolicy.allowsProductModelInstallation(packageName),
                                 onInstall = {
                                     if (resumed && catalogVisible && !vm.hasPendingLocalFileOperation()) {
@@ -307,7 +310,7 @@ class CoreQaLibraryActivity : ComponentActivity() {
                                 },
                                 onCancel = { library.modelImport.cancel(foregroundOwner) },
                                 onRefresh = { if (resumed) library.modelImport.refresh(foregroundOwner) },
-                                onDiscard = { if (resumed) library.modelImport.discard(foregroundOwner) },
+                                onDiscard = { if (resumed && catalogVisible && CoreQaPolicy.allowsProductGemmaDiscard(packageName)) library.modelImport.discard(foregroundOwner) },
                             )
                         } else if (selectedId != null) {
                             Button(onClick = { selectRecording(null) }, modifier = Modifier.padding(16.dp)) {

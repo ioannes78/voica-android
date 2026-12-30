@@ -35,6 +35,8 @@ internal fun CoreQaPinnedModelCatalogPanel(
     foreground: Boolean,
     onChoose: () -> Unit,
     onConfirm: () -> Unit,
+    gemmaImportAllowed: Boolean,
+    gemmaDiscardAllowed: Boolean,
     installationAllowed: Boolean,
     onInstall: () -> Unit,
     onCancel: () -> Unit,
@@ -45,7 +47,7 @@ internal fun CoreQaPinnedModelCatalogPanel(
     var installConfirm by remember { mutableStateOf(false) }
     var speechInstallConfirm by remember { mutableStateOf<String?>(null) }
     val phase = importState.phase
-    val canDiscard = foreground && importState.speechModelId == null && phase in setOf(
+    val canDiscard = foreground && gemmaDiscardAllowed && importState.speechModelId == null && phase in setOf(
         CoreQaModelImportPhase.QUARANTINED, CoreQaModelImportPhase.UNTRUSTED,
     )
     val canInstall = foreground && importState.speechModelId == null && installationAllowed && phase in setOf(
@@ -147,7 +149,7 @@ internal fun CoreQaPinnedModelCatalogPanel(
         }
         Text(status, modifier = Modifier.padding(vertical = 8.dp))
         importState.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        if (phase == CoreQaModelImportPhase.EMPTY && loaded?.isSuccess == true) {
+        if (gemmaImportAllowed && phase == CoreQaModelImportPhase.EMPTY && loaded?.isSuccess == true) {
             Button(onClick = onChoose, enabled = foreground) {
                 Text(if (hasSelection) "重新选择 Gemma 文件" else "选择本地 Gemma 文件")
             }
@@ -156,6 +158,7 @@ internal fun CoreQaPinnedModelCatalogPanel(
                 Button(onClick = onConfirm, enabled = foreground) { Text("确认隔离暂存") }
             }
         }
+        if (!gemmaImportAllowed) Text("Gemma 实际文件读取与隔离暂存尚未授权。", style = MaterialTheme.typography.bodySmall)
         if (phase in setOf(CoreQaModelImportPhase.COPYING, CoreQaModelImportPhase.VERIFYING,
                 CoreQaModelImportPhase.CANCELLING, CoreQaModelImportPhase.INSTALLING,
                 CoreQaModelImportPhase.SPEECH_IMPORTING, CoreQaModelImportPhase.SPEECH_REVIEWING, CoreQaModelImportPhase.SPEECH_INSTALLING)) {

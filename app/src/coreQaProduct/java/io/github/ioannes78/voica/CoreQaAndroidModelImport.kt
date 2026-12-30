@@ -27,9 +27,15 @@ internal class CoreQaAndroidModelImportBackend(private val application: Applicat
 
     override fun inspect() = quarantine.inspect()
     override fun stage(source: CoreQaModelImportSource, cancellation: CoreQaImportCancellation,
-        progress: (Long, Long) -> Unit): CoreQaQuarantineReceipt =
-        quarantine.stage({ source.open(cancellation) }, cancellation::check, progress)
-    override fun discard() = quarantine.discard()
+        progress: (Long, Long) -> Unit): CoreQaQuarantineReceipt {
+        check(CoreQaPolicy.allowsProductGemmaImport(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        cancellation.check()
+        return quarantine.stage({ source.open(cancellation) }, cancellation::check, progress)
+    }
+    override fun discard() {
+        check(CoreQaPolicy.allowsProductGemmaDiscard(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        quarantine.discard()
+    }
 
     override fun hasLocalInstallState(): Boolean {
         val root = application.noBackupFilesDir.toPath()
@@ -110,6 +116,7 @@ internal class CoreQaAndroidLocalModelSource private constructor(
 
     override fun open(cancellation: CoreQaImportCancellation): InputStream {
         if (speech) check(CoreQaPolicy.allowsProductSpeechImport(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        else check(CoreQaPolicy.allowsProductGemmaImport(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
         check(used.compareAndSet(false, true)) { "CoreQA source already consumed" }
         cancellation.check()
         check(CoreQaPolicy.allowsModelDocument(application.packageName, uri.scheme, uri.authority) &&
