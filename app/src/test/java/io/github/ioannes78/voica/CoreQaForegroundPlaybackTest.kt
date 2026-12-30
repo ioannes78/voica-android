@@ -98,7 +98,7 @@ class CoreQaForegroundPlaybackTest {
             var rejected = 0
             val player = CoreQaForegroundPlayback(scope, { true }, { true }) { created++; engine }
             val owner = Any()
-            val anchor = io.github.ioannes78.voica.database.CurrentSummarySegmentSeek("asset-a", 16000L, 100L)
+            val anchor = io.github.ioannes78.voica.database.CurrentCanonicalSegmentSeek("asset-a", 16000L, 100L)
             player.enter(owner, "a")
             player.seekCurrentEvidence(owner, "a", { anchor }, { rejected++ })!!.join()
             assertEquals(0, created)

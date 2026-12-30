@@ -32,6 +32,7 @@ internal fun CoreQaRecordingContentPanel(
     repository: Stage12CContentRepository,
     evidenceSeekAvailable: Boolean,
     onSeekEvidence: (String, String) -> Unit,
+    onSeekTranscript: (String, String) -> Unit,
 ) {
     // Dispose all loaded text when the foreground recording changes or the activity pauses.
     if (!foreground) return
@@ -64,7 +65,7 @@ internal fun CoreQaRecordingContentPanel(
                         loaded == null -> Text("正在读取本地内容…")
                         loaded.isFailure -> Text("读取内容失败，请刷新。", color = MaterialTheme.colorScheme.error)
                         loaded.getOrNull()?.recordingId != recordingId -> Text("录音不存在或不可用。")
-                        else -> CurrentContent(requireNotNull(loaded.getOrNull()), evidenceSeekAvailable, onSeekEvidence)
+                        else -> CurrentContent(requireNotNull(loaded.getOrNull()), evidenceSeekAvailable, onSeekEvidence, onSeekTranscript)
                     }
                 }
             }
@@ -74,7 +75,7 @@ internal fun CoreQaRecordingContentPanel(
 
 @Composable
 private fun CurrentContent(content: RecordingCurrentContentSnapshot, evidenceSeekAvailable: Boolean,
-    onSeekEvidence: (String, String) -> Unit) {
+    onSeekEvidence: (String, String) -> Unit, onSeekTranscript: (String, String) -> Unit) {
     Text("当前转写", style = MaterialTheme.typography.titleSmall,
         modifier = Modifier.padding(top = 12.dp))
     val transcription = content.transcription
@@ -90,8 +91,12 @@ private fun CurrentContent(content: RecordingCurrentContentSnapshot, evidenceSee
             if (start != null && start >= 0L && content.canonicalProfileId == "CANONICAL_PCM16_16000_MONO_WAV_V1") {
                 val seconds = start / 16_000L
                 val time = "%d:%02d".format(java.util.Locale.ROOT, seconds / 60, seconds % 60)
-                Text(if (paragraph.timingQuality == TranscriptRevisionTimingQualityValue.EXACT) time else "约 $time",
-                    style = MaterialTheme.typography.labelSmall)
+                if (transcription.revisionId == null && paragraph.timingQuality == TranscriptRevisionTimingQualityValue.EXACT && evidenceSeekAvailable) {
+                    TextButton(onClick = { onSeekTranscript(transcription.transcriptionId, paragraph.stableId) }) { Text(time) }
+                } else {
+                    Text(if (paragraph.timingQuality == TranscriptRevisionTimingQualityValue.EXACT) time else "约 $time",
+                        style = MaterialTheme.typography.labelSmall)
+                }
             }
             Text(paragraph.text, modifier = Modifier.padding(bottom = 8.dp))
         }
@@ -134,7 +139,12 @@ private fun CurrentContent(content: RecordingCurrentContentSnapshot, evidenceSee
         Text("原始总结证据（${content.summaryEvidence.size} 条）", style = MaterialTheme.typography.titleSmall)
         var evidenceCount by remember(summary) { mutableStateOf(20) }
         content.summaryEvidence.take(evidenceCount).forEach { evidence ->
-            Text(evidence.sourceRef, style = MaterialTheme.typography.bodySmall)
+            val coordinate = evidence.startSampleIndex.takeIf { it >= 0L }?.let {
+                val seconds = it / 16_000L
+                "%d:%02d".format(java.util.Locale.ROOT, seconds / 60, seconds % 60)
+            }
+            Text(evidence.sourceRef + (coordinate?.let { " · $it（待复核）" } ?: ""),
+                style = MaterialTheme.typography.bodySmall)
             if (evidence.sourceKind == "TRANSCRIPT_SEGMENT") {
                 TextButton(enabled = evidenceSeekAvailable, onClick = { onSeekEvidence(summary.summaryId, evidence.id) }) {
                     Text("定位原录音")

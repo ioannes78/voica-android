@@ -214,8 +214,25 @@ class Stage12CContentRepositoryTest {
         database.aiSummaryDao().insertEvidence(listOf(evidence,
             evidence.copy(id = "bad-evidence", sourceRef = "S00002", startSampleIndex = 101L),
             evidence.copy(id = "span-evidence", sourceRef = "S00003", sourceKind = "SPEAKER_SPAN")))
-        assertEquals(CurrentSummarySegmentSeek("canonical", 16_000L, 100L),
+        assertEquals(CurrentCanonicalSegmentSeek("canonical", 16_000L, 100L),
             repository.resolveCurrentSummarySegmentSeek(RECORDING_ID, SUMMARY_ID, "evidence"))
+        assertEquals(CurrentCanonicalSegmentSeek("canonical", 16_000L, 100L),
+            repository.resolveCurrentTranscriptSegmentSeek(RECORDING_ID, TRANSCRIPTION_ID, "segment"))
+        assertNull(repository.resolveCurrentTranscriptSegmentSeek(RECORDING_ID, TRANSCRIPTION_ID, "other"))
+        val revisionId = repository.createTranscriptionRevision(
+            transcriptionId = TRANSCRIPTION_ID,
+            paragraphs = listOf(TranscriptionRevisionParagraphDraft(
+                text = "人工修订", sourceAnchorRefsJson = "[\"SEGMENT:segment\"]",
+                anchorStartSampleIndex = 100L, anchorEndSampleIndexExclusive = 200L,
+                timingQuality = TranscriptRevisionTimingQualityValue.ANCHORED,
+                isUserModified = true,
+            )),
+        )
+        assertEquals(revisionId, repository.resolveEffectiveTranscription(RECORDING_ID)?.revisionId)
+        assertNull(repository.resolveCurrentTranscriptSegmentSeek(RECORDING_ID, TRANSCRIPTION_ID, "segment"))
+        repository.setCurrentTranscriptionRevision(TRANSCRIPTION_ID, null)
+        assertEquals(CurrentCanonicalSegmentSeek("canonical", 16_000L, 100L),
+            repository.resolveCurrentTranscriptSegmentSeek(RECORDING_ID, TRANSCRIPTION_ID, "segment"))
         assertNull(repository.resolveCurrentSummarySegmentSeek(RECORDING_ID, SUMMARY_ID, "bad-evidence"))
         assertNull(repository.resolveCurrentSummarySegmentSeek(RECORDING_ID, SUMMARY_ID, "span-evidence"))
         assertNull(repository.resolveCurrentSummarySegmentSeek("missing", SUMMARY_ID, "evidence"))

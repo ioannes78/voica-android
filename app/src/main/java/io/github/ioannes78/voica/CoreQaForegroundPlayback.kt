@@ -253,7 +253,7 @@ internal class CoreQaForegroundPlayback(
     /** Explicit evidence seek only on an already-loaded exact canonical asset. No prepare/play. */
     fun seekCurrentEvidence(
         activity: Any, recordingId: String,
-        resolve: suspend () -> io.github.ioannes78.voica.database.CurrentSummarySegmentSeek?,
+        resolve: suspend () -> io.github.ioannes78.voica.database.CurrentCanonicalSegmentSeek?,
         onRejected: () -> Unit,
     ): Job? {
         if (owner !== activity || selected != recordingId) return null

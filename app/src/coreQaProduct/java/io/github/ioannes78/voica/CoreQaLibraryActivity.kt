@@ -344,6 +344,16 @@ class CoreQaLibraryActivity : ComponentActivity() {
                                     recordingId = id, foreground = resumed,
                                     repository = library.contentRepository,
                                     evidenceSeekAvailable = visible.state in setOf(PlaybackState.READY, PlaybackState.PLAYING, PlaybackState.PAUSED, PlaybackState.COMPLETED),
+                                    onSeekTranscript = { transcriptionId, segmentId ->
+                                        if (resumed && selectedId == id && !catalogVisible &&
+                                            !vm.hasPendingLocalFileOperation()) {
+                                            player.seekCurrentEvidence(foregroundOwner, id,
+                                                resolve = { library.contentRepository.resolveCurrentTranscriptSegmentSeek(id, transcriptionId, segmentId) },
+                                                onRejected = {
+                                                    Toast.makeText(this@CoreQaLibraryActivity, "转写来源与当前播放不一致，未定位。", Toast.LENGTH_SHORT).show()
+                                                })
+                                        }
+                                    },
                                     onSeekEvidence = { summaryId, evidenceId ->
                                         if (resumed && selectedId == id && !catalogVisible &&
                                             !vm.hasPendingLocalFileOperation()) {

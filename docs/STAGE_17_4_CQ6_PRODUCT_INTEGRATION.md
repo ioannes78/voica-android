@@ -278,3 +278,5 @@ C5 实测 HEAD `b0756636756f6d78693316023c923130e71cc0af`：Android PR CI #3358 
 - 新增现有真实 Room fixture 和 foreground controller 测试以及 XML marker；候选等待 C5-B 完整 CI 后再推进。尚未执行 Kotlin/CI/设备验证。无模型执行/权重/安装/激活、APK 交付或设备操作；不改原 Direct/Long evidence mapper 或冻结契约。
 
 C5-A 实测 HEAD `5aee2147b43c1b161d4f48855acf77b40e64e963`：Android PR CI #3359 / 52767125157 / Fast PR Gate 163322240361 SUCCESS，实际 `CQ6_PRODUCT_INSTALL_ENTRY compiledGuardedAdapter=true realInstallDenied=true installStatePreserved=true nativeExecution=false`；Quality #547 / 52767125210 SUCCESS；Cloud #192 / 52767125130 SUCCESS；Production #1960 与三个 handoff gates SKIPPED。Quality 历史自动诊断 APK artifact 存在，Fast 不保留 artifact；未下载、交付、安装或执行诊断产物。C5-B 已推广到分支，独立 CI 待完成。详见 D 准入草案第 8 节。
+
+C5-C 同候选延伸：当前原始转写段落的时间标签也可显式定位，当前转写 selection 必须 exact、未应用人工修订、原 segment ID/区间必须匹配；与 summary evidence 共用 canonical asset/sha/profile 检查和原 foreground playback owner。拒绝失效版本、人工修订、未加载/不匹配音频，不创建或自动播放。证据坐标显示为待复核，只有点击的读事务和实际播放器条件满足才 seek。此增量与 C5-C 一并验收而非新增重复 CI 阶段；实际编译、QA、设备结果尚无。
