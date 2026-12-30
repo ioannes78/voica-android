@@ -29,15 +29,32 @@ internal fun CoreQaPinnedModelCatalogPanel(
     foreground: Boolean,
     onChoose: () -> Unit,
     onConfirm: () -> Unit,
+    installationAllowed: Boolean,
+    onInstall: () -> Unit,
     onCancel: () -> Unit,
     onRefresh: () -> Unit,
     onDiscard: () -> Unit,
 ) {
     var discardConfirm by remember { mutableStateOf(false) }
+    var installConfirm by remember { mutableStateOf(false) }
     val phase = importState.phase
     val canDiscard = foreground && phase in setOf(
         CoreQaModelImportPhase.QUARANTINED, CoreQaModelImportPhase.UNTRUSTED,
     )
+    val canInstall = foreground && installationAllowed && phase in setOf(
+        CoreQaModelImportPhase.QUARANTINED, CoreQaModelImportPhase.UNTRUSTED,
+    )
+    if (installConfirm && canInstall) {
+        AlertDialog(
+            onDismissRequest = { installConfirm = false },
+            title = { Text("安装未确认的 Gemma 模型？") },
+            text = { Text("重新校验原始暂存文件，保留源；安装后不会启用、验证运行时或启动推理。") },
+            confirmButton = {
+                TextButton(onClick = { installConfirm = false; onInstall() }) { Text("确认安装") }
+            },
+            dismissButton = { TextButton(onClick = { installConfirm = false }) { Text("取消") } },
+        )
+    }
     if (discardConfirm && canDiscard) {
         AlertDialog(
             onDismissRequest = { discardConfirm = false },
@@ -101,6 +118,9 @@ internal fun CoreQaPinnedModelCatalogPanel(
             CoreQaModelImportPhase.UNTRUSTED -> "存在未受信任的隔离文件"
             CoreQaModelImportPhase.UNSAFE -> "隔离状态不安全或无法确认"
             CoreQaModelImportPhase.DISCARDING -> "正在清除隔离文件…"
+            CoreQaModelImportPhase.INSTALLING -> "正在重新校验并安装（不启用）…"
+            CoreQaModelImportPhase.INSTALLED_UNCONFIRMED -> "已安装但未确认、未启用"
+            CoreQaModelImportPhase.INSTALL_REVIEW_REQUIRED -> "安装状态待复核；保留源和日志"
         }
         Text(status, modifier = Modifier.padding(vertical = 8.dp))
         importState.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -114,11 +134,12 @@ internal fun CoreQaPinnedModelCatalogPanel(
             }
         }
         if (phase in setOf(CoreQaModelImportPhase.COPYING, CoreQaModelImportPhase.VERIFYING,
-                CoreQaModelImportPhase.CANCELLING)) {
+                CoreQaModelImportPhase.CANCELLING, CoreQaModelImportPhase.INSTALLING)) {
             Button(onClick = onCancel, enabled = foreground && phase != CoreQaModelImportPhase.CANCELLING) {
-                Text("取消暂存")
+                Text("取消操作")
             }
         }
+        if (canInstall && loaded?.isSuccess == true) Button(onClick = { installConfirm = true }) { Text("安装未确认模型") }
         if (canDiscard) Button(onClick = { discardConfirm = true }) { Text("清除隔离文件") }
         if (!importState.busy) TextButton(onClick = onRefresh, enabled = foreground) {
             Text("重新检查隔离状态")

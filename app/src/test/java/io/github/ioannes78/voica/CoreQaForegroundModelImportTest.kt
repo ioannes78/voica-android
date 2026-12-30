@@ -17,6 +17,8 @@ class CoreQaForegroundModelImportTest {
     private class FakeBackend : CoreQaModelImportBackend {
         @Volatile var presence = CoreQaQuarantinePresence.ABSENT
         val opens = AtomicInteger()
+        val installs = AtomicInteger()
+        @Volatile var installStatePresent = false
         var gate: (() -> Unit)? = null
         var ignoreCancellation = false
         override fun inspect() = presence
@@ -33,6 +35,11 @@ class CoreQaForegroundModelImportTest {
             return CoreQaQuarantineReceipt(1, "synthetic")
         }
         override fun discard() { presence = CoreQaQuarantinePresence.ABSENT }
+        override fun hasLocalInstallState() = installStatePresent
+        override fun installRetainedGemma(cancellation: CoreQaImportCancellation): CoreQaProductInstallEvidence {
+            installs.incrementAndGet()
+            error("test must never reach installation")
+        }
     }
     private val source = CoreQaModelImportSource { ByteArrayInputStream(byteArrayOf(1)) }
 
@@ -108,6 +115,29 @@ class CoreQaForegroundModelImportTest {
             assertNull(controller.stage(owner, source))
             withTimeout(5000) { controller.refresh(owner)!!.join() }
             assertEquals(CoreQaModelImportPhase.EMPTY, controller.state.value.phase)
+        } finally { scope.cancel() }
+    }
+
+    @Test fun realInstallGateDeniedAndExistingInstallStatePreserved() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val backend = FakeBackend().apply { presence = CoreQaQuarantinePresence.UNTRUSTED_BYTES_PRESENT }
+        val owner = Any()
+        val controller = CoreQaForegroundModelImport(scope, { backend }, { true },
+            allowInstall = { CoreQaPolicy.allowsProductModelInstallation(CoreQaPolicy.PACKAGE) })
+        try {
+            assertFalse(CoreQaPolicy.allowsProductModelInstallation(CoreQaPolicy.PACKAGE))
+            withTimeout(5000) { controller.enter(owner)!!.join() }
+            assertEquals(CoreQaModelImportPhase.UNTRUSTED, controller.state.value.phase)
+            assertNull(controller.install(owner))
+            assertEquals(0, backend.installs.get())
+            backend.installStatePresent = true
+            withTimeout(5000) { controller.refresh(owner)!!.join() }
+            assertEquals(CoreQaModelImportPhase.INSTALL_REVIEW_REQUIRED, controller.state.value.phase)
+            assertNull(controller.install(owner))
+            assertNull(controller.discard(owner))
+            assertNull(controller.stage(owner, source))
+            assertEquals(0, backend.installs.get())
+            assertEquals(CoreQaQuarantinePresence.UNTRUSTED_BYTES_PRESENT, backend.presence)
         } finally { scope.cancel() }
     }
 

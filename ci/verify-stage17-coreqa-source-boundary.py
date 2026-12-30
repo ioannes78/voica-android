@@ -19,7 +19,18 @@ HOST_SYMBOLS = re.compile(
     r"forSyntheticRecoveryFixture|beginSyntheticRetry|copySyntheticRetry|"
     r"releaseSyntheticStaging|promoteSyntheticStaging|exerciseSyntheticCpuLifecycle)\b"
 )
-# Product data-only owner is not reachable from application or workers yet.
+# One guarded product adapter may compile, but the real installation lock is hard false.
+# No alternate callers, worker, startup, confirmation or runtime admission.
+PRODUCT_INSTALL_ADAPTER = PRODUCT + "java/io/github/ioannes78/voica/CoreQaAndroidModelImport.kt"
+PRODUCT_INSTALL_ADAPTER_BODY = '''    override fun installRetainedGemma(cancellation: CoreQaImportCancellation): CoreQaProductInstallEvidence {
+        check(CoreQaPolicy.allowsProductModelInstallation(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        cancellation.check()
+        val transaction = CoreQaProductInstallTransaction.fromPinnedLocalProductManifest(
+            application.packageName, application.noBackupFilesDir,
+            application.assets.open(CoreQaPinnedModelCatalog.ASSET_NAME),
+        )
+        return transaction.installUnconfirmedLocalProduct(cancellation::check)
+    }'''
 LOCAL_OWNER = MAIN + "CoreQaProductInstallTransaction.kt"
 LOCAL_OWNER_SYMBOLS = re.compile(r"\b(?:CoreQaProductInstallTransaction|installUnconfirmedLocalProduct|inspectUnconfirmedLocalProduct|fromPinnedLocalProductManifest|forLocalProductTestFixture|fromPinnedLocalSpeechManifest|forLocalSpeechProductTestFixture|importLocalSpeechPackage|installUnconfirmedLocalSpeechPackage|inspectUnconfirmedLocalSpeechPackage)\b")
 LOCAL_OWNER_HELPERS = {
@@ -96,6 +107,7 @@ def validate(sources):
     assert LOCAL_STAGE_FILES <= sources.keys(), "Missing scoped local storage implementation"
     assert LOCAL_JOURNAL_FILE in sources, "Missing strict local journal implementation"
     assert LOCAL_OWNER in sources, "Missing scoped local product owner"
+    assert PRODUCT_INSTALL_ADAPTER in sources, "Missing guarded installation adapter"
     assert PRODUCT_CPU_FILE in sources, "Missing product CPU policy"
     assert FILE_PIPELINE_RUNNER in sources and FILE_PIPELINE_COORDINATOR in sources, "Missing shared file transcription runner"
     assert PRODUCT_SUMMARY_PREP in sources, "Missing scoped summary runtime preparation"
@@ -144,7 +156,10 @@ def validate(sources):
             assert not re.search(r"\badvanceLocalProductConfirmationJournal\b", text), "Read-only confirmation access must not write confirmation journal"
         elif path not in (LOCAL_JOURNAL_FILE, PRODUCT_CONFIRM_FILE):
             assert LOCAL_CONFIRM_JOURNAL.search(text) is None, f"Local confirmation journal outside store: {path}"
-        if path != LOCAL_OWNER:
+        if path == PRODUCT_INSTALL_ADAPTER:
+            assert text.count(PRODUCT_INSTALL_ADAPTER_BODY) == 1, "Exact guarded installation call changed"
+            assert LOCAL_OWNER_SYMBOLS.search(text.replace(PRODUCT_INSTALL_ADAPTER_BODY, "")) is None, "Additional product install reference"
+        elif path != LOCAL_OWNER:
             assert LOCAL_OWNER_SYMBOLS.search(text) is None, f"Local install owner outside reviewed scope: {path}"
         for symbol, implementation in LOCAL_OWNER_HELPERS.items():
             if path not in (LOCAL_OWNER, implementation) and not (path in (PRODUCT_CPU_FILE, PRODUCT_CONFIRM_FILE, PRODUCT_FILE_PREP) and symbol == "readProductInstallSnapshots"):
@@ -163,6 +178,11 @@ def validate(sources):
             match = PRODUCT_FORBIDDEN.search(text)
             assert match is None, f"CoreQA product direct owner/permission entry: {path}: {match.group(0) if match else ''}"
     policy = sources[MAIN + "CoreQaPolicy.kt"]
+    assert "fun allowsProductModelInstallation(applicationId: String): Boolean = isCoreQa(applicationId) && false" in policy, "Actual installation lock must remain false"
+    assert policy.count("fun allowsProductModelInstallation(") == 1
+    foreground = sources[MAIN + "CoreQaForegroundModelImport.kt"]
+    assert "private val allowInstall: () -> Boolean = { false }" in foreground
+    assert "check(allowInstall() && !current.hasLocalInstallState())" in foreground
     for name in POLICY_DENIALS:
         assert re.search(r"fun\s+" + name + r"\(applicationId:\s*String\):\s*Boolean\s*=\s*!isCoreQa\(applicationId\)", policy), name
     runtime = sources[MAIN + "AppLocalLlmRuntime.kt"]

@@ -54,3 +54,27 @@
 
 - LiteRtLmModelCandidateValidator.observeCpuCandidateValidation 仅报告 conversation initialization / EXPLICIT_CPU / CLOSE_CALLS_RETURNED；SherpaModelCandidateValidator 同类 observation。现有 CpuCandidateValidationObservation.confirmsNativeRelease及 authorizesConfirmation 恒 false；A4 review 按 exact identity、runtime、coverage/backend 检查，但不授予释放。不得修改 observation 使其自证授权。
 - LiteRtLocalLlmRuntime.generate 既有 phase callback 包含 NATIVE_CANCEL_TERMINAL_RECEIVED、CONVERSATION_CLOSED、ENGINE_CLOSED、RELEASE_UNCONFIRMED；LocalLlmRuntimeCoordinator 已有 process-local sticky Poison，AppLocalLlmRuntime.generate 仍有 CoreQA deny。将来若审查可信 release receipt，须同时考虑同一次 attempt 的阶段、CPU identity、取消 terminal、资源生命周期及异常接管；绝不能使用全局 IDLE、普通 close 或旧历史观察替代。当前未修改这些 frozen/native 边界，也未打开 M4B/IPC。
+
+## 6. 后续受限安装入口候选
+
+C5-A 候选将原 CoreQaForegroundModelImport 接到既有 Gemma 未确认安装事务，但双层硬闭锁恒 false，源码门禁仅允许一个精确 conditional adapter body。已存在安装 roots 时只显示待复核，不清除、写入、重试或启用。这个改动改善代码 wiring，不是正式安装授权或 native release 证明；上文 A/CPU/ASR/LLM 真正执行缺口仍未闭合，不能据此发放 P1/P6、APK 或设备许可。候选精确 CI 尚未执行。
+
+## 7. CPU 正式验证与释放的技术决策门禁（独立评审前不接线）
+
+精确源码审查（C5 HEAD）：
+
+- `IsolatedModelValidation.kt` 的 AndroidIsolatedModelCandidateValidator 首先被 CoreQaPolicy 拒绝；生产原路径的 resultFile VALIDATED 可在 service 仍活跃时返回，finally unbindService 并删除消息文件。因此结果文件、onServiceDisconnected、unbindService、普通 validator.close 不等价于该次 native 进程终止和可靠释放。
+- `app/src/main/AndroidManifest.xml` 原有非导出 `:model_validator` 服务；`app/src/coreQaProduct/AndroidManifest.xml` 明确 tools:node="remove"。绝不能通过取消现有 deny、直接恢复该服务、继承完整生产 manifest、启动新 native 进程或借 M4B IPC 来绕过审批。
+- CoreQaProtectedModelUse 严格区分 VERIFIED_UNCONFIRMED 与 VERIFIED_READY，只在 READY / VERIFIED_BUILTIN 形成私有 ActiveModel 绑定；没有向 UI 提供模型路径。A4 的保护 scope 持有 storage / model-use lease；其 complete(releaseConfirmed) 现有 boolean 本身不是证据。CPU validation 的 observation.confirmsNativeRelease恒 false。
+
+**待单独技术评审的候选方案**（只给出设计，未实现/运行、无新增授权）：
+
+1. 首选评审原有独立 validator 进程的受限复用方案：专用 exact-package/explicit single operation；同次任务、model ID/version/revision/digest/journal CAS/CPU 资源及实际 validation result 的绑定；父进程在整个尝试至可信终止证据之前持有原 protected lease；只有与同次 attempt 绑定的可靠进程终止证据才能允许 release，未知情况保留保护并拒绝新 owner。禁止仅凭 result file、服务断开或 close 返回；具体 Android 机制须技术复核和独立授权真机验证。需明确审核现有 manifest 的最小服务修改及是否触及历史 IPC 禁令；不得复用 M4B admission/IPC/Poison 清理。
+2. 若不允许恢复该 scoped service，必须先获得既有 native runtime 的可验证生命周期契约（同次 attempt 的初始化、取消、terminal、关闭及可靠释放证据），不可自定义 boolean 或推断 IDLE；如需更改冻结 native 合约，先取得独立技术批准。无可靠证据时维持 deny 和 sticky uncertainty，不把未确认模型标成 READY。
+3. 业务 ASR/Direct/Long 的实际 protected scope-to-existing-provider 还需独立评审 release contract，不能把 validator 终止证据推广为业务 native release。维持单一运行时、现有 pipeline/Room、frozen Direct/Long。任何真实验证/推理、activation、APK 和设备操作必须分别批准。
+
+语音正式产品入口后续应复用同一 foreground owner：选择 fixed catalog 语音 modelId → 本地提供者 regular file/精确 package 长度 → 原 speech cache part 的 SHA/完整读取 → 单独安装事务（保留 cache 源）→ UNCONFIRMED。Gemma 原 quarantine 机制不变。多模型稳定状态需依原 journal 逐项核验、禁止覆盖/清除历史。真实 speech import/安装仍独立闭锁，不能因本地文件选择或已有 package 直接激活。
+
+本节不是正式 P1/P6 通过或新的原生 contract 授权。
+
+C5 实测 HEAD `b0756636756f6d78693316023c923130e71cc0af`：Android PR CI #3358 / 52763651250 / Fast PR Gate 163310459766 SUCCESS，实际日志 `CQ6_CURRENT_CONTENT_READ selectedVersions=true exactRevision=true inactiveDenied=true nativeExecution=false`、C4 marker、R19 lexical 与 R8 compile-only/no-publish/device。Quality #546 / 52763651146 SUCCESS；Cloud #191 / 52763651176 SUCCESS；Production #1959 与三个 handoff gates SKIPPED。非真机或实际推理证据。

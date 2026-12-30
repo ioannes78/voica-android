@@ -88,6 +88,7 @@ internal class CoreQaLibraryContainer(private val application: Application) {
         admitStage = { owner ->
             withContext(Dispatchers.Main.immediate) { playback.releaseForModelImport(owner) }
         },
+        allowInstall = { CoreQaPolicy.allowsProductModelInstallation(application.packageName) },
     )
     fun modelSource(uri: Uri) = CoreQaAndroidLocalModelSource(application, uri, modelImportScope)
 
@@ -256,6 +257,12 @@ class CoreQaLibraryActivity : ComponentActivity() {
                                 onChoose = ::chooseModel, onConfirm = {
                                     if (!vm.hasPendingLocalFileOperation()) confirmModel()
                                     else Toast.makeText(this@CoreQaLibraryActivity, "请先等待录音文件操作结束。", Toast.LENGTH_SHORT).show()
+                                },
+                                installationAllowed = CoreQaPolicy.allowsProductModelInstallation(packageName),
+                                onInstall = {
+                                    if (resumed && catalogVisible && !vm.hasPendingLocalFileOperation()) {
+                                        library.modelImport.install(foregroundOwner)
+                                    }
                                 },
                                 onCancel = { library.modelImport.cancel(foregroundOwner) },
                                 onRefresh = { if (resumed) library.modelImport.refresh(foregroundOwner) },

@@ -17,7 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /** No provider open, URI persistence, download, extraction or native runtime until a deliberate stage action. */
-internal class CoreQaAndroidModelImportBackend(application: Application) : CoreQaModelImportBackend {
+internal class CoreQaAndroidModelImportBackend(private val application: Application) : CoreQaModelImportBackend {
     private val catalog = CoreQaPinnedModelCatalog.read(
         application.assets.open(CoreQaPinnedModelCatalog.ASSET_NAME),
     )
@@ -30,6 +30,22 @@ internal class CoreQaAndroidModelImportBackend(application: Application) : CoreQ
         progress: (Long, Long) -> Unit): CoreQaQuarantineReceipt =
         quarantine.stage({ source.open(cancellation) }, cancellation::check, progress)
     override fun discard() = quarantine.discard()
+
+    override fun hasLocalInstallState(): Boolean {
+        val root = application.noBackupFilesDir.toPath()
+        return !java.nio.file.Files.notExists(root.resolve("model-install-journal"), java.nio.file.LinkOption.NOFOLLOW_LINKS) ||
+            !java.nio.file.Files.notExists(root.resolve("models"), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    }
+
+    override fun installRetainedGemma(cancellation: CoreQaImportCancellation): CoreQaProductInstallEvidence {
+        check(CoreQaPolicy.allowsProductModelInstallation(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        cancellation.check()
+        val transaction = CoreQaProductInstallTransaction.fromPinnedLocalProductManifest(
+            application.packageName, application.noBackupFilesDir,
+            application.assets.open(CoreQaPinnedModelCatalog.ASSET_NAME),
+        )
+        return transaction.installUnconfirmedLocalProduct(cancellation::check)
+    }
 }
 
 /**

@@ -348,6 +348,10 @@ jobs:
           current_content_case = current_content_cases["currentContentReadUsesSelectedVersionsAndDoesNotExposeInactiveRecording"]
           assert all(current_content_case.find(k) is None for k in ("skipped","failure","error"))
           print("CQ6_CURRENT_CONTENT_READ selectedVersions=true exactRevision=true inactiveDenied=true nativeExecution=false")
+          guarded_install_cases = {c.get("name"): c for c in ET.parse(Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaForegroundModelImportTest.xml")).getroot().findall(".//testcase")}
+          guarded_install_case = guarded_install_cases["realInstallGateDeniedAndExistingInstallStatePreserved"]
+          assert all(guarded_install_case.find(k) is None for k in ("skipped","failure","error"))
+          print("CQ6_PRODUCT_INSTALL_ENTRY compiledGuardedAdapter=true realInstallDenied=true installStatePreserved=true nativeExecution=false")
           for report, names in (
               ("core/database/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.database.DiarizationRepositoryTest.xml",
                {"boundDiarizationRejectsChangedSourceAndAssetMismatch", "oneCompletedDiarizationRunCanBackIndependentFastAndHqAlignments"}),

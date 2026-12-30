@@ -49,11 +49,15 @@ internal interface CoreQaModelImportBackend {
     fun stage(source: CoreQaModelImportSource, cancellation: CoreQaImportCancellation,
         progress: (Long, Long) -> Unit): CoreQaQuarantineReceipt
     fun discard()
+    fun hasLocalInstallState(): Boolean = false
+    fun installRetainedGemma(cancellation: CoreQaImportCancellation): CoreQaProductInstallEvidence =
+        error(CoreQaPolicy.EXECUTION_DENIED)
 }
 
 internal enum class CoreQaModelImportPhase {
     UNKNOWN, INSPECTING, EMPTY, COPYING, VERIFYING, CANCELLING,
     QUARANTINED, UNTRUSTED, UNSAFE, DISCARDING,
+    INSTALLING, INSTALLED_UNCONFIRMED, INSTALL_REVIEW_REQUIRED,
 }
 
 internal data class CoreQaModelImportState(
@@ -64,7 +68,7 @@ internal data class CoreQaModelImportState(
 ) {
     val busy: Boolean get() = phase in setOf(CoreQaModelImportPhase.INSPECTING,
         CoreQaModelImportPhase.COPYING, CoreQaModelImportPhase.VERIFYING,
-        CoreQaModelImportPhase.CANCELLING, CoreQaModelImportPhase.DISCARDING)
+        CoreQaModelImportPhase.CANCELLING, CoreQaModelImportPhase.DISCARDING, CoreQaModelImportPhase.INSTALLING)
 }
 
 /**
@@ -76,8 +80,9 @@ internal class CoreQaForegroundModelImport(
     private val scope: CoroutineScope,
     private val createBackend: () -> CoreQaModelImportBackend,
     private val admitStage: suspend (Any) -> Boolean,
+    private val allowInstall: () -> Boolean = { false },
 ) {
-    private enum class Kind { INSPECT, STAGE, DISCARD }
+    private enum class Kind { INSPECT, STAGE, DISCARD, INSTALL }
     private class Operation(val kind: Kind, val cancellation: CoreQaImportCancellation)
     private var owner: Any? = null
     private var active: Operation? = null
@@ -106,7 +111,7 @@ internal class CoreQaForegroundModelImport(
 
     private fun cancelStageLocked() {
         val op = active ?: return
-        if (op.kind != Kind.STAGE) return
+        if (op.kind != Kind.STAGE && op.kind != Kind.INSTALL) return
         mutableState.value = mutableState.value.copy(phase = CoreQaModelImportPhase.CANCELLING)
         op.cancellation.cancel()
     }
@@ -123,6 +128,11 @@ internal class CoreQaForegroundModelImport(
             setOf(CoreQaModelImportPhase.QUARANTINED, CoreQaModelImportPhase.UNTRUSTED))
             runLocked(Kind.DISCARD, activity, null) else null
 
+    @Synchronized fun install(activity: Any): Job? =
+        if (owner === activity && active == null && allowInstall() && mutableState.value.phase in
+            setOf(CoreQaModelImportPhase.QUARANTINED, CoreQaModelImportPhase.UNTRUSTED))
+            runLocked(Kind.INSTALL, activity, null) else null
+
     private fun runLocked(kind: Kind, activity: Any, source: CoreQaModelImportSource?): Job {
         val op = Operation(kind, CoreQaImportCancellation())
         active = op
@@ -130,14 +140,17 @@ internal class CoreQaForegroundModelImport(
             Kind.INSPECT -> CoreQaModelImportPhase.INSPECTING
             Kind.STAGE -> CoreQaModelImportPhase.COPYING
             Kind.DISCARD -> CoreQaModelImportPhase.DISCARDING
+            Kind.INSTALL -> CoreQaModelImportPhase.INSTALLING
         })
         return scope.launch {
             var backend: CoreQaModelImportBackend? = null
             var presence = CoreQaQuarantinePresence.UNSAFE_ENTRY
             var receipt: CoreQaQuarantineReceipt? = null
+            var installResult: CoreQaProductInstallEvidence? = null
             var failed = false
             try {
-                if (kind == Kind.STAGE) {
+                if (kind == Kind.STAGE || kind == Kind.INSTALL) {
+                    if (kind == Kind.INSTALL) check(allowInstall())
                     op.cancellation.check()
                     check(admitStage(activity)) { "CoreQA player cleanup/admission failed" }
                     op.cancellation.check()
@@ -147,6 +160,11 @@ internal class CoreQaForegroundModelImport(
                 when (kind) {
                     Kind.INSPECT -> Unit
                     Kind.DISCARD -> current.discard()
+                    Kind.INSTALL -> {
+                        op.cancellation.check()
+                        check(allowInstall() && !current.hasLocalInstallState())
+                        installResult = current.installRetainedGemma(op.cancellation)
+                    }
                     Kind.STAGE -> {
                         op.cancellation.check()
                         receipt = current.stage(checkNotNull(source), op.cancellation) { copied, total ->
@@ -169,17 +187,23 @@ internal class CoreQaForegroundModelImport(
                 presence = try {
                     backend?.inspect() ?: CoreQaQuarantinePresence.UNSAFE_ENTRY
                 } catch (_: Exception) { CoreQaQuarantinePresence.UNSAFE_ENTRY }
+                val installStatePresent = try { backend?.hasLocalInstallState() ?: false }
+                    catch (_: Exception) { true }
                 synchronized(this@CoreQaForegroundModelImport) {
                     if (active === op) {
                         val success = receipt != null && !failed && !op.cancellation.cancelled &&
-                            owner === activity && presence == CoreQaQuarantinePresence.UNTRUSTED_BYTES_PRESENT
+                            owner === activity && !installStatePresent && presence == CoreQaQuarantinePresence.UNTRUSTED_BYTES_PRESENT
                         val phase = when {
+                            installResult == CoreQaProductInstallEvidence.INSTALLED_UNCONFIRMED -> CoreQaModelImportPhase.INSTALLED_UNCONFIRMED
+                            kind == Kind.INSTALL || installStatePresent -> CoreQaModelImportPhase.INSTALL_REVIEW_REQUIRED
                             success -> CoreQaModelImportPhase.QUARANTINED
                             presence == CoreQaQuarantinePresence.ABSENT -> CoreQaModelImportPhase.EMPTY
                             presence == CoreQaQuarantinePresence.UNTRUSTED_BYTES_PRESENT -> CoreQaModelImportPhase.UNTRUSTED
                             else -> CoreQaModelImportPhase.UNSAFE
                         }
                         val notice = when {
+                            phase == CoreQaModelImportPhase.INSTALLED_UNCONFIRMED -> "已保存未确认模型；原始包保留，未验证运行时或激活。"
+                            phase == CoreQaModelImportPhase.INSTALL_REVIEW_REQUIRED -> "安装状态需要明确复核；保留源与日志，不自动重试、清除或启用。"
                             success -> "文件已通过暂存完整性校验，未安装或启用。"
                             op.cancellation.cancelled -> "导入已停止；如有残留文件，需明确清除。"
                             failed -> "操作未完成：请检查本地文件、空间和隔离状态。"

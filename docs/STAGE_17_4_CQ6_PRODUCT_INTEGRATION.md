@@ -252,3 +252,13 @@ C4 实测 HEAD `1e09d90c023d906182877f455c53d4fe656428eb`：Android PR CI #3357 
 - CoreQA 录音详情接通显式「查看已有内容」入口；仅前台目标录音加载，切换录音/退出前台释放显示状态；阅读段落按 30 段增量显示；已知 16 kHz canonical 时间轴显示时间标签并标注不精确锚点；原结果复用原 displayText，人工修订复用 AiSummaryRevisionCodec，不读取失败修订后偷偷回退，来源转写版本不同有提示。摘要证据仅显示原关联数，尚无可靠保护 scope 证据跳转或执行入口，未接实际模型、转写、说话人分离或总结运行时。既有 CoreQA 64 MiB WAV 限制不变。
 - 扩展真实 Room Stage12CContentRepositoryTest：指定旧 current 而非最新候选，验证人工修订及转写锚点、原 summary source id、inactive/missing 禁止，CI XML marker 待实测。本地已对变更的 CoreQA Kotlin 源运行原 R19 禁止符号子集检查成功；非完整源码门禁、Kotlin 编译或真机验证。
 - C4 完整 CI 已通过；C5 本提交需进行精确新 HEAD 的实际分支回归。D 必须明确列出实际模型导入/安装/确认/激活、受保护 native CPU adapter 及可靠释放、实机 UI/性能/数据隔离、APK 交接与设备授权仍未完成；不能将只读结果入口称为 CQ6 产品完成。
+
+C5 实测 HEAD `b0756636756f6d78693316023c923130e71cc0af`：Android PR CI #3358 / 52763651250 / Fast PR Gate 163310459766 SUCCESS，实际日志 `CQ6_CURRENT_CONTENT_READ selectedVersions=true exactRevision=true inactiveDenied=true nativeExecution=false`、C4 marker、R19 lexical 与 R8 compile-only/no-publish/device。Quality #546 / 52763651146 SUCCESS；Cloud #191 / 52763651176 SUCCESS；Production #1959 与三个 handoff gates SKIPPED。非真机或实际推理证据。
+
+### C5-A：正式 Gemma 未确认安装入口的闭锁接线候选
+
+- C5 精确 CI 已通过；此提交须重新接受新 HEAD 的完整 CI，不是实际安装审批。
+- 复用唯一 CoreQaForegroundModelImport 及其既有前台 ownership/job/取消机制，新增显式 install 命令与 INSTALLING / INSTALLED_UNCONFIRMED / INSTALL_REVIEW_REQUIRED 展示。仅 staged/untrusted 候选可以发起，事务内部仍重新完整校验 SHA、持有原 storage/OS lease、保留源；安装事务若返回 durable UNCONFIRMED，即使随后取消，也不误标为未安装。未返回成功、存在 journal/model roots 时保持待复核，拒绝清除/自动重试，并保持原底层 strict check。无第二套安装管理器。
+- 现有 CoreQaAndroidModelImportBackend 接上原 CoreQaProductInstallTransaction 的 Gemma-only data path，根固定现有 application.noBackupFilesDir，调用前独立 CoreQaPolicy.allowsProductModelInstallation hard-deny（exact package && false），前台 coordinator 再次检查，UI 本构建不展示实际安装入口。未来真实授权需要独立审查新的 build/操作范围，不能用 UI 点击、fixture、偏好或 debug intent 改变此锁。未接语音导入/确认/激活/CPU native；不产生实际安装。
+- R19 词法 tripwire 仅允许上述一处 exact checked method body，对任意其他引用、额外调用、policy 改为 true、guard 删除保持拒绝；原 CPU、ASR、LLM、确认、激活、权限、QA/M4B/P7B 约束未改。新增原前台 owner 测试验证真实 gate 拒绝与现有 install-state 数据保留；CI marker 待实测。当前执行环境中断，未运行本地 Kotlin 或完整 Python gate，候选尚未推送开发分支。
+- 不应将编译接线当作实际安装/READY。真实权重、安装、激活、推理、APK、真机仍独立授权。下一步在当前闭锁下审核完整 speech multi-model owner、实际 native validation/release 证据与统一 CPU scope。

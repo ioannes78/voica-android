@@ -104,6 +104,22 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     boundary.validate(mutated)
 
+    def test_guarded_install_adapter_cannot_open_actual_installation_or_add_caller(self):
+        mutated = dict(self.sources)
+        mutated[boundary.MAIN + "CoreQaPolicy.kt"] = mutated[boundary.MAIN + "CoreQaPolicy.kt"].replace(
+            "isCoreQa(applicationId) && false", "isCoreQa(applicationId) && true")
+        with self.assertRaises(AssertionError):
+            boundary.validate(mutated)
+        for change in (
+            lambda text: text.replace("check(CoreQaPolicy.allowsProductModelInstallation(application.packageName))",
+                                      "check(true)"),
+            lambda text: text + "\nfun bypass() = installUnconfirmedLocalProduct()",
+        ):
+            mutated = dict(self.sources)
+            mutated[boundary.PRODUCT_INSTALL_ADAPTER] = change(mutated[boundary.PRODUCT_INSTALL_ADAPTER])
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+
     def test_local_confirmation_is_not_admitted_to_product_owner(self):
         for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.LOCAL_OWNER, boundary.MAIN + "Injected.kt"):
             for name in ("writeLocalConfirmationMarker", "writeLocalActivationPointer",
