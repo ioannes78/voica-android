@@ -276,3 +276,5 @@ C5 实测 HEAD `b0756636756f6d78693316023c923130e71cc0af`：Android PR CI #3358 
 - 复用原 Room17 当前总结查询和原 foreground playback owner，显式点击时重验当前 summary ID、ACTIVE recording、COMPLETED 原 source transcription、原 TRANSCRIPT_SEGMENT ID/精确区间和 canonical profile、asset ID、SHA-256 元数据、完整性/格式状态。已加载播放器还必须匹配相同 canonical asset ID、总 sample 数及可定位状态。
 - 不自动准备文件、创建播放器或开始播放；当前选择/前台变化或目标不符时拒绝 seek。展示的是原始总结证据，不冒充人工修订证据；SPEAKER_SPAN 暂不支持定位。依赖现有 RoomAudioSourceResolver 加载时文件 SHA；不是点击时重新对音频 bytes 取哈希。
 - 新增现有真实 Room fixture 和 foreground controller 测试以及 XML marker；候选等待 C5-B 完整 CI 后再推进。尚未执行 Kotlin/CI/设备验证。无模型执行/权重/安装/激活、APK 交付或设备操作；不改原 Direct/Long evidence mapper 或冻结契约。
+
+C5-A 实测 HEAD `5aee2147b43c1b161d4f48855acf77b40e64e963`：Android PR CI #3359 / 52767125157 / Fast PR Gate 163322240361 SUCCESS，实际 `CQ6_PRODUCT_INSTALL_ENTRY compiledGuardedAdapter=true realInstallDenied=true installStatePreserved=true nativeExecution=false`；Quality #547 / 52767125210 SUCCESS；Cloud #192 / 52767125130 SUCCESS；Production #1960 与三个 handoff gates SKIPPED。Quality 历史自动诊断 APK artifact 存在，Fast 不保留 artifact；未下载、交付、安装或执行诊断产物。C5-B 已推广到分支，独立 CI 待完成。详见 D 准入草案第 8 节。

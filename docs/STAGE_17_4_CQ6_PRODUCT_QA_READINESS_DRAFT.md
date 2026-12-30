@@ -78,3 +78,32 @@ C5-A 候选将原 CoreQaForegroundModelImport 接到既有 Gemma 未确认安装
 本节不是正式 P1/P6 通过或新的原生 contract 授权。
 
 C5 实测 HEAD `b0756636756f6d78693316023c923130e71cc0af`：Android PR CI #3358 / 52763651250 / Fast PR Gate 163310459766 SUCCESS，实际日志 `CQ6_CURRENT_CONTENT_READ selectedVersions=true exactRevision=true inactiveDenied=true nativeExecution=false`、C4 marker、R19 lexical 与 R8 compile-only/no-publish/device。Quality #546 / 52763651146 SUCCESS；Cloud #191 / 52763651176 SUCCESS；Production #1959 与三个 handoff gates SKIPPED。非真机或实际推理证据。
+
+## 8. C5-A 精确实测、C5-B/C5-C 候选与 APK 门禁差异
+
+以下是对第 1、2、6 节旧状态的增量更正，保留历史记录，不将旧测试移植到新 HEAD。
+
+- C5-A 精确实测 HEAD `5aee2147b43c1b161d4f48855acf77b40e64e963`：Android PR CI #3359 / 52767125157 / Fast PR Gate 163322240361 SUCCESS；实际 stdout `CQ6_PRODUCT_INSTALL_ENTRY compiledGuardedAdapter=true realInstallDenied=true installStatePreserved=true nativeExecution=false`；Quality #547 / 52767125210 SUCCESS；Cloud #192 / 52767125130 / 163322238942 SUCCESS；Production #1960 和三个 handoff gates SKIPPED。
+- 实际 Actions artifacts 核查：Fast PR Gate run 未保留 artifact；历史 Quality #547 自动保留 `WENZHI-Stage17.3-Quality-Diagnostic-APK` 诊断产物，Cloud 保留非授权 observation report。未下载、交付、安装或执行上述诊断产物，不能将其视作本次产品 APK 或真机结论。后续是否将历史自动诊断产物上传改为仅批准节点，要单独审查，当前不改变历史门禁。
+- 开发分支已在 C5-A 三项完整 CI 成功后以 expected_sha fast-forward 到 C5-B `7c1288f8490098cc7140701b3ac22f4c109ef80c`：#3360 / 52772051497、Quality #548 / 52772051545、Cloud #193 / 52772051583 尚待实际结论。C5-C `8c0a7669a2cef9cbd803b587d0aab4579b7f5e13` 是依赖 C5-B 的未推广证据回听候选；只定位 exact 原始 transcript segment，SPEAKER_SPAN 与人工修订证据不冒充已经验证。C5-B/C5-C 不改变既有推理闭锁。
+- main 与交接 baseline exact identical；PR #37 OPEN/DRAFT，标题仍为历史 `[COREQA-APK]`。禁止通过编辑标题触发旧 CoreQA preflight gate，亦不得利用现有 PR 标题授权新产品发布。
+
+### D1 的 APK 身份、发布边界与版本
+
+源码 `app/build.gradle.kts` 证实默认 versionCode=92；`coreQa` 是旧预检 variant（versionName 1.1.0-core-qa），`coreQaProduct` 单独覆盖 versionCode=97 / versionName 1.1.0-core-qa-lock-r8；二者同 applicationId io.github.ioannes78.voica.coreqa、QA 签名，不是 .qa/.m4blab/main。现有 Android PR CI Fast 对 product 97 仅 assemble/manifest/security/mapping 校验，实际 marker `COREQA_LOCK_R8 compile_and_manifest_only=true publish=false deviceExecution=false`；旧的标题编辑门禁只 assembleCoreQa 且上传预检 APK，不是 D1 产品交付。
+
+未来 D1 最小单独 gate 设计（仅规划，未执行）：独立显式授权绑定 exact git SHA、PR、variant、version、预定设备范围；新批准后才增加/运行产品交付入口。固定 metadata asset 原 SHA/长度、复用 `assembleCoreQaProduct` 和现有 release-artifact/security/CoreQA APK library verifier、签名和 mapping 证明；不附带权重，不复用诊断 APK，唯一 APK + SHA256SUMS + 必要脱敏验证记录，retention 1 day。不发版、不合并 main、不触发 P6。旧 92 与现有 97 同 package 的升级/数据风险需核准，不能自动清除历史数据或覆盖设备既有版本。
+
+### 尚需用户分别批准的边界
+
+| 批准项 | 可批准的最小范围 | 仍禁止 |
+|---|---|---|
+| T：受保护 CPU 验证架构技术评审 | 审查是否允许复用既有 nonexported 私有 :model_validator 的最小 scoped 生命周期机制，或选择不恢复服务并要求既有 runtime 的可验证释放契约；先完成代码审查及 exact source gate，不实际启动 | 恢复 M4B/历史 IPC admission、改冻结 Direct/Long 契约、以 close/boolean 伪造 release、清 Poison |
+| W：真实权重获取 | 指定 pinned model ID/revision、可信渠道、license、package SHA/size、设备/隔离目录 | 下载其他模型、自动更新或云 fallback |
+| I：真实本地读取/安装 | exact W 对应包，先隔离完整校验再独立安装，保留源与 journal；不得自动确认 | 启用、运行、重试或删除异常数据 |
+| V：真实 CPU 验证运行 | T 已审查实现、I 未确认模型、CPU 资源与独立执行许可，可靠同次释放证据 | 业务推理、GPU、错误/不明释放后强行 READY |
+| A：确认/激活 | V 可信证据；单独批准 exact model marker/journal/pointer | 未确认模型直接启用、改其他模型、跨包 |
+| APK/D：产品 QA 构建交付与设备操作 | 分别核准 D0 exact pass、产品 variant/签名/设备/数据备份，禁止隐式安装 | 提供诊断 APK 替代产品、安装/设备运行自动批准 |
+| R：业务推理 | 已激活 exact model 及已独立验收设备，显式短 ASR、说话人重新准入、Direct、Long 串行 | P7B/Q&A、P6、云 fallback、没有可信释放的下一任务 |
+
+T 不是 V、W、I、A 或设备运行许可。当前 `CoreQaProductCpuAdmission.executionAllowed`、`CoreQaPolicy.allowsNativeModelValidation`（CoreQA）、实际 pinned confirmation `fixtureWriteScope=false` 保持闭锁。不能把 CI 成功视为完整产品闭环；未获 T 技术决策且无可靠原生释放契约，不能安全完成 A–C 的真实运行入口或 E 真机签核。
