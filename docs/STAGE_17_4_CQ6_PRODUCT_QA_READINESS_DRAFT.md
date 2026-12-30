@@ -107,3 +107,30 @@ C5 实测 HEAD `b0756636756f6d78693316023c923130e71cc0af`：Android PR CI #3358 
 | R：业务推理 | 已激活 exact model 及已独立验收设备，显式短 ASR、说话人重新准入、Direct、Long 串行 | P7B/Q&A、P6、云 fallback、没有可信释放的下一任务 |
 
 T 不是 V、W、I、A 或设备运行许可。当前 `CoreQaProductCpuAdmission.executionAllowed`、`CoreQaPolicy.allowsNativeModelValidation`（CoreQA）、实际 pinned confirmation `fixtureWriteScope=false` 保持闭锁。不能把 CI 成功视为完整产品闭环；未获 T 技术决策且无可靠原生释放契约，不能安全完成 A–C 的真实运行入口或 E 真机签核。
+
+## 9. 实际 CPU 验证技术门禁 T：现有实现差距与验收边界（2026-12-31，待独立技术审批）
+
+精确检查 C5-C 开发 HEAD `0250a4658490cfdd59a933a52e299e3040f236b5`。C5-B #193 单任务重试已 SUCCESS；C5-C #3361/549/194 尚未完成时，不将本节或后续源码候选认定为新实测结论。
+
+### 9.1 原有接口不能直接形成真实验证闭环
+
+- 原 `IsolatedModelValidationService.onBind` 受 `CoreQaPolicy.allowsNativeModelValidation` 拒绝；CoreQA manifest 也移除该组件。生产服务的 `ValidationRequest` 绑定单个 modelId/version/revision，调用既有 `modelCandidateValidatorFor(snapshot.descriptor).validate`，写 result file。普通 Binder、result file、unbind/onDestroy、close 返回均没有同次原生释放证明。
+- `CoreQaProductCpuAdmission.reviewProductCpuBudget` 要求 MODEL_VALIDATION 为一个未确认模型，或按既有契约验证 segmentation + embedding 两模型配对（embedding 可已 READY）；单个 segmentation 不允许。不能简单恢复 production 单描述符入口替代 CoreQA bundle 路径，更不能借验证某个 companion 模型确认另一个未验证模型。
+- `reserveProtectedProductCpuTask` 已获取同一单重型 task owner、protected model evidence/OS lease 与现有 model-use registry；`CoreQaProtectedCpuTask` 此时仍无实际执行权，只有 RESERVED/ATTEMPTED/RELEASED/POISONED。旧 `complete(releaseConfirmed: Boolean)` 只是受限生命周期记账，不能成为真实 release 的授权来源。
+- `confirmProductModelAfterValidation(expected, ...)` 现仅 fixture write；真实 pinned factory 的 `fixtureWriteScope=false`。它使用原 journal CAS、runtime-validate intent、marker，activate 则单独进行。未来实际入口不能把 expected review、调用者 Boolean 或观察结果直接当验证证明，也不能借写入 marker 绕开单独激活授权。
+
+### 9.2 推荐技术设计（未授权实现真实执行入口）
+
+选择 T-A 时才审查最小受限复用已有 nonexported `:model_validator` 的方案，不能改既有生产调用方语义、加入 M4B/历史 IPC admission、建第二引擎或自动恢复。必须明确独立的 CoreQA operation identity；从 pinned inventory/实际私有 storage 绑定精确 taskId、manifest digest、modelId/version/revision/各包与文件完整性、journal record 及请求范围，按既有 CPU backend/coverage 选择单模型或既有二模型验证方法。父进程持有原 protected task/lease，使用已有 CPU validator/engine。必须另行审核可审计的同次进程退出/原生资源释放机制，证明与此次唯一 validator attempt 身份匹配；仅 result file、普通 disconnect、PID 查找、回调或 close 成功均不足。在 Android 真机的 lifecycle、取消、中途死亡、服务重连/重用、资源压力等条件下独立测试后才可认可信证据。T 技术方案不能预先承诺该机制已实现或可靠。
+
+可信 release 之后，确认入口还需消费仅一次绑定此次验证的真实收据（不得从 UI/fixture/Boolean 构造）。在原 storage lease/journal CAS 下重新验盘，将 receipt 的 exact record/manifest/model digest 与当前 review 比较；来源或 journal 改变、证明缺失、重复使用或进程丢失时 fail closed，不发布 marker。激活仍须另一独立许可和既有事务复核。未知 release 保留既有保护/Poison，不强行放开新任务，不重置历史 Poison。作为 T-A 替代，T-B 不恢复任何服务，等待现有 native runtime 提供独立可验证释放契约；在此期间实际确认、激活与业务推理均保持拒绝。
+
+### 9.3 真实验证之前的串行准入证据
+
+1. T 技术审查：用户明确选择 T-A 或 T-B；审核源/manifest scope 和既有隔离边界，确定可信 release 方案，实际权限仍 false。禁止用本节作为执行许可。
+2. 单独 APK/设备许可之后，先做现有 CoreQA 只读身份、私有目录、签名/升级风险及权限验证；实际权重读取、安装和验证仍逐项许可。
+3. 每次真实验证前记录 exact model/revision/hash/journal、CPU/ABI、内存/温度/存储/全局 owner/既有 Poison；单模型与 segmentation + embedding 必须按真实契约，任何不明值拒绝。
+4. 独立验证 result 与 release：正向及已取消、异常退出、服务身份不明、结果迟到、重连/重用、同一 attempt 收据重放、同次模型或 journal 改变。无可信 terminal/release 时不得继续下一重型任务。
+5. 后续确认/激活/业务 ASR/Direct/Long 分别重新审核。validation 生命周期证明不能直接推广到业务推理 engine 的 release。P6、P7B、M4B 与 production 隔离不因 T-A/B 决策自动变化。
+
+当前结论：T-A/B 尚未取得明确选择，不提交任何真实 CPU admission、服务 manifest、native 执行或确认写入改动。本节补充原有 D 草案的精确技术决策条件，不新增合成数据测试阶段或伪造实机证据。
