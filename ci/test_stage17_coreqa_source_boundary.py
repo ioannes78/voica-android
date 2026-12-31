@@ -31,6 +31,31 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 boundary.validate(mutated)
 
+    def test_ta_worker_handshake_remains_denied_outside_reviewed_scope(self):
+        mutated = dict(self.sources)
+        mutated[boundary.MAIN + "CoreQaPolicy.kt"] = mutated[boundary.MAIN + "CoreQaPolicy.kt"].replace(
+            "fun allowsProductCpuValidation(applicationId: String): Boolean = isCoreQa(applicationId) && false",
+            "fun allowsProductCpuValidation(applicationId: String): Boolean = isCoreQa(applicationId) && true")
+        with self.assertRaises(AssertionError):
+            boundary.validate(mutated)
+        for path, change in (
+            (boundary.VALIDATION_SERVICE_FILE, lambda text: text.replace(
+                "if (!CoreQaPolicy.allowsProductCpuValidation(packageName)) return null", "if (false) return null")),
+            (boundary.PRODUCT_VALIDATION_PROTOCOL_FILE, lambda text: text.replace(
+                "processClaimed.compareAndSet(false, true)", "true")),
+            (boundary.PRODUCT_VALIDATION_PROTOCOL_FILE, lambda text: text + "\nfun bypass() = bindService()"),
+        ):
+            mutated = dict(self.sources)
+            mutated[path] = change(mutated[path])
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+        for name in ("CoreQaValidationEnvelope", "CoreQaValidatorSessionBinder", "CoreQaValidationWire",
+                     "recheckValidationUnderParentLease"):
+            mutated = dict(self.sources)
+            mutated["app/src/coreQaProduct/java/Injected.kt"] = f"fun bypass() = {name}()"
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+
     def test_protected_prepared_file_binding_is_not_an_execution_entry(self):
         for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt",
                      boundary.PRODUCT_FILE_PREP, boundary.LOCAL_OWNER):

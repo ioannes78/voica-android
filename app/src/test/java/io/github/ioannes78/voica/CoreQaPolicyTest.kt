@@ -32,6 +32,7 @@ class CoreQaPolicyTest {
             "io.github.ioannes78.voica.m4blab")) {
             assertFalse(CoreQaPolicy.allowsProductGemmaImport(id))
             assertFalse(CoreQaPolicy.allowsProductGemmaDiscard(id))
+            assertFalse(CoreQaPolicy.allowsProductCpuValidation(id))
             assertFalse(CoreQaPolicy.allowsProductModelInstallation(id))
         }
     }

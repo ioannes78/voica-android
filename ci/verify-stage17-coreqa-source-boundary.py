@@ -103,8 +103,10 @@ PRODUCT_CPU_SYMBOLS = re.compile(
     r"releaseUnusedProductCpuTask|finishProductCpuTask|readProductCpuDeviceResources|reserveProductCpuTaskFromStorage|"
     r"CoreQaProductCpuValidationReview|reviewProductCpuValidationObservation|CoreQaProtectedCpuTask|reserveProtectedProductCpuTask|recordProtectedCpuOwnershipAttempt|cancelUnusedProtectedCpuTask|completeProtectedCpuTask|reservePreparedFileAsrTask|requirePreparedFileModelBinding|prepareProductSummaryRuntime|reservePreparedSummaryRuntime|requirePreparedSummaryModelBinding|prepareProductValidationAttempt)\b"
 )
+VALIDATION_SERVICE_FILE = MAIN + "IsolatedModelValidation.kt"
+PRODUCT_VALIDATION_PROTOCOL_FILE = MAIN + "CoreQaIsolatedValidationProtocol.kt"
 CPU_VALIDATION_OBSERVATION_FILES = {
-    PRODUCT_CPU_FILE,
+    PRODUCT_CPU_FILE, VALIDATION_SERVICE_FILE,
     "core/model/src/main/kotlin/io/github/ioannes78/voica/model/CpuCandidateValidationObservation.kt",
     "engine/sherpa/src/main/kotlin/io/github/ioannes78/voica/sherpa/SherpaModelCandidateValidator.kt",
     "engine/fsmn/src/main/kotlin/io/github/ioannes78/voica/fsmn/FsmnModelCandidateValidator.kt",
@@ -112,10 +114,11 @@ CPU_VALIDATION_OBSERVATION_FILES = {
 }
 CPU_VALIDATION_OBSERVATION_SYMBOLS = re.compile(r"\b(?:CpuCandidateValidationObservation|CpuCandidateValidationCoverage|CpuCandidateBackendSelection|CpuCandidateCloseObservation|observeCpuCandidateValidation|observeCpuDiarizationBundleValidation)\b")
 PRODUCT_EVIDENCE_FILE = MAIN + "CoreQaProductModelEvidenceReader.kt"
-PRODUCT_EVIDENCE_SYMBOLS = re.compile(r"\b(?:CoreQaProductModelEvidenceReader|withVerifiedProductModelEvidence|CoreQaProtectedModelUse|acquireVerifiedProductModelUse|requireExactReadyModelBinding|requireExactValidationRecords)\b")
+PRODUCT_EVIDENCE_SYMBOLS = re.compile(r"\b(?:CoreQaProductModelEvidenceReader|withVerifiedProductModelEvidence|CoreQaProtectedModelUse|acquireVerifiedProductModelUse|requireExactReadyModelBinding|requireExactValidationRecords|recheckValidationUnderParentLease|CoreQaValidationDiskCandidate)\b")
 PRODUCT_VALIDATION_ATTEMPT_FILE = MAIN + "CoreQaProductValidationAttempt.kt"
 PRODUCT_VALIDATION_IDENTITY = re.compile(r"\bCoreQaProductValidationAttempt\b")
 PRODUCT_VALIDATION_DEATH = re.compile(r"\bCoreQaValidatorDeathObservation\b")
+PRODUCT_VALIDATION_WIRE = re.compile(r"\b(?:CoreQaValidationEnvelope|CoreQaValidationRecordPin|validationJournalDigest|CoreQaValidationWire|CoreQaValidatorSessionBinder|CoreQaValidationWorkerPhase)\b")
 PRODUCT_STORAGE_LEASE_FILE = MAIN + "CoreQaModelQuarantine.kt"
 PRODUCT_STORAGE_LEASE_SYMBOLS = re.compile(r"\b(?:CoreQaProductStorageLease|acquireProductModelStorageLease|CoreQaProductStorageReleaseUnconfirmed)\b")
 FILE_PIPELINE_RUNNER = MAIN + "FileTranscriptionPipelineRunner.kt"
@@ -152,6 +155,18 @@ def validate(sources):
     assert PRODUCT_INSTALL_ADAPTER in sources, "Missing guarded installation adapter"
     assert PRODUCT_CPU_FILE in sources, "Missing product CPU policy"
     assert PRODUCT_VALIDATION_ATTEMPT_FILE in sources, "Missing scoped validator observation"
+    assert PRODUCT_VALIDATION_PROTOCOL_FILE in sources, "Missing scoped validator handshake"
+    protocol = sources[PRODUCT_VALIDATION_PROTOCOL_FILE]
+    assert "check(CoreQaPolicy.allowsProductCpuValidation(application.packageName))" in protocol
+    assert "processClaimed.compareAndSet(false, true)" in protocol
+    assert "phase == CoreQaValidationWorkerPhase.HANDSHAKEN" in protocol
+    assert not re.search(r"\b(?:bindService|startService|killProcess|confirmProductModelAfterValidation|completeProtectedCpuTask)\s*\(", protocol), "Handshake must not initiate a binding or authorize release"
+    scoped_service = sources[VALIDATION_SERVICE_FILE]
+    assert "if (!CoreQaPolicy.allowsProductCpuValidation(packageName)) return null" in scoped_service
+    assert "return CoreQaValidatorSessionBinder.create(application, intent, scope, ::validateCoreQaCandidate)" in scoped_service
+    assert "check(CoreQaPolicy.allowsProductCpuValidation(packageName)) { CoreQaPolicy.EXECUTION_DENIED }" in scoped_service
+    assert scoped_service.count("::validateCoreQaCandidate") == 1
+    assert scoped_service.count("fun validateCoreQaCandidate(") == 1
     attempt = sources[PRODUCT_VALIDATION_ATTEMPT_FILE]
     assert "val confirmsNativeRelease: Boolean get() = false" in attempt
     assert "val authorizesConfirmation: Boolean get() = false" in attempt
@@ -170,6 +185,8 @@ def validate(sources):
             assert PRODUCT_VALIDATION_IDENTITY.search(text) is None, f"Validation identity outside reviewed scope: {path}"
         if path != PRODUCT_VALIDATION_ATTEMPT_FILE:
             assert PRODUCT_VALIDATION_DEATH.search(text) is None, f"Death observation outside reviewed scope: {path}"
+        if path not in (PRODUCT_VALIDATION_ATTEMPT_FILE, PRODUCT_VALIDATION_PROTOCOL_FILE, PRODUCT_EVIDENCE_FILE, VALIDATION_SERVICE_FILE):
+            assert PRODUCT_VALIDATION_WIRE.search(text) is None, f"Validation protocol outside reviewed worker scope: {path}"
         if path not in (PRODUCT_SUMMARY_PREP, PRODUCT_CPU_FILE):
             assert PRODUCT_SUMMARY_SYMBOLS.search(text) is None, f"Product summary preparation outside reviewed implementation: {path}"
         assert FROZEN_SUMMARY_GENERATE.search(text) is None, f"Alternate frozen summary generation entry forbidden: {path}"
@@ -193,7 +210,7 @@ def validate(sources):
             assert PRODUCT_CONFIRM_SYMBOLS.search(text) is None, f"Product confirmation outside reviewed scope: {path}"
         if path not in (PRODUCT_CPU_FILE, PRODUCT_EVIDENCE_FILE, PRODUCT_STORAGE_LEASE_FILE):
             assert PRODUCT_STORAGE_LEASE_SYMBOLS.search(text) is None, f"Product protected storage outside reviewed scope: {path}"
-        if path not in (PRODUCT_CPU_FILE, PRODUCT_EVIDENCE_FILE):
+        if path not in (PRODUCT_CPU_FILE, PRODUCT_EVIDENCE_FILE, VALIDATION_SERVICE_FILE):
             assert PRODUCT_EVIDENCE_SYMBOLS.search(text) is None, f"Product evidence reader outside reviewed scope: {path}"
         if path not in (PRODUCT_CPU_FILE, PRODUCT_TASK_FILE, PRODUCT_FILE_PREP, PRODUCT_SUMMARY_PREP):
             assert PRODUCT_TASK_SYMBOLS.search(text) is None, f"Product task request outside reviewed scope: {path}"
@@ -219,7 +236,7 @@ def validate(sources):
         elif path != LOCAL_OWNER:
             assert LOCAL_OWNER_SYMBOLS.search(text) is None, f"Local install owner outside reviewed scope: {path}"
         for symbol, implementation in LOCAL_OWNER_HELPERS.items():
-            if path not in (LOCAL_OWNER, implementation) and not (path in (PRODUCT_CPU_FILE, PRODUCT_CONFIRM_FILE, PRODUCT_FILE_PREP) and symbol == "readProductInstallSnapshots"):
+            if path not in (LOCAL_OWNER, implementation) and not (path in (PRODUCT_CPU_FILE, PRODUCT_CONFIRM_FILE, PRODUCT_FILE_PREP, VALIDATION_SERVICE_FILE) and symbol == "readProductInstallSnapshots"):
                 assert not re.search(r"\b" + symbol + r"\b", text), f"Local install helper outside reviewed scope: {path}"
         if path in (PRODUCT_EVIDENCE_FILE, PRODUCT_CONFIRM_FILE):
             assert not re.search(r"\b(?:beginLocalProductInstall|advanceLocalProductInstall)\b", text), "Evidence or confirmation owner must not write installation journal"
@@ -239,6 +256,8 @@ def validate(sources):
     assert policy.count("fun allowsProductModelInstallation(") == 1
     assert "fun allowsProductSpeechImport(applicationId: String): Boolean = isCoreQa(applicationId) && false" in policy
     assert policy.count("fun allowsProductSpeechImport(") == 1
+    assert "fun allowsProductCpuValidation(applicationId: String): Boolean = isCoreQa(applicationId) && false" in policy
+    assert policy.count("fun allowsProductCpuValidation(") == 1
     for operation in ("allowsProductGemmaImport", "allowsProductGemmaDiscard"):
         assert f"fun {operation}(applicationId: String): Boolean = isCoreQa(applicationId) && false" in policy
         assert policy.count(f"fun {operation}(") == 1

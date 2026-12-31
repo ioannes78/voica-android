@@ -150,6 +150,50 @@ internal class CoreQaProductModelEvidenceReader(
         return Readback(evidence.toMap(), readyModels.toMap(), records.filter { it.modelId in modelIds }.associateBy { it.modelId })
     }
 
+    /**
+     * Recheck the same pinned journal and strict installed tree inside the
+     * isolated validation service. Parent must retain the existing OS lease
+     * throughout authenticated T-A work; do not reacquire it in the child.
+     * This path stays disabled independently of all metadata/fixture APIs.
+     */
+    internal fun recheckValidationUnderParentLease(
+        applicationId: String,
+        envelope: CoreQaValidationEnvelope,
+        checkCancelled: () -> Unit,
+    ): List<CoreQaValidationDiskCandidate> {
+        check(CoreQaPolicy.allowsProductCpuValidation(applicationId)) { CoreQaPolicy.EXECUTION_DENIED }
+        check(android.os.Build.VERSION.SDK_INT >= 28 &&
+            android.app.Application.getProcessName() == applicationId + MODEL_VALIDATOR_PROCESS_SUFFIX)
+        checkCancelled()
+        val base = privateRoot.absoluteFile.toPath()
+        requireDirectory(base)
+        val journalRoot = base.resolve("model-install-journal")
+        val modelRoot = base.resolve("models")
+        requireDirectory(journalRoot)
+        requireDirectory(modelRoot)
+        requireEntries(modelRoot, setOf(".staging", "installed", "state"), exact = true)
+        for (name in listOf(".staging", "installed", "state")) requireDirectory(modelRoot.resolve(name))
+        val journal = ModelInstallJournalStore(journalRoot.toFile())
+        val storage = ModelStorage(modelRoot.toFile())
+        val records = journal.readLocalProductInstallRecords(inventory)
+        check(records.all { it.phase == ModelInstallPhase.FILE_VERIFY || it.phase == ModelInstallPhase.READY })
+        return envelope.models.mapIndexed { index, pin ->
+            checkCancelled()
+            val record = records.single { it.modelId == pin.modelId }
+            check(validationJournalDigest(record) == pin.journalSha256)
+            check(!record.cancelRequested && !record.requiresUserResume)
+            val actual = journal.inspectLocalProductConfirmationJournal(inventory, pin.modelId, storage, checkCancelled)
+            check(actual == LocalConfirmationJournalEvidence.UNCONFIRMED ||
+                (index == 1 && envelope.models.size == 2 && actual == LocalConfirmationJournalEvidence.READY_DISK_MATCH))
+            val snapshot = record.snapshot
+            val descriptor = snapshot.descriptor
+            val path = modelRoot.resolve("installed").resolve(descriptor.modelId)
+                .resolve("${descriptor.revision}-${descriptor.version}")
+            requireDirectory(path)
+            CoreQaValidationDiskCandidate(snapshot, path.toFile())
+        }.also { checkCancelled() }
+    }
+
     private fun requireDirectory(path: Path) {
         check(Files.isDirectory(path, NOFOLLOW_LINKS) && path.toRealPath() == path)
     }
@@ -195,6 +239,9 @@ internal class CoreQaProductModelEvidenceReader(
     }
 }
 
+
+/** Worker-only verified path; never returned to a UI or used for business inference. */
+internal data class CoreQaValidationDiskCandidate(val snapshot: ModelDescriptorSnapshot, val directory: File)
 
 /** No model path or runnable handle. Release only through the protected task
  * lifecycle; a native uncertain release retains this scope, not merely a flag. */
