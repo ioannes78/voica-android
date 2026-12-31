@@ -342,3 +342,6 @@ T-A 在现有隔离验证客户端增加一次性控制调用 lane：专用单�
 用户同意停止新增重复性受限主机合成/模拟测试小阶段；后续以 R1 A/B/C 真实产品代码集中收口与全量 CI、R2 D 综合 QA 与独立审批后的 APK/设备验证、R3 真机问题修复及 E 完整验收为目标（轮数不是验收承诺）。保留现有源码边界、自动化回归、Fast/Quality/Cloud 检查、历史隔离/Poison、P6/P7B、冻结 Direct/Long、Room17/v97、main/PR draft。模型权重获取/读取、安装、实际验证、确认/激活、业务推理、APK 交付及设备操作均仍须分别批准。不得把 host/mock 成功改称设备通过。必要真实代码回归仍在正常 CI 运行；不另设重复性主机阶段。
 
 本轮新增既有历史版本产品管理缺口的代码候选：仅用户确认的非当前完成版本可删除；前台既有串行 content selection mutex，Room outer transaction 重新读取完整同页历史并精确匹配，检查传入 target 属于当前录音/完成状态；现有 deleteTranscriptionVersion/deleteAiSummaryVersion 执行原删除/依赖和 index 逻辑；任何当前版本、被总结引用的转写、stale page、非 ACTIVE 录音均拒绝，当前选择发生意外改变则整笔事务回滚。UI 明示永久删除与不可恢复，不删除录音或启动模型。不新增 schema/store/engine；不得据此认为支持删除唯一当前版本或高级修订恢复。新增一个实际 Room 集成回归及既有 fast XML marker，不扩展 synthetic host 测试。本地仅 workflow YAML 解析与精确改动审核；Android/Kotlin 及实机尚未执行。父 HEAD `e3d6b282f29b5da66f17ec789323848e4b14c3e8` 的 Android #3366、Quality #554、Cloud #199 在候选制作时进行中，不提前将其记为 PASS；Production #1967 和全部 handoff jobs SKIPPED。为避免重复取消 CI，暂存单一候选，待父运行结论后集中 promotion。
+
+
+删除候选补充安全审查：历史页同时读取原 Room 版本的当前修订 ID、最高修订序号与 metadata 更新时间（无 schema 变化），在同一 Room snapshot 比较；即使当前选择不变，非当前目标新增人工修订也会使旧删除确认失效。扩展原同一实际 Room regression 验证该场景及刷新后用户重新确认；不新增 host 测试阶段。父 #3366 跑完之前不另触发 CI。

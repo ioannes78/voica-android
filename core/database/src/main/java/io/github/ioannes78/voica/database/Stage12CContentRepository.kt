@@ -83,6 +83,13 @@ data class RecordingContentSearchHit(val recordingId: String, val kind: String, 
 /** Metadata-only history page. No model output or native handle is loaded. */
 data class RecordingContentVersionRow(val id: String, val label: String, val createdAtMs: Long)
 
+/** Metadata-only revision stamp to invalidate an older destructive confirmation. */
+data class HistoricalContentRevisionStamp(
+    val currentRevisionId: String?,
+    val latestRevisionNumber: Int,
+    val metadataUpdatedAtMs: Long?,
+)
+
 data class RecordingContentHistory(
     val recordingId: String,
     val transcriptOffset: Int,
@@ -93,6 +100,8 @@ data class RecordingContentHistory(
     val summaries: List<RecordingContentVersionRow>,
     val hasMoreTranscriptions: Boolean,
     val hasMoreSummaries: Boolean,
+    val transcriptionRevisionStamps: Map<String, HistoricalContentRevisionStamp> = emptyMap(),
+    val summaryRevisionStamps: Map<String, HistoricalContentRevisionStamp> = emptyMap(),
 )
 
 enum class RecordingContentVersionKind { TRANSCRIPTION, SUMMARY }
@@ -522,11 +531,24 @@ class Stage12CContentRepository(
         val pageSize = 25
         val transcripts = transcriptionDao.loadCompletedHistoryPage(recordingId, pageSize + 1, transcriptOffset)
         val summaries = aiSummaryDao.loadCompletedHistoryPage(recordingId, pageSize + 1, summaryOffset)
+        val transcriptRows = transcripts.take(pageSize)
+        val summaryRows = summaries.take(pageSize)
+        val transcriptMetadata = transcriptRows.associate { it.id to dao.findTranscriptionMetadata(it.id) }
         RecordingContentHistory(
             recordingId, transcriptOffset, summaryOffset, resolveEffectiveTranscription(recordingId), resolveEffectiveAiSummary(recordingId),
-            transcripts.take(pageSize).map { row ->
-                row.copy(label = dao.findTranscriptionMetadata(row.id)?.displayName?.takeIf { it.isNotBlank() } ?: row.label)
-            }, summaries.take(pageSize), transcripts.size > pageSize, summaries.size > pageSize,
+            transcriptRows.map { row ->
+                row.copy(label = transcriptMetadata[row.id]?.displayName?.takeIf { it.isNotBlank() } ?: row.label)
+            }, summaryRows, transcripts.size > pageSize, summaries.size > pageSize,
+            transcriptionRevisionStamps = transcriptRows.associate { row ->
+                val metadata = transcriptMetadata[row.id]
+                row.id to HistoricalContentRevisionStamp(metadata?.currentRevisionId,
+                    dao.maxTranscriptionRevisionNumber(row.id), metadata?.updatedAtMs)
+            },
+            summaryRevisionStamps = summaryRows.associate { row ->
+                val metadata = dao.findAiSummaryMetadata(row.id)
+                row.id to HistoricalContentRevisionStamp(metadata?.currentRevisionId,
+                    dao.maxAiSummaryRevisionNumber(row.id), metadata?.updatedAtMs)
+            },
         )
     }
 

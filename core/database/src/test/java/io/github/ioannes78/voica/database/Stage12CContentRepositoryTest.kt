@@ -237,7 +237,15 @@ class Stage12CContentRepositoryTest {
         assertTrue(!repository.deleteHistoricalRecordingContentVersion(initial, RecordingContentVersionKind.TRANSCRIPTION, TRANSCRIPTION_ID))
         assertTrue(!repository.deleteHistoricalRecordingContentVersion(initial, RecordingContentVersionKind.TRANSCRIPTION, SECOND_TRANSCRIPTION_ID))
         assertTrue(!repository.deleteHistoricalRecordingContentVersion(initial, RecordingContentVersionKind.SUMMARY, SECOND_SUMMARY_ID))
-        assertTrue(repository.deleteHistoricalRecordingContentVersion(initial, RecordingContentVersionKind.SUMMARY, SUMMARY_ID))
+        // A new revision of a non-current target does not change the current selection.
+        // It must still invalidate the old permanent-delete confirmation.
+        val revision = repository.createAiSummaryRevision(SUMMARY_ID, """{"schemaVersion":1,"title":"new revision"}""")
+        assertTrue(!repository.deleteHistoricalRecordingContentVersion(initial, RecordingContentVersionKind.SUMMARY, SUMMARY_ID))
+        assertTrue(repository.loadAiSummaryRevision(revision) != null)
+        val afterEdit = checkNotNull(repository.loadRecordingContentHistory(RECORDING_ID))
+        assertEquals(initial.currentSummary, afterEdit.currentSummary)
+        assertEquals(revision, afterEdit.summaryRevisionStamps.getValue(SUMMARY_ID).currentRevisionId)
+        assertTrue(repository.deleteHistoricalRecordingContentVersion(afterEdit, RecordingContentVersionKind.SUMMARY, SUMMARY_ID))
         assertNull(database.aiSummaryDao().findSummary(SUMMARY_ID))
         assertTrue(!repository.deleteHistoricalRecordingContentVersion(initial, RecordingContentVersionKind.TRANSCRIPTION, TRANSCRIPTION_ID))
         val refreshed = checkNotNull(repository.loadRecordingContentHistory(RECORDING_ID))
