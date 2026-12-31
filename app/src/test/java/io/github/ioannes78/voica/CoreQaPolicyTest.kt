@@ -39,7 +39,8 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CoreQaPolicyTest {
-    @Test fun validatorControlLaneTimeoutAbandonsLateCallAndDeniesReuse() = runBlocking {
+    @Test(timeout = 20_000L)
+    fun validatorControlLaneTimeoutAbandonsLateCallAndDeniesReuse() = runBlocking {
         val lane = CoreQaValidatorCallLane()
         val began = CountDownLatch(1)
         val release = CountDownLatch(1)

@@ -229,6 +229,11 @@ tasks.register("verifyProductionSigningConfiguration") {
 // outside Gradle's dependency cache. Maven Central rate limits shared CI IPs
 // with HTTP 429. Use the same Google-hosted Central mirror preferred upstream.
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    // When CI stalls at the app test task, identify the last started test without
+    // changing test selection, retry behavior, or the existing workflow timeout.
+    testLogging {
+        events("started", "failed", "skipped")
+    }
     // A CI-only positive-path test must not reuse a cache entry from an ordinary
     // local run without the pinned public manifest. The content itself is checked
     // by the workflow and Kotlin codec, and its required/optional mode is an input.

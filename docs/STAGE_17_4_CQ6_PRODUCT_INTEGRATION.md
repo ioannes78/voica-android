@@ -345,3 +345,7 @@ T-A 在现有隔离验证客户端增加一次性控制调用 lane：专用单�
 
 
 删除候选补充安全审查：历史页同时读取原 Room 版本的当前修订 ID、最高修订序号与 metadata 更新时间（无 schema 变化），在同一 Room snapshot 比较；即使当前选择不变，非当前目标新增人工修订也会使旧删除确认失效。扩展原同一实际 Room regression 验证该场景及刷新后用户重新确认；不新增 host 测试阶段。父 #3366 跑完之前不另触发 CI。
+
+
+### 集中 CI 异常耗时诊断（2027-01-01）
+#3366 Fast job 164111652772 在 GitHub live step 12 中，前置 repository gate 成功（8s），实际日志已越过 :core:database:testDebugUnitTest（没有在该处再次失败）和 app Debug Kotlin/test compile，尾部停在 :app:testDebugUnitTest，浏览器观察时该 step 已 19m33s，Fast job 约 20min；原成功 #3358 的同一 Gradle 段仅 3m31s。当前 run 尚未终态，不能推断具体 test 或将数据库完整门禁记 PASS；Quality #554 SUCCESS，Cloud #199 仍运行。CI 当前 job 30 分钟 timeout 不变；不主动取消、跳过、重试或改变 cadence。为下一批集中诊断，在原 app Test 配置仅开启 started/failed/skipped 事件日志，以定位最后启动测试（不输出额外测试数据，不改 test selection、缓存/任务、原门禁与判定）；对新增 ValidatorCallLane 回归添加 JUnit 外层 20s 硬超时，使任何意外挂起变为失败而非无限等待，原断言保持。候选未运行新 CI，等待当前 run 终态后一次晋升，不产生 APK handoff 或任何真机/模型动作。
