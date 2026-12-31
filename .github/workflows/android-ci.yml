@@ -246,6 +246,9 @@ jobs:
           print("COREQA_PRODUCT_CPU_VALIDATION_OBSERVATION bundle=true structureOnlyDenied=true closeReturnNotRelease=true actualWeights=false")
           ta_envelope = "scopedValidatorEnvelopeBindsOrderedJournalAndCannotAuthorizeRelease"
           assert ta_envelope in cpu_cases and all(cpu_cases[ta_envelope].find(k) is None for k in ("skipped","failure","error"))
+          ta_lane = "validatorControlLaneTimeoutAbandonsLateCallAndDeniesReuse"
+          assert ta_lane in cpu_cases and all(cpu_cases[ta_lane].find(k) is None for k in ("skipped","failure","error"))
+          print("CQ6_VALIDATOR_CONTROL_LANE timeoutAbandons=true lateResultDenied=true reuseDenied=true nativeReleaseProof=false")
           print("CQ6_TA_VALIDATOR_ENVELOPE exactJournal=true orderedModels=true releaseAuthorized=false nativeExecution=false")
           prep = "productFilePreparationUsesExistingLineageAndVersionContract"
           assert prep in cpu_cases and all(cpu_cases[prep].find(k) is None for k in ("skipped","failure","error"))

@@ -192,3 +192,12 @@ T-A 同一集中开发批次检查点（未推广、未实测）：现有 :model
 同一修正集中加入 B speaker candidate：既有 DiarizationCoordinator.start/OperationTarget、canonical lineage、旧 Stage9 provider/VAD/segmentation/embedding、run persist/cancel/fail 继续共用；独立 allowsProductDiarizationInference 恒 false，拒绝 real storage/resources before access。使用既有 buildProductDiarizationRequest 与同一 protected model/CPU arbiter 按固定 pinned ordered VAD + segmentation + selected embedding 绑定 ready/builtin；在 validateBundle/native 入口前记录 ownership attempt，单一重型路径，三个 persistCompletedRun 分支均拒绝发布未取得可信 native release 的成功结果，已尝试 owner/Poison 保持，不自动连接 ASR 后续运行、不创建第二引擎。保留旧 package 路径、用户选择及原 speaker alignment 契约。现阶段仍无 product host call、实际模型或 inference 授权；存在可信 release、auto-ASR→speaker 串行与结果持久化的未解决产品/物理门禁。
 
 CI 加速审查：R19 mutation test 原先每个变异重复扫描同一个全源码树。所有原逐文件断言只依赖 path/full immutable text 与本进程固定正则、常量，无跨文件数据；提取为 lru_cache(maxsize=4096) 的确定性函数，仅缓存在同进程完全相同 path+完整文本的成功验证；不同文本重新执行原完整逐文件断言，异常不缓存，global/跨文件检查仍每次执行，后继独立 CLI 启动仍完整扫描整个 tree。不减少 mutation cases、不改变 workflow cadence、timeout、APK gate 或必要检查。受限本地 source gate 及 27 项 mutation tests 全部通过（1.704 秒/实际 wall 1.795 秒）；此前 25 项相关局部源测试 84.036 秒。该对比仅局部主机实测，不代表完整仓库 CI 耗时。新增 source placement/guard/denial tests 与现有 fast XML evidence marker，Kotlin/Android compile 与 full-tree gate 仍须新确切 HEAD CI。
+
+
+### 集中批次：数据库回归修正与 T-A 控制调用边界（2027-01-01）
+
+上一确切 HEAD `148f5de286b7d2ed471fba04525bf52075fcbd8a`：Android PR CI #3365 (52960059933) FAILURE，Fast job 163970444665 已进入单元测试/Debug 编译，:core:database:testDebugUnitTest 共 115 项、1 项失败，`recordingHistorySelectionUsesExistingIndexAndRejectsStaleOrInactiveRequests` AssertionError。Quality #553 (52960059990) PASS，Cloud #198 (52960059981) PASS，Production #1966 SKIPPED，不能将该 HEAD 视为整体 PASS。源码检查确认原测试通过 `findRecordingDocuments` 读取总结 ID，但该 DAO 的固定过滤条件为 documentType='RECORDING'，不返回任何总结索引；修正为直接核验现有 summary 索引 ID 及现有 FTS 按 summary 类型检索结果，保持原期望、不改变生产查询契约、不降低测试要求。具体断言仍由下一次完整 CI 证实。
+
+T-A 在现有隔离验证客户端增加一次性控制调用 lane：专用单线程、有限等待（接口描述符、HANDSHAKE/START/STATUS/FINISH、进程退出记录六处）、超时/取消/异常后永久废弃本 lane，拒绝迟到结果及复用；不打断未知 native owner，不杀进程，不把超时当作释放。finally 先记录未确认释放/保留 Poison，后关闭 lane 及执行连接/死亡观察清理；OS bind/unbind/linkToDeath 清理本身仍可能阻塞，物理平台行为、可信 native release 仍未获验收。无真实调用、无授权开关变化、无 manifest/存储/冻结 Direct/Long 契约变化，P6/P7B 继续关闭。
+
+本次工作区维护后重新由 GitHub exact HEAD 恢复 38 个依赖源码文件并分别比对 Git blob SHA；候选受限 source gate PASS，28 项 mutation tests PASS (1.090s)，两个 Python 文件语法和 workflow YAML PASS。此测试是局部 fixture 而非全仓库或 Android/Kotlin 编译；真实 Kotlin 回归、完整全树扫描和 exact HEAD CI 仍待确认。保持既有 CI cadence 和检查，仅增加本 lane named XML evidence marker；无 APK handoff、无实际模型读取/安装/激活/推理、无真机操作、main 不变。

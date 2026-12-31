@@ -15,12 +15,57 @@ import io.github.ioannes78.voica.model.CpuCandidateBackendSelection
 import io.github.ioannes78.voica.model.CpuCandidateCloseObservation
 import io.github.ioannes78.voica.model.CpuCandidateValidationCoverage
 import io.github.ioannes78.voica.model.CpuCandidateValidationObservation
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+
+/**
+ * Bounds the parent's wait for synchronous Binder/control calls, not native execution.
+ * An abandoned lane cannot be reused; a late result cannot become release evidence.
+ * Do not interrupt an unknown native owner or infer termination from timeout.
+ */
+internal class CoreQaValidatorCallLane : AutoCloseable {
+    private val executor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "coreqa-validator-control").apply { isDaemon = true }
+    }
+    private val abandoned = AtomicBoolean(false)
+    private val inFlight = AtomicBoolean(false)
+
+    suspend fun <T> call(timeoutMs: Long, operation: () -> T): T {
+        require(timeoutMs > 0L)
+        currentCoroutineContext().ensureActive()
+        check(!abandoned.get() && inFlight.compareAndSet(false, true))
+        val result = CompletableDeferred<T>()
+        try {
+            check(!abandoned.get())
+            executor.execute {
+                val outcome = runCatching { operation() }
+                inFlight.set(false)
+                if (!abandoned.get()) {
+                    outcome.fold({ result.complete(it) }, { result.completeExceptionally(it) })
+                }
+            }
+            val value = withTimeout(timeoutMs) { result.await() }
+            check(!abandoned.get())
+            return value
+        } catch (failure: Throwable) {
+            abandoned.set(true)
+            result.cancel()
+            throw failure
+        }
+    }
+
+    override fun close() {
+        abandoned.set(true)
+        executor.shutdown()
+    }
+}
 
 /** Correlated observation for independent device review, not authorization. */
 internal class CoreQaValidationTerminalObservation internal constructor(
@@ -76,6 +121,7 @@ internal class CoreQaIsolatedValidationClient(private val application: Applicati
                 connected.completeExceptionally(IllegalStateException("validator returned no binder"))
             }
         }
+        val control = CoreQaValidatorCallLane()
         var bound = false
         var attempted = false
         var death: CoreQaValidatorDeathObservation? = null
@@ -91,8 +137,8 @@ internal class CoreQaIsolatedValidationClient(private val application: Applicati
             check(bound)
             val remote = withTimeout(15_000L) { connected.await() }
             check(!bindingUncertain.get() && remote !is Binder &&
-                remote.interfaceDescriptor == CoreQaValidationWire.DESCRIPTOR)
-            val hello = exchange(remote, envelope, CoreQaValidationWire.HANDSHAKE)
+                control.call(10_000L) { remote.interfaceDescriptor } == CoreQaValidationWire.DESCRIPTOR)
+            val hello = control.call(10_000L) { exchange(remote, envelope, CoreQaValidationWire.HANDSHAKE) }
             check(hello.phase == CoreQaValidationWorkerPhase.HANDSHAKEN && hello.observation == null)
             check(hello.remotePid > 0 && hello.remotePid != Process.myPid())
             val afterHandshakeMs = System.currentTimeMillis()
@@ -100,7 +146,7 @@ internal class CoreQaIsolatedValidationClient(private val application: Applicati
             death = deathObserver
             check(!deathObserver.callbackObserved && !bindingUncertain.get())
 
-            val start = exchange(remote, envelope, CoreQaValidationWire.START)
+            val start = control.call(10_000L) { exchange(remote, envelope, CoreQaValidationWire.START) }
             check(start.remotePid == hello.remotePid &&
                 start.phase in setOf(CoreQaValidationWorkerPhase.RUNNING, CoreQaValidationWorkerPhase.VALIDATED,
                     CoreQaValidationWorkerPhase.FAILED))
@@ -109,7 +155,7 @@ internal class CoreQaIsolatedValidationClient(private val application: Applicati
                 while (state.phase == CoreQaValidationWorkerPhase.RUNNING) {
                     check(!bindingUncertain.get() && !deathObserver.callbackObserved)
                     delay(200L)
-                    state = exchange(remote, envelope, CoreQaValidationWire.STATUS)
+                    state = control.call(10_000L) { exchange(remote, envelope, CoreQaValidationWire.STATUS) }
                     check(state.remotePid == hello.remotePid)
                 }
                 state
@@ -121,7 +167,7 @@ internal class CoreQaIsolatedValidationClient(private val application: Applicati
                     CpuCandidateValidationObservation(attempt.records.map { it.snapshot.descriptor }, value.runtimeId,
                         value.runtimeVersion, value.coverage, value.backend, value.close))
             }
-            val finish = exchange(remote, envelope, CoreQaValidationWire.FINISH)
+            val finish = control.call(10_000L) { exchange(remote, envelope, CoreQaValidationWire.FINISH) }
             check(finish.remotePid == hello.remotePid && finish.phase == CoreQaValidationWorkerPhase.EXIT_REQUESTED &&
                 finish.observation == terminal.observation)
             withTimeout(15_000L) {
@@ -138,8 +184,10 @@ internal class CoreQaIsolatedValidationClient(private val application: Applicati
                 while (match == null) {
                     val now = System.currentTimeMillis()
                     check(now >= afterHandshakeMs && !bindingUncertain.get())
-                    val exitRecords = checkNotNull(application.getSystemService(ActivityManager::class.java))
-                        .getHistoricalProcessExitReasons(application.packageName, hello.remotePid, 8)
+                    val exitRecords = control.call(10_000L) {
+                        checkNotNull(application.getSystemService(ActivityManager::class.java))
+                            .getHistoricalProcessExitReasons(application.packageName, hello.remotePid, 8)
+                    }
                     val exact = exitRecords.filter { it.pid == hello.remotePid &&
                         it.processName == application.packageName + MODEL_VALIDATOR_PROCESS_SUFFIX &&
                         it.realUid == application.applicationInfo.uid && it.timestamp in afterHandshakeMs..now &&
@@ -155,13 +203,16 @@ internal class CoreQaIsolatedValidationClient(private val application: Applicati
             CoreQaValidationTerminalObservation(attempt, resultReview, hello.remotePid, exited.timestamp)
         } finally {
             try {
-                if (bound) application.unbindService(connection)
+                // Close admission before potentially blocking OS cleanup.
+                // Device-reviewed native release authority does not exist in this build.
+                if (attempted) admission.completeProtectedCpuTask(scope, releaseConfirmed = false)
+                else admission.cancelUnusedProtectedCpuTask(scope)
             } finally {
-                try { death?.close() } finally {
-                    // Device-reviewed native release authority does not exist in this build.
-                    // Do not turn an observation into permission with a boolean.
-                    if (attempted) admission.completeProtectedCpuTask(scope, releaseConfirmed = false)
-                    else admission.cancelUnusedProtectedCpuTask(scope)
+                control.close()
+                try {
+                    if (bound) application.unbindService(connection)
+                } finally {
+                    death?.close()
                 }
             }
         }

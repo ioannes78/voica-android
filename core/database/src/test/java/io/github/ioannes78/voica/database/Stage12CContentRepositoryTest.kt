@@ -210,8 +210,12 @@ class Stage12CContentRepositoryTest {
         assertTrue(repository.adoptRecordingContentVersion(updated, RecordingContentVersionKind.SUMMARY, SECOND_SUMMARY_ID))
         val final = checkNotNull(repository.loadRecordingContentHistory(RECORDING_ID))
         assertEquals(SECOND_SUMMARY_ID, final.currentSummary?.summaryId)
-        val indexedSummaries = UnifiedSearchRepository(database).findRecordingDocuments(listOf(RECORDING_ID))
-            .mapNotNull { it.aiSummaryId }.toSet()
+        // findRecordingDocuments intentionally returns only RECORDING metadata.
+        // Check both the actual summary index and the FTS results from the selected version.
+        assertEquals(setOf(SECOND_SUMMARY_ID), database.searchDao().findIndexedAiSummaryIds().toSet())
+        val indexedSummaries = UnifiedSearchRepository(database).search(
+            "summary", setOf(SearchDocumentTypeValue.SUMMARY_TITLE_OVERVIEW, SearchDocumentTypeValue.SUMMARY_ITEM),
+        ).filter { it.recordingId == RECORDING_ID }.mapNotNull { it.aiSummaryId }.toSet()
         assertEquals(setOf(SECOND_SUMMARY_ID), indexedSummaries)
         assertEquals(2, final.transcriptions.size)
         assertEquals(2, final.summaries.size)

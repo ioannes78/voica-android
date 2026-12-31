@@ -201,7 +201,7 @@ def validate_source_file(path, text):
     if path not in (PRODUCT_CPU_FILE, PRODUCT_TASK_FILE, PRODUCT_FILE_PREP, PRODUCT_SUMMARY_PREP):
         assert PRODUCT_TASK_SYMBOLS.search(text) is None, f"Product task request outside reviewed scope: {path}"
     if path != PRODUCT_VALIDATION_CLIENT_FILE:
-        assert not re.search(r"\b(?:CoreQaIsolatedValidationClient|CoreQaValidationTerminalObservation)\b", text), f"Validator parent outside reviewed candidate: {path}"
+        assert not re.search(r"\b(?:CoreQaIsolatedValidationClient|CoreQaValidationTerminalObservation|CoreQaValidatorCallLane)\b", text), f"Validator parent outside reviewed candidate: {path}"
     if path == FILE_PIPELINE_COORDINATOR:
         assert PRODUCT_CPU_SYMBOLS.findall(text) == [
             "CoreQaProductCpuAdmission", "CoreQaProductCpuAdmission", "CoreQaProtectedCpuTask",
@@ -324,6 +324,12 @@ def validate(sources):
     assert client.count("completeProtectedCpuTask(") == 1
     assert "CoreQaValidatorDeathObservation.observe(attempt, remote)" in client
     assert "ApplicationExitInfo.REASON_EXIT_SELF" in client
+    assert client.count("control.call(10_000L)") == 6
+    assert "withTimeout(timeoutMs) { result.await() }" in client
+    assert "if (!abandoned.get()) {" in client and "abandoned.set(true)" in client
+    assert "executor.shutdown()" in client and "shutdownNow" not in client
+    assert client.index("completeProtectedCpuTask(scope, releaseConfirmed = false)") < client.index("control.close()")
+    assert client.index("control.close()") < client.rindex("application.unbindService(connection)")
     assert not re.search(r"\b(?:confirmProductModelAfterValidation|activateConfirmedProductModel|killProcess|exitProcess)\s*\(", client), "Parent observation cannot write confirmation or kill processes"
     protocol = sources[PRODUCT_VALIDATION_PROTOCOL_FILE]
     assert "check(CoreQaPolicy.allowsProductCpuValidation(application.packageName))" in protocol

@@ -9,6 +9,12 @@ import io.github.ioannes78.voica.model.CpuCandidateCloseObservation
 import io.github.ioannes78.voica.sherpa.SherpaModelCandidateValidator
 import io.github.ioannes78.voica.sherpa.SherpaRuntime
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.nio.file.Files
 import io.github.ioannes78.voica.model.ActiveModel
 import io.github.ioannes78.voica.model.ModelCatalogCodec
@@ -33,6 +39,41 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CoreQaPolicyTest {
+    @Test fun validatorControlLaneTimeoutAbandonsLateCallAndDeniesReuse() = runBlocking {
+        val lane = CoreQaValidatorCallLane()
+        val began = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val ended = CountDownLatch(1)
+        val attempts = AtomicInteger(0)
+        try {
+            val pending = async(Dispatchers.Default) {
+                runCatching {
+                    lane.call(1_000L) {
+                        began.countDown()
+                        try {
+                            check(release.await(10, TimeUnit.SECONDS))
+                            42
+                        } finally {
+                            ended.countDown()
+                        }
+                    }
+                }
+            }
+            assertTrue(began.await(5, TimeUnit.SECONDS))
+            assertTrue(withTimeout(5_000L) { pending.await() }.isFailure)
+            assertEquals(1L, ended.count)
+            assertTrue(runCatching { lane.call(100L) { attempts.incrementAndGet() } }.isFailure)
+            assertEquals(0, attempts.get())
+            release.countDown()
+            assertTrue(ended.await(5, TimeUnit.SECONDS))
+            assertTrue(runCatching { lane.call(100L) { attempts.incrementAndGet() } }.isFailure)
+            assertEquals(0, attempts.get())
+        } finally {
+            release.countDown()
+            lane.close()
+        }
+    }
+
     @Test fun currentTextExportUsesExactVisibleContentAndNeverFallsBackFromBrokenRevision() {
         val snapshot = RecordingCurrentContentSnapshot(
             recordingId = "recording", transcription = EffectiveTranscriptionRef("transcript", "revision"),

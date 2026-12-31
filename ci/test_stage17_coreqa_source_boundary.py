@@ -50,6 +50,22 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             boundary.validate(mutated)
 
+    def test_ta_parent_control_timeout_cannot_be_bypassed(self):
+        for change in (
+            lambda text: text.replace("control.call(10_000L) { exchange(remote, envelope, CoreQaValidationWire.START) }",
+                                      "exchange(remote, envelope, CoreQaValidationWire.START)"),
+            lambda text: text.replace("if (!abandoned.get()) {", "if (true) {"),
+            lambda text: text.replace("executor.shutdown()", "executor.shutdownNow()"),
+        ):
+            mutated = dict(self.sources)
+            mutated[boundary.PRODUCT_VALIDATION_CLIENT_FILE] = change(mutated[boundary.PRODUCT_VALIDATION_CLIENT_FILE])
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+        mutated = dict(self.sources)
+        mutated[boundary.MAIN + "Injected.kt"] = "fun bypass() = CoreQaValidatorCallLane()"
+        with self.assertRaises(AssertionError):
+            boundary.validate(mutated)
+
     def test_ta_worker_handshake_remains_denied_outside_reviewed_scope(self):
         mutated = dict(self.sources)
         mutated[boundary.MAIN + "CoreQaPolicy.kt"] = mutated[boundary.MAIN + "CoreQaPolicy.kt"].replace(
