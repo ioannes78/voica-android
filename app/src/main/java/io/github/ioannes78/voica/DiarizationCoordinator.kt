@@ -1,5 +1,6 @@
 package io.github.ioannes78.voica
 
+import android.content.Context
 import android.content.res.AssetManager
 import io.github.ioannes78.voica.audio.PcmSourceResolver
 import io.github.ioannes78.voica.database.CanonicalTranscriptionLineage
@@ -267,6 +268,41 @@ class DiarizationCoordinator(
     val alignmentState: StateFlow<SpeakerAlignmentRunState> =
         mutableAlignmentState.asStateFlow()
 
+    private data class ProtectedDiarizationExecution(
+        val context: Context,
+        val taskId: String,
+        val admission: CoreQaProductCpuAdmission,
+        val observe: () -> CoreQaProductCpuObservation,
+    )
+
+    /** Candidate for a separate, serialized product speaker task after ASR
+     * releases its owner, or an explicitly initiated task. Not wired to host;
+     * device-qualified release and independent inference gate remain closed. */
+    internal fun startProtectedProductDiarization(
+        context: Context,
+        recordingId: String,
+        taskId: String,
+        speechSettings: LocalSpeechSettings,
+        expectedTranscription: TranscriptionEntity?,
+        admission: CoreQaProductCpuAdmission,
+        observe: () -> CoreQaProductCpuObservation,
+    ): Boolean {
+        val app = context.applicationContext
+        check(CoreQaPolicy.allowsProductDiarizationInference(app.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        require(recordingId.isNotBlank() && taskId.isNotBlank())
+        synchronized(lock) {
+            if (currentJob?.isActive == true) return false
+            val choice = speechSettings.speakerCount
+            val config = choice.toStage16BDiarizationConfig(speechSettings.diarization)
+            val job = scope.launch {
+                runDiarization(recordingId, config, speechSettings, choice, expectedTranscription,
+                    ProtectedDiarizationExecution(app, taskId, admission, observe))
+            }
+            installCurrentJob(job, OperationTarget.Recording(recordingId))
+            return true
+        }
+    }
+
     fun start(
         recordingId: String,
         config: DiarizationConfig? = null,
@@ -414,9 +450,12 @@ class DiarizationCoordinator(
         speechSettings: LocalSpeechSettings,
         requestedSpeakerCount: SpeakerCountChoice?,
         expectedTranscription: TranscriptionEntity? = null,
+        product: ProtectedDiarizationExecution? = null,
     ) {
         var runId: String? = null
         var leases: List<ModelLease> = emptyList()
+        var protectedTask: CoreQaProtectedCpuTask? = null
+        var productAttempted = false
 
         try {
             if (!isRecordingActive(recordingId)) return
@@ -446,20 +485,38 @@ class DiarizationCoordinator(
             }
 
             val singleSpeakerFastPath = requestedSpeakerCount == SpeakerCountChoice.ONE
-            val models =
-                resolveActiveModels(
-                    speakerEmbeddingModel = speechSettings.speakerEmbeddingModel,
-                )
+            val models = if (product == null) {
+                resolveActiveModels(speakerEmbeddingModel = speechSettings.speakerEmbeddingModel)
+            } else {
+                check(CoreQaPolicy.allowsProductDiarizationInference(product.context.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+                val coroutine = currentCoroutineContext()
+                val reserved = checkNotNull(product.admission.reservePreparedDiarizationTask(
+                    product.context.packageName, product.taskId, speechSettings, product.context.noBackupFilesDir,
+                    { asset -> product.context.assets.open(asset) }, { coroutine.ensureActive() }, product.observe,
+                )) { "CPU owner unavailable" }
+                protectedTask = reserved
+                val bound = product.admission.bindPreparedDiarizationModels(product.context.packageName, reserved,
+                    product.taskId, speechSettings)
+                check(bound.map { it.descriptor.modelId } ==
+                    listOf(Stage8ModelIds.VAD, Stage9ModelIds.SEGMENTATION, speechSettings.speakerEmbeddingModel.modelId()))
+                ActiveDiarizationModels(bound[0], bound[1], bound[2])
+            }
             val performance = speechSettings.resolveStage16BDiarizationPerformance()
-            val leasedModels = if (singleSpeakerFastPath) listOf(models.vad) else models.all
-            leases =
-                leasedModels.map { active ->
+            if (product == null) {
+                val leasedModels = if (singleSpeakerFastPath) listOf(models.vad) else models.all
+                leases = leasedModels.map { active ->
                     modelUseRegistry.acquire(
                         modelId = active.descriptor.modelId,
                         version = active.descriptor.version,
                         revision = active.descriptor.revision,
                     )
                 }
+            } else {
+                input.requireCurrent()
+                check(CoreQaPolicy.allowsProductDiarizationInference(product.context.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+                product.admission.recordProtectedCpuOwnershipAttempt(checkNotNull(protectedTask), product.observe)
+                productAttempted = true
+            }
 
             if (!singleSpeakerFastPath) {
                 engineProvider.validateBundle(
@@ -537,6 +594,7 @@ class DiarizationCoordinator(
                     phase = DiarizationPhase.PERSISTING,
                 )
                 input.requireCurrent()
+                check(product == null) { "CoreQA product native release is unqualified" }
                 diarizationRepository.persistCompletedRun(
                     runId = createdRunId,
                     expectedLineage = lineage,
@@ -578,6 +636,7 @@ class DiarizationCoordinator(
                     phase = DiarizationPhase.PERSISTING,
                 )
                 input.requireCurrent()
+                check(product == null) { "CoreQA product native release is unqualified" }
                 diarizationRepository.persistCompletedRun(
                     runId = createdRunId,
                     expectedLineage = lineage,
@@ -631,6 +690,7 @@ class DiarizationCoordinator(
                 phase = DiarizationPhase.PERSISTING,
             )
             input.requireCurrent()
+            check(product == null) { "CoreQA product native release is unqualified" }
             diarizationRepository.persistCompletedRun(
                 runId = createdRunId,
                 expectedLineage = lineage,
@@ -695,6 +755,10 @@ class DiarizationCoordinator(
                     message = error.message ?: error::class.java.simpleName,
                 )
         } finally {
+            if (product != null) protectedTask?.let { retained ->
+                if (productAttempted) product.admission.completeProtectedCpuTask(retained, releaseConfirmed = false)
+                else product.admission.cancelUnusedProtectedCpuTask(retained)
+            }
             releaseLeases(leases)
         }
     }

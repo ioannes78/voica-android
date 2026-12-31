@@ -273,6 +273,7 @@ jobs:
                            "productStorageBackedAdmissionRejectsCallerFabricatedReadiness"}
           assert task_expected <= cpu_cases.keys(), "product task dependency coverage missing"
           assert all(cpu_cases[name].find(k) is None for name in task_expected for k in ("skipped","failure","error"))
+          print("CQ6_PRODUCT_SPEAKER_ENTRY exactDependencyPlan=true realStorageDenied=true resourceReadDenied=true nativeExecution=false")
           local_stage = ET.parse(Path("core/model/build/test-results/test/TEST-io.github.ioannes78.voica.model.ModelPackageExtractorTest.xml")).getroot()
           local_stage_expected = {
               "scopedLocalPackageStagesExactFilesAndSnapshotWithoutActivationOrSourceDeletion",

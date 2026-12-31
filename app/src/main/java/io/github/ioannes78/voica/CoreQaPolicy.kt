@@ -49,6 +49,7 @@ internal object CoreQaPolicy {
     fun allowsProductCpuValidation(applicationId: String): Boolean = isCoreQa(applicationId) && false
     // Business inference is independently gated; validator evidence does not grant it.
     fun allowsProductFileInference(applicationId: String): Boolean = isCoreQa(applicationId) && false
+    fun allowsProductDiarizationInference(applicationId: String): Boolean = isCoreQa(applicationId) && false
     fun allowsProductSummaryInference(applicationId: String): Boolean = isCoreQa(applicationId) && false
 
     // R3 library only: bounded PCM WAV from a user-selected local Android provider.

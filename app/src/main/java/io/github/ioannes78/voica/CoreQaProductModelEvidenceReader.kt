@@ -291,6 +291,13 @@ internal class CoreQaProtectedModelUse internal constructor(
         return readyModels.getValue(expected.descriptor.modelId)
     }
 
+    @Synchronized
+    internal fun bindProtectedDiarizationModels(applicationId: String, expected: List<ModelDescriptorSnapshot>): List<ActiveModel> {
+        check(CoreQaPolicy.allowsProductDiarizationInference(applicationId)) { CoreQaPolicy.EXECUTION_DENIED }
+        requireExactReadyModelBinding(expected)
+        return expected.map { readyModels.getValue(it.descriptor.modelId) }
+    }
+
     /** Validation metadata from the exact verified storage readback. The
      * protected lease remains owned by the task; no model path is returned. */
     @Synchronized

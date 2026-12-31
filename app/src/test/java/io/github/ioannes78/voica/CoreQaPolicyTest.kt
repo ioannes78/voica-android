@@ -60,6 +60,7 @@ class CoreQaPolicyTest {
             assertFalse(CoreQaPolicy.allowsProductGemmaDiscard(id))
             assertFalse(CoreQaPolicy.allowsProductCpuValidation(id))
             assertFalse(CoreQaPolicy.allowsProductFileInference(id))
+            assertFalse(CoreQaPolicy.allowsProductDiarizationInference(id))
             assertFalse(CoreQaPolicy.allowsProductSummaryInference(id))
             assertFalse(CoreQaPolicy.allowsProductModelInstallation(id))
         }
@@ -490,6 +491,19 @@ class CoreQaPolicyTest {
     @Test fun productTaskRequestsReuseFileSpeechAndSummaryContracts() {
         val asset = cpuAdmissionAsset() ?: return
         val gate = CoreQaProductCpuAdmission.forPinnedProductCpuTest(asset.inputStream())
+        // The actual speaker-entry path must deny before storage or resource reads.
+        val root = File("not-opened-product-speaker-test")
+        var calls = 0
+        for (id in listOf(CoreQaPolicy.PACKAGE, "io.github.ioannes78.voica", "io.github.ioannes78.voica.qa",
+            "io.github.ioannes78.voica.m4blab")) {
+            assertThrows(IllegalStateException::class.java) {
+                gate.reservePreparedDiarizationTask(id, "speaker", LocalSpeechSettings(), root,
+                    { calls++; error("must not open a model") }, { calls++ }) {
+                    calls++; error("must not observe resources")
+                }
+            }
+        }
+        assertEquals(0, calls)
         val fast = buildProductFileAsrRequest("fast", TranscriptionMode.FAST, LocalSpeechSettings())
         val balanced = buildProductFileAsrRequest("balanced", TranscriptionMode.HIGH_QUALITY, LocalSpeechSettings())
         val itn = buildProductFileAsrRequest("itn", TranscriptionMode.HIGH_QUALITY,

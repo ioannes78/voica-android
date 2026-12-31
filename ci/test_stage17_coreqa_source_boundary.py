@@ -361,5 +361,35 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 boundary.validate(mutated)
 
+    def test_product_speaker_runtime_bridge_does_not_open_host_or_unqualified_release(self):
+        for name in ("startProtectedProductDiarization", "reservePreparedDiarizationTask",
+                     "bindPreparedDiarizationModels", "bindProtectedDiarizationModels", "allowsProductDiarizationInference"):
+            mutated = dict(self.sources)
+            mutated["app/src/coreQaProduct/java/Injected.kt"] = f"fun bypass() = {name}()"
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+
+    def test_protected_model_bindings_must_remain_in_task_scope(self):
+        boundary.validate(self.sources)  # Warm deterministic per-file cache.
+        for symbol in ("bindProtectedFileModels", "bindProtectedSummaryModel", "bindProtectedDiarizationModels"):
+            mutated = dict(self.sources)
+            path = boundary.PRODUCT_CPU_FILE
+            text = mutated[path].replace(f"fun {symbol}(", f"fun misplaced_{symbol}(", 1)
+            text = text.replace("internal class CoreQaProductHeavyArbiter {",
+                f"internal class CoreQaProductHeavyArbiter {{\n    fun {symbol}() = Unit", 1)
+            mutated[path] = text
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+        path = boundary.PRODUCT_DIARIZATION_COORDINATOR
+        for before, after in (
+            ("completeProtectedCpuTask(retained, releaseConfirmed = false)", "completeProtectedCpuTask(retained, releaseConfirmed = true)"),
+            ('check(product == null) { "CoreQA product native release is unqualified" }', "check(true)"),
+            ("check(CoreQaPolicy.allowsProductDiarizationInference(app.packageName))", "check(true)"),
+        ):
+            mutated = dict(self.sources)
+            mutated[path] = mutated[path].replace(before, after, 1)
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+
 if __name__ == "__main__":
     unittest.main()

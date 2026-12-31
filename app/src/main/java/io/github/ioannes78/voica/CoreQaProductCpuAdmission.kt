@@ -402,6 +402,31 @@ internal class CoreQaProductCpuAdmission private constructor(
         }
     }
 
+    /** The existing speaker selection and exact pinned model set use the same
+     * arbiter/storage lease as file ASR and summary. No second provider. */
+    fun reservePreparedDiarizationTask(
+        applicationId: String,
+        taskId: String,
+        settings: LocalSpeechSettings,
+        privateRoot: java.io.File,
+        openBuiltinAsset: (String) -> InputStream,
+        checkCancelled: () -> Unit,
+        observe: () -> CoreQaProductCpuObservation,
+    ): CoreQaProtectedCpuTask? {
+        check(CoreQaPolicy.allowsProductDiarizationInference(applicationId)) { CoreQaPolicy.EXECUTION_DENIED }
+        val request = buildProductDiarizationRequest(taskId, settings)
+        checkCancelled()
+        return reserveProtectedProductCpuTask(request, privateRoot, openBuiltinAsset, checkCancelled, observe)
+    }
+
+    fun bindPreparedDiarizationModels(applicationId: String, scope: CoreQaProtectedCpuTask,
+        taskId: String, settings: LocalSpeechSettings): List<ActiveModel> {
+        check(CoreQaPolicy.allowsProductDiarizationInference(applicationId)) { CoreQaPolicy.EXECUTION_DENIED }
+        val request = buildProductDiarizationRequest(taskId, settings)
+        return scope.bindProtectedDiarizationModels(applicationId, request,
+            request.modelIds.map { inventory.getValue(it) })
+    }
+
     /** Bookkeeping only. Always refresh resource observations under the still
      * held storage/use protection. Future native adapter must have independent authorization. */
     fun recordProtectedCpuOwnershipAttempt(scope: CoreQaProtectedCpuTask, observe: () -> CoreQaProductCpuObservation) {
@@ -488,13 +513,6 @@ internal class CoreQaProductHeavyArbiter {
         check(owner === lease)
         if (protection != null) retainedProtection = protection
         poisoned = true
-    }
-
-    @Synchronized
-    internal fun bindProtectedSummaryModel(applicationId: String, prepared: CoreQaPreparedSummaryRuntime): ActiveModel {
-        check(CoreQaPolicy.allowsProductSummaryInference(applicationId)) { CoreQaPolicy.EXECUTION_DENIED }
-        requirePreparedSummaryModelBinding(prepared.cpuRequest, prepared.model)
-        return protection.bindProtectedSummaryModel(applicationId, prepared.model)
     }
 
     @Synchronized
@@ -588,6 +606,22 @@ internal class CoreQaProtectedCpuTask internal constructor(
         check(phase == Phase.RESERVED && reservation.request == expectedRequest &&
             expectedRequest.task == CoreQaCpuTask.STRUCTURED_SUMMARY)
         protection.requireExactReadyModelBinding(listOf(snapshot))
+    }
+
+    @Synchronized
+    internal fun bindProtectedSummaryModel(applicationId: String, prepared: CoreQaPreparedSummaryRuntime): ActiveModel {
+        check(CoreQaPolicy.allowsProductSummaryInference(applicationId)) { CoreQaPolicy.EXECUTION_DENIED }
+        requirePreparedSummaryModelBinding(prepared.cpuRequest, prepared.model)
+        return protection.bindProtectedSummaryModel(applicationId, prepared.model)
+    }
+
+    @Synchronized
+    internal fun bindProtectedDiarizationModels(applicationId: String, expectedRequest: CoreQaProductCpuRequest,
+        snapshots: List<ModelDescriptorSnapshot>): List<ActiveModel> {
+        check(CoreQaPolicy.allowsProductDiarizationInference(applicationId)) { CoreQaPolicy.EXECUTION_DENIED }
+        check(phase == Phase.RESERVED && reservation.request == expectedRequest &&
+            expectedRequest.task == CoreQaCpuTask.DIARIZATION)
+        return protection.bindProtectedDiarizationModels(applicationId, snapshots)
     }
 
     @Synchronized
