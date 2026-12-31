@@ -530,6 +530,23 @@ internal class CoreQaProtectedCpuTask internal constructor(
     private enum class Phase { RESERVED, ATTEMPTED, RELEASED, POISONED }
     private var phase = Phase.RESERVED
     val executionAllowed: Boolean get() = false
+    private var validationAttempt: CoreQaProductValidationAttempt? = null
+
+    /** T-A: mint a one-attempt identity from the still-held protected
+     * storage/journal evidence. No execution, IPC or release permission. */
+    @Synchronized
+    internal fun prepareProductValidationAttempt(): CoreQaProductValidationAttempt {
+        check(phase == Phase.RESERVED && reservation.request.task == CoreQaCpuTask.MODEL_VALIDATION)
+        check(validationAttempt == null)
+        val request = reservation.request
+        val prepared = CoreQaProductValidationAttempt(
+            attemptId = java.util.UUID.randomUUID().toString(),
+            taskId = request.taskId,
+            records = protection.requireExactValidationRecords(request.modelIds),
+        )
+        validationAttempt = prepared
+        return prepared
+    }
 
     @Synchronized
     internal fun requirePreparedFileModelBinding(

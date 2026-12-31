@@ -3,6 +3,7 @@ package io.github.ioannes78.voica
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -12,19 +13,24 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.ioannes78.voica.ai.AiSummaryRevisionCodec
 import io.github.ioannes78.voica.database.RecordingCurrentContentSnapshot
+import io.github.ioannes78.voica.database.RecordingContentHistory
+import io.github.ioannes78.voica.database.RecordingContentVersionKind
+import io.github.ioannes78.voica.database.RecordingContentVersionRow
 import io.github.ioannes78.voica.database.Stage12CContentRepository
 import io.github.ioannes78.voica.database.TranscriptRevisionTimingQualityValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Read-only product content surface using the same Room selection and revision contracts.
- * No inference, restore, adoption, retries, or task mutations. */
+/** Product content surface using the same Room selection and revision contracts.
+ * Explicit completed-version selection only; no inference, restore or task mutations. */
 @Composable
 internal fun CoreQaRecordingContentPanel(
     recordingId: String,
@@ -33,6 +39,7 @@ internal fun CoreQaRecordingContentPanel(
     evidenceSeekAvailable: Boolean,
     onSeekEvidence: (String, String) -> Unit,
     onSeekTranscript: (String, String) -> Unit,
+    onAdopt: suspend (RecordingContentHistory, RecordingContentVersionKind, String) -> Boolean,
 ) {
     // Dispose all loaded text when the foreground recording changes or the activity pauses.
     if (!foreground) return
@@ -42,7 +49,7 @@ internal fun CoreQaRecordingContentPanel(
         Column(modifier = Modifier.padding(16.dp)) {
             Text("转写与总结", style = MaterialTheme.typography.titleMedium)
             Text(CoreQaPolicy.EXECUTION_DENIED, style = MaterialTheme.typography.bodySmall)
-            Text("仅查看已有完成结果，不会启动模型。", style = MaterialTheme.typography.bodySmall)
+            Text("查看并管理已有完成结果，不会启动模型。", style = MaterialTheme.typography.bodySmall)
             if (!opened) {
                 Button(onClick = { opened = true }) { Text("查看已有内容") }
             } else {
@@ -65,7 +72,10 @@ internal fun CoreQaRecordingContentPanel(
                         loaded == null -> Text("正在读取本地内容…")
                         loaded.isFailure -> Text("读取内容失败，请刷新。", color = MaterialTheme.colorScheme.error)
                         loaded.getOrNull()?.recordingId != recordingId -> Text("录音不存在或不可用。")
-                        else -> CurrentContent(requireNotNull(loaded.getOrNull()), evidenceSeekAvailable, onSeekEvidence, onSeekTranscript)
+                        else -> {
+                            CurrentContent(requireNotNull(loaded.getOrNull()), evidenceSeekAvailable, onSeekEvidence, onSeekTranscript)
+                            RecordingVersionHistory(recordingId, repository, onAdopt, onChanged = { refresh++ })
+                        }
                     }
                 }
             }
@@ -161,4 +171,111 @@ private fun CurrentContent(content: RecordingCurrentContentSnapshot, evidenceSee
         }
         Text("只定位原始证据；不代表人工修订内容的全部证据。", style = MaterialTheme.typography.bodySmall)
     }
+}
+
+@Composable
+private fun RecordingVersionHistory(
+    recordingId: String,
+    repository: Stage12CContentRepository,
+    onAdopt: suspend (RecordingContentHistory, RecordingContentVersionKind, String) -> Boolean,
+    onChanged: () -> Unit,
+) {
+    var opened by remember { mutableStateOf(false) }
+    var transcriptOffset by remember { mutableStateOf(0) }
+    var summaryOffset by remember { mutableStateOf(0) }
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    TextButton(enabled = !busy, onClick = { opened = !opened }) {
+        Text(if (opened) "收起历史版本" else "历史版本")
+    }
+    if (!opened) return
+    val result by produceState<Result<RecordingContentHistory?>?>(null, recordingId, transcriptOffset, summaryOffset) {
+        value = null
+        value = withContext(Dispatchers.IO) {
+            try {
+                Result.success(repository.loadRecordingContentHistory(recordingId, transcriptOffset, summaryOffset))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Result.failure(IllegalStateException("读取版本失败"))
+            }
+        }
+    }
+    val loaded = result
+    val history = loaded?.getOrNull()
+    if (loaded == null) {
+        Text("正在读取历史版本…")
+        return
+    }
+    if (history != null && (history.transcriptOffset != transcriptOffset || history.summaryOffset != summaryOffset)) {
+        Text("正在读取历史版本…")
+        return
+    }
+    if (history == null || history.recordingId != recordingId) {
+        Text("无法读取历史版本，请刷新。", color = MaterialTheme.colorScheme.error)
+        return
+    }
+    var pending by remember(history) { mutableStateOf<Pair<RecordingContentVersionKind, RecordingContentVersionRow>?>(null) }
+    if (failed) Text("无法确认版本切换结果，请刷新后重试。", color = MaterialTheme.colorScheme.error)
+    Text("已完成的转写版本", style = MaterialTheme.typography.titleSmall)
+    if (history.transcriptions.isEmpty()) Text("暂无已完成版本")
+    history.transcriptions.forEach { row ->
+        HistoryVersionRow(row, row.id == history.currentTranscription?.transcriptionId, !busy && !failed) {
+            pending = RecordingContentVersionKind.TRANSCRIPTION to row
+        }
+    }
+    if (transcriptOffset > 0) TextButton(enabled = !busy, onClick = { transcriptOffset -= 25 }) { Text("上一页转写") }
+    if (history.hasMoreTranscriptions) TextButton(enabled = !busy && transcriptOffset <= Int.MAX_VALUE - 25,
+        onClick = { transcriptOffset += 25 }) { Text("下一页转写") }
+
+    Text("已完成的总结版本", style = MaterialTheme.typography.titleSmall)
+    if (history.summaries.isEmpty()) Text("暂无已完成版本")
+    history.summaries.forEach { row ->
+        HistoryVersionRow(row, row.id == history.currentSummary?.summaryId, !busy && !failed) {
+            pending = RecordingContentVersionKind.SUMMARY to row
+        }
+    }
+    if (summaryOffset > 0) TextButton(enabled = !busy, onClick = { summaryOffset -= 25 }) { Text("上一页总结") }
+    if (history.hasMoreSummaries) TextButton(enabled = !busy && summaryOffset <= Int.MAX_VALUE - 25,
+        onClick = { summaryOffset += 25 }) { Text("下一页总结") }
+
+    pending?.let { (kind, row) ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("切换当前版本？") },
+            text = { Text("保留历史版本，只更改当前显示内容及原有搜索索引。不会重新转写或生成总结。") },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    pending = null
+                    if (!busy) {
+                        busy = true
+                        scope.launch {
+                            try {
+                                val changed = onAdopt(history, kind, row.id)
+                                if (changed) onChanged() else failed = true
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                failed = true
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    }
+                }) { Text("设为当前") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun HistoryVersionRow(row: RecordingContentVersionRow, current: Boolean, enabled: Boolean, onSelect: () -> Unit) {
+    val date = remember(row.createdAtMs) {
+        java.text.DateFormat.getDateTimeInstance().format(java.util.Date(row.createdAtMs))
+    }
+    Text(row.label + " · " + date, style = MaterialTheme.typography.bodySmall)
+    if (current) Text("当前版本", style = MaterialTheme.typography.labelSmall)
+    else TextButton(enabled = enabled, onClick = onSelect) { Text("设为当前") }
 }

@@ -250,6 +250,21 @@ internal class CoreQaForegroundPlayback(
         }
     }
 
+    /** Version selection and evidence seeking share this serial owner; a
+     * selection must not change the Room binding between seek validation and
+     * seek dispatch. Does not load, start, stop, or seek the audio controller. */
+    suspend fun selectContentVersion(
+        activity: Any, recordingId: String, select: suspend () -> Boolean,
+    ): Boolean {
+        if (owner !== activity || selected != recordingId) return false
+        val requestEpoch = epoch
+        return serial.withLock {
+            if (owner !== activity || !stillActive(requestEpoch, recordingId)) return@withLock false
+            currentCoroutineContext().ensureActive()
+            select()
+        }
+    }
+
     /** Explicit evidence seek only on an already-loaded exact canonical asset. No prepare/play. */
     fun seekCurrentEvidence(
         activity: Any, recordingId: String,

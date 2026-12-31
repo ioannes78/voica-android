@@ -347,6 +347,18 @@ class CoreQaLibraryActivity : ComponentActivity() {
                                     recordingId = id, foreground = resumed,
                                     repository = library.contentRepository,
                                     evidenceSeekAvailable = visible.state in setOf(PlaybackState.READY, PlaybackState.PLAYING, PlaybackState.PAUSED, PlaybackState.COMPLETED),
+                                    onAdopt = { expected, kind, targetId ->
+                                        if (!resumed || selectedId != id || catalogVisible ||
+                                            vm.hasPendingLocalFileOperation() || expected.recordingId != id) {
+                                            false
+                                        } else {
+                                            player.selectContentVersion(foregroundOwner, id) {
+                                                withContext(Dispatchers.IO) {
+                                                    library.contentRepository.adoptRecordingContentVersion(expected, kind, targetId)
+                                                }
+                                            }
+                                        }
+                                    },
                                     onSeekTranscript = { transcriptionId, segmentId ->
                                         if (resumed && selectedId == id && !catalogVisible &&
                                             !vm.hasPendingLocalFileOperation()) {

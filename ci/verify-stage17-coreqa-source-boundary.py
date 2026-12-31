@@ -101,7 +101,7 @@ PRODUCT_CPU_SYMBOLS = re.compile(
     r"\b(?:CoreQaProductCpuAdmission|CoreQaProductHeavyArbiter|fromPinnedProductCpuManifest|"
     r"forPinnedProductCpuTest|reviewProductCpuBudget|reserveProductCpuTask|recordProductCpuOwnershipAttempt|"
     r"releaseUnusedProductCpuTask|finishProductCpuTask|readProductCpuDeviceResources|reserveProductCpuTaskFromStorage|"
-    r"CoreQaProductCpuValidationReview|reviewProductCpuValidationObservation|CoreQaProtectedCpuTask|reserveProtectedProductCpuTask|recordProtectedCpuOwnershipAttempt|cancelUnusedProtectedCpuTask|completeProtectedCpuTask|reservePreparedFileAsrTask|requirePreparedFileModelBinding|prepareProductSummaryRuntime|reservePreparedSummaryRuntime|requirePreparedSummaryModelBinding)\b"
+    r"CoreQaProductCpuValidationReview|reviewProductCpuValidationObservation|CoreQaProtectedCpuTask|reserveProtectedProductCpuTask|recordProtectedCpuOwnershipAttempt|cancelUnusedProtectedCpuTask|completeProtectedCpuTask|reservePreparedFileAsrTask|requirePreparedFileModelBinding|prepareProductSummaryRuntime|reservePreparedSummaryRuntime|requirePreparedSummaryModelBinding|prepareProductValidationAttempt)\b"
 )
 CPU_VALIDATION_OBSERVATION_FILES = {
     PRODUCT_CPU_FILE,
@@ -112,7 +112,10 @@ CPU_VALIDATION_OBSERVATION_FILES = {
 }
 CPU_VALIDATION_OBSERVATION_SYMBOLS = re.compile(r"\b(?:CpuCandidateValidationObservation|CpuCandidateValidationCoverage|CpuCandidateBackendSelection|CpuCandidateCloseObservation|observeCpuCandidateValidation|observeCpuDiarizationBundleValidation)\b")
 PRODUCT_EVIDENCE_FILE = MAIN + "CoreQaProductModelEvidenceReader.kt"
-PRODUCT_EVIDENCE_SYMBOLS = re.compile(r"\b(?:CoreQaProductModelEvidenceReader|withVerifiedProductModelEvidence|CoreQaProtectedModelUse|acquireVerifiedProductModelUse|requireExactReadyModelBinding)\b")
+PRODUCT_EVIDENCE_SYMBOLS = re.compile(r"\b(?:CoreQaProductModelEvidenceReader|withVerifiedProductModelEvidence|CoreQaProtectedModelUse|acquireVerifiedProductModelUse|requireExactReadyModelBinding|requireExactValidationRecords)\b")
+PRODUCT_VALIDATION_ATTEMPT_FILE = MAIN + "CoreQaProductValidationAttempt.kt"
+PRODUCT_VALIDATION_IDENTITY = re.compile(r"\bCoreQaProductValidationAttempt\b")
+PRODUCT_VALIDATION_DEATH = re.compile(r"\bCoreQaValidatorDeathObservation\b")
 PRODUCT_STORAGE_LEASE_FILE = MAIN + "CoreQaModelQuarantine.kt"
 PRODUCT_STORAGE_LEASE_SYMBOLS = re.compile(r"\b(?:CoreQaProductStorageLease|acquireProductModelStorageLease|CoreQaProductStorageReleaseUnconfirmed)\b")
 FILE_PIPELINE_RUNNER = MAIN + "FileTranscriptionPipelineRunner.kt"
@@ -148,6 +151,11 @@ def validate(sources):
     assert LOCAL_OWNER in sources, "Missing scoped local product owner"
     assert PRODUCT_INSTALL_ADAPTER in sources, "Missing guarded installation adapter"
     assert PRODUCT_CPU_FILE in sources, "Missing product CPU policy"
+    assert PRODUCT_VALIDATION_ATTEMPT_FILE in sources, "Missing scoped validator observation"
+    attempt = sources[PRODUCT_VALIDATION_ATTEMPT_FILE]
+    assert "val confirmsNativeRelease: Boolean get() = false" in attempt
+    assert "val authorizesConfirmation: Boolean get() = false" in attempt
+    assert not re.search(r"\b(?:bindService|startService|killProcess|confirmProductModelAfterValidation|completeProtectedCpuTask)\s*\(", attempt), "Validation observation must not run or authorize"
     assert FILE_PIPELINE_RUNNER in sources and FILE_PIPELINE_COORDINATOR in sources, "Missing shared file transcription runner"
     assert PRODUCT_SUMMARY_PREP in sources, "Missing scoped summary runtime preparation"
     assert PRODUCT_FILE_PREP in sources, "Missing product file transcription preparation"
@@ -158,6 +166,10 @@ def validate(sources):
     assert "inventory, fixtureWriteScope = false)" in confirm, "Real pinned confirmation factory must be read-only"
     assert PRODUCT_EVIDENCE_FILE in sources and PRODUCT_TASK_FILE in sources, "Missing product model evidence/task plan"
     for path, text in sources.items():
+        if path not in (PRODUCT_CPU_FILE, PRODUCT_VALIDATION_ATTEMPT_FILE):
+            assert PRODUCT_VALIDATION_IDENTITY.search(text) is None, f"Validation identity outside reviewed scope: {path}"
+        if path != PRODUCT_VALIDATION_ATTEMPT_FILE:
+            assert PRODUCT_VALIDATION_DEATH.search(text) is None, f"Death observation outside reviewed scope: {path}"
         if path not in (PRODUCT_SUMMARY_PREP, PRODUCT_CPU_FILE):
             assert PRODUCT_SUMMARY_SYMBOLS.search(text) is None, f"Product summary preparation outside reviewed implementation: {path}"
         assert FROZEN_SUMMARY_GENERATE.search(text) is None, f"Alternate frozen summary generation entry forbidden: {path}"

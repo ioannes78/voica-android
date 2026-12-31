@@ -35,6 +35,15 @@ interface TranscriptionDao {
     )
     fun observeVersions(recordingId: String): Flow<List<TranscriptionEntity>>
 
+    @Query("""
+        SELECT id, mode AS label, createdAtMs FROM transcriptions
+        WHERE recordingId = :recordingId AND state = 'COMPLETED'
+        ORDER BY createdAtMs DESC, id ASC LIMIT :limit OFFSET :offset
+    """)
+    suspend fun loadCompletedHistoryPage(
+        recordingId: String, limit: Int, offset: Int,
+    ): List<RecordingContentVersionRow>
+
     @Query(
         """
         SELECT attention.* FROM transcriptions AS attention

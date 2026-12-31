@@ -172,6 +172,49 @@ class CoreQaForegroundPlaybackTest {
         }
     }
 
+    @Test fun versionSelectionSerializesWithEvidenceSeekWithoutAlteringPlayback() = runBlocking {
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        try {
+            withTimeout(10_000L) {
+                val engine = FakeController()
+                val player = CoreQaForegroundPlayback(scope, { true }, { true }) { engine }
+                val owner = Any()
+                player.enter(owner, "a")
+                player.play(owner, "a")!!.join()
+                player.pause(owner, "a")!!.join()
+                var selectedVersion = "old"
+                val selecting = async {
+                    player.selectContentVersion(owner, "a") {
+                        started.complete(Unit)
+                        finish.await()
+                        selectedVersion = "new"
+                        true
+                    }
+                }
+                started.await()
+                val seek = player.seekCurrentEvidence(owner, "a", {
+                    assertEquals("new", selectedVersion)
+                    io.github.ioannes78.voica.database.CurrentCanonicalSegmentSeek("asset-a", 16000L, 200L)
+                }, { fail("current evidence unexpectedly rejected") })!!
+                kotlinx.coroutines.yield()
+                assertTrue(engine.seeks.isEmpty())
+                finish.complete(Unit)
+                assertTrue(selecting.await())
+                seek.join()
+                assertEquals(listOf(200L), engine.seeks)
+                assertEquals(1, engine.playCalls)
+                assertEquals(PlaybackState.PAUSED, engine.snapshot.value.state)
+                assertFalse(player.selectContentVersion(Any(), "a") { fail("obsolete owner admitted"); true })
+                player.leave(owner)!!.join()
+            }
+        } finally {
+            finish.complete(Unit)
+            scope.cancel()
+        }
+    }
+
     @Test fun backgroundDuringDelayedPreparationNeverCreatesOrStartsOwner() = runBlocking {
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         try {

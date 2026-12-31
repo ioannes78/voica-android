@@ -42,6 +42,19 @@ interface AiSummaryDao {
     )
     fun observeForRecording(recordingId: String): Flow<List<AiSummaryEntity>>
 
+    @Query("""
+        SELECT id, model AS label, createdAtMs FROM ai_summaries
+        WHERE recordingId = :recordingId AND status = 'COMPLETED'
+          AND (transcriptionId IS NULL OR EXISTS (
+            SELECT 1 FROM transcriptions AS src
+            WHERE src.id = ai_summaries.transcriptionId AND src.recordingId = :recordingId
+          ))
+        ORDER BY createdAtMs DESC, id ASC LIMIT :limit OFFSET :offset
+    """)
+    suspend fun loadCompletedHistoryPage(
+        recordingId: String, limit: Int, offset: Int,
+    ): List<RecordingContentVersionRow>
+
     @Query(
         """
         SELECT * FROM ai_summaries

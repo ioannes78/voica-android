@@ -60,7 +60,7 @@ internal class CoreQaProductModelEvidenceReader(
                 leases.add(registry.acquire(id, descriptor.version, descriptor.revision))
             }
             checkCancelled()
-            return CoreQaProtectedModelUse(storageLease, leases.toList(), readback.evidence, readback.readyModels)
+            return CoreQaProtectedModelUse(storageLease, leases.toList(), readback.evidence, readback.readyModels, readback.validationRecords)
         } catch (failure: Throwable) {
             try {
                 leases.asReversed().forEach { it.close() }
@@ -75,6 +75,7 @@ internal class CoreQaProductModelEvidenceReader(
     private data class Readback(
         val evidence: Map<String, CoreQaRuntimeModelEvidence>,
         val readyModels: Map<String, ActiveModel>,
+        val validationRecords: Map<String, ModelInstallJournalRecord>,
     )
 
     private fun inspectProductModelEvidenceLocked(
@@ -146,7 +147,7 @@ internal class CoreQaProductModelEvidenceReader(
             }
         }
         checkCancelled()
-        return Readback(evidence.toMap(), readyModels.toMap())
+        return Readback(evidence.toMap(), readyModels.toMap(), records.filter { it.modelId in modelIds }.associateBy { it.modelId })
     }
 
     private fun requireDirectory(path: Path) {
@@ -202,6 +203,7 @@ internal class CoreQaProtectedModelUse internal constructor(
     private val modelLeases: List<ModelLease>,
     internal val evidence: Map<String, CoreQaRuntimeModelEvidence>,
     private val readyModels: Map<String, ActiveModel>,
+    private val validationRecords: Map<String, ModelInstallJournalRecord> = emptyMap(),
 ) : AutoCloseable {
     private var closed = false
     private var uncertain = false
@@ -222,6 +224,27 @@ internal class CoreQaProtectedModelUse internal constructor(
                 CoreQaRuntimeModelEvidence.VERIFIED_READY -> check(active.installedDirectory != null)
                 CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED -> error("unconfirmed model cannot bind")
             }
+        }
+    }
+
+    /** Validation metadata from the exact verified storage readback. The
+     * protected lease remains owned by the task; no model path is returned. */
+    @Synchronized
+    internal fun requireExactValidationRecords(modelIds: List<String>): List<ModelInstallJournalRecord> {
+        check(!closed && !uncertain)
+        check(modelIds.size in 1..2 && modelIds.size == modelIds.toSet().size)
+        check(evidence.keys == modelIds.toSet() && validationRecords.keys == evidence.keys)
+        return modelIds.mapIndexed { index, id ->
+            val record = validationRecords.getValue(id)
+            val status = evidence.getValue(id)
+            check(record.modelId == id && !record.cancelRequested && !record.requiresUserResume)
+            when (status) {
+                CoreQaRuntimeModelEvidence.VERIFIED_UNCONFIRMED -> check(record.phase == ModelInstallPhase.FILE_VERIFY)
+                CoreQaRuntimeModelEvidence.VERIFIED_READY -> check(index == 1 && modelIds.size == 2 &&
+                    record.phase == ModelInstallPhase.READY)
+                CoreQaRuntimeModelEvidence.VERIFIED_BUILTIN -> error("builtin model is not an installed validation candidate")
+            }
+            record
         }
     }
 

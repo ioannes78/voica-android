@@ -53,6 +53,23 @@ data class RecordingCurrentContentSnapshot(
     val summaryEvidence: List<AiSummaryEvidenceEntity>,
 )
 
+/** Metadata-only history page. No model output or native handle is loaded. */
+data class RecordingContentVersionRow(val id: String, val label: String, val createdAtMs: Long)
+
+data class RecordingContentHistory(
+    val recordingId: String,
+    val transcriptOffset: Int,
+    val summaryOffset: Int,
+    val currentTranscription: EffectiveTranscriptionRef?,
+    val currentSummary: EffectiveAiSummaryRef?,
+    val transcriptions: List<RecordingContentVersionRow>,
+    val summaries: List<RecordingContentVersionRow>,
+    val hasMoreTranscriptions: Boolean,
+    val hasMoreSummaries: Boolean,
+)
+
+enum class RecordingContentVersionKind { TRANSCRIPTION, SUMMARY }
+
 /** Read-only projection of a verified existing transcript segment; never a runtime handle. */
 data class CurrentCanonicalSegmentSeek(
     val assetId: String,
@@ -375,6 +392,55 @@ class Stage12CContentRepository(
                 entity?.displayText, revision?.revisionPayloadJson, entity?.transcriptionId,
                 summary?.let { aiSummaryDao.loadEvidence(it.summaryId) }.orEmpty())
         }
+
+    /** The bounded metadata page and effective selections share the same Room snapshot. */
+    suspend fun loadRecordingContentHistory(
+        recordingId: String, transcriptOffset: Int = 0, summaryOffset: Int = 0,
+    ): RecordingContentHistory? = database.withTransaction {
+        require(transcriptOffset >= 0 && summaryOffset >= 0)
+        if (!database.recordingDao().isRecordingActive(recordingId)) return@withTransaction null
+        val pageSize = 25
+        val transcripts = transcriptionDao.loadCompletedHistoryPage(recordingId, pageSize + 1, transcriptOffset)
+        val summaries = aiSummaryDao.loadCompletedHistoryPage(recordingId, pageSize + 1, summaryOffset)
+        RecordingContentHistory(
+            recordingId, transcriptOffset, summaryOffset, resolveEffectiveTranscription(recordingId), resolveEffectiveAiSummary(recordingId),
+            transcripts.take(pageSize).map { row ->
+                row.copy(label = dao.findTranscriptionMetadata(row.id)?.displayName?.takeIf { it.isNotBlank() } ?: row.label)
+            }, summaries.take(pageSize), transcripts.size > pageSize, summaries.size > pageSize,
+        )
+    }
+
+    /** Explicit selection only. Recheck active recording + both effective refs inside the
+     * existing Room transaction, including the existing search-index update. */
+    suspend fun adoptRecordingContentVersion(
+        expected: RecordingContentHistory, kind: RecordingContentVersionKind, targetId: String,
+    ): Boolean = database.withTransaction {
+        val recordingId = expected.recordingId
+        if (!database.recordingDao().isRecordingActive(recordingId) ||
+            resolveEffectiveTranscription(recordingId) != expected.currentTranscription ||
+            resolveEffectiveAiSummary(recordingId) != expected.currentSummary
+        ) return@withTransaction false
+        when (kind) {
+            RecordingContentVersionKind.TRANSCRIPTION -> {
+                if (expected.transcriptions.none { it.id == targetId }) return@withTransaction false
+                val target = transcriptionDao.findTranscription(targetId)
+                if (target?.recordingId != recordingId || target.state != TranscriptionStateValue.COMPLETED) {
+                    return@withTransaction false
+                }
+                setCurrentTranscriptionVersion(recordingId, targetId)
+            }
+            RecordingContentVersionKind.SUMMARY -> {
+                if (expected.summaries.none { it.id == targetId }) return@withTransaction false
+                val target = aiSummaryDao.findSummary(targetId)
+                if (target?.recordingId != recordingId || target.status != AiSummaryStateValue.COMPLETED ||
+                    (target.transcriptionId != null &&
+                        transcriptionDao.findTranscription(target.transcriptionId)?.recordingId != recordingId)
+                ) return@withTransaction false
+                setCurrentAiSummaryVersion(recordingId, targetId)
+            }
+        }
+        true
+    }
 
     /**
      * Re-resolve the exact current summary at click time. Only original, exact segment evidence

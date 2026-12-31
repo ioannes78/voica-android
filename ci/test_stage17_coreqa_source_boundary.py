@@ -13,6 +13,24 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
     def test_current_sources_pass(self):
         boundary.validate(self.sources)
 
+    def test_scoped_validator_observation_cannot_admit_native_execution_or_confirmation(self):
+        for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt"):
+            for symbol in ("prepareProductValidationAttempt", "requireExactValidationRecords",
+                           "CoreQaProductValidationAttempt", "CoreQaValidatorDeathObservation"):
+                mutated = dict(self.sources)
+                mutated[path] = f"fun bypass() = {symbol}()"
+                with self.assertRaises(AssertionError):
+                    boundary.validate(mutated)
+        for change in (
+            lambda text: text.replace("val confirmsNativeRelease: Boolean get() = false", "val confirmsNativeRelease: Boolean get() = true"),
+            lambda text: text.replace("val authorizesConfirmation: Boolean get() = false", "val authorizesConfirmation: Boolean get() = true"),
+            lambda text: text + "\nfun bypass() = bindService()",
+        ):
+            mutated = dict(self.sources)
+            mutated[boundary.PRODUCT_VALIDATION_ATTEMPT_FILE] = change(mutated[boundary.PRODUCT_VALIDATION_ATTEMPT_FILE])
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+
     def test_protected_prepared_file_binding_is_not_an_execution_entry(self):
         for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt",
                      boundary.PRODUCT_FILE_PREP, boundary.LOCAL_OWNER):

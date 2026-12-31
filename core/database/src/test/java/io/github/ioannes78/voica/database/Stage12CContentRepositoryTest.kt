@@ -188,6 +188,39 @@ class Stage12CContentRepositoryTest {
     }
 
     @Test
+    fun recordingHistorySelectionUsesExistingIndexAndRejectsStaleOrInactiveRequests() = runBlocking {
+        insertRecording()
+        insertCompletedTranscription()
+        insertCompletedTranscription(SECOND_TRANSCRIPTION_ID, 6L, 7L)
+        insertCompletedSummary()
+        insertCompletedSummary(SECOND_SUMMARY_ID, 8L, 9L)
+        repository.setCurrentTranscriptionVersion(RECORDING_ID, TRANSCRIPTION_ID)
+        repository.setCurrentAiSummaryVersion(RECORDING_ID, SUMMARY_ID)
+        val initial = checkNotNull(repository.loadRecordingContentHistory(RECORDING_ID))
+        assertEquals(listOf(SECOND_TRANSCRIPTION_ID, TRANSCRIPTION_ID), initial.transcriptions.map { it.id })
+        assertEquals(listOf(SECOND_SUMMARY_ID, SUMMARY_ID), initial.summaries.map { it.id })
+        assertEquals(TRANSCRIPTION_ID, initial.currentTranscription?.transcriptionId)
+        assertEquals(SUMMARY_ID, initial.currentSummary?.summaryId)
+        assertTrue(!repository.adoptRecordingContentVersion(initial, RecordingContentVersionKind.TRANSCRIPTION, "unknown"))
+        assertTrue(repository.adoptRecordingContentVersion(initial, RecordingContentVersionKind.TRANSCRIPTION, SECOND_TRANSCRIPTION_ID))
+        assertTrue(!repository.adoptRecordingContentVersion(initial, RecordingContentVersionKind.SUMMARY, SECOND_SUMMARY_ID))
+        val updated = checkNotNull(repository.loadRecordingContentHistory(RECORDING_ID))
+        assertEquals(SECOND_TRANSCRIPTION_ID, updated.currentTranscription?.transcriptionId)
+        assertEquals(SUMMARY_ID, updated.currentSummary?.summaryId)
+        assertTrue(repository.adoptRecordingContentVersion(updated, RecordingContentVersionKind.SUMMARY, SECOND_SUMMARY_ID))
+        val final = checkNotNull(repository.loadRecordingContentHistory(RECORDING_ID))
+        assertEquals(SECOND_SUMMARY_ID, final.currentSummary?.summaryId)
+        val indexedSummaries = UnifiedSearchRepository(database).findRecordingDocuments(listOf(RECORDING_ID))
+            .mapNotNull { it.aiSummaryId }.toSet()
+        assertEquals(setOf(SECOND_SUMMARY_ID), indexedSummaries)
+        assertEquals(2, final.transcriptions.size)
+        assertEquals(2, final.summaries.size)
+        database.recordingDao().updateState(RECORDING_ID, RecordingState.DELETING, 11L)
+        assertNull(repository.loadRecordingContentHistory(RECORDING_ID))
+        assertTrue(!repository.adoptRecordingContentVersion(final, RecordingContentVersionKind.SUMMARY, SUMMARY_ID))
+    }
+
+    @Test
     fun currentSummarySegmentSeekRequiresExactSourceAssetAndCurrentSummary() = runBlocking {
         insertRecording()
         insertCompletedTranscription()
