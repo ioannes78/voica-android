@@ -381,6 +381,18 @@ class CoreQaLibraryActivity : ComponentActivity() {
                                             }
                                         }
                                     },
+                                    onDeleteHistory = { expected, kind, targetId ->
+                                        if (!resumed || selectedId != id || catalogVisible ||
+                                            vm.hasPendingLocalFileOperation() || expected.recordingId != id) {
+                                            false
+                                        } else {
+                                            player.selectContentVersion(foregroundOwner, id) {
+                                                withContext(Dispatchers.IO) {
+                                                    library.contentRepository.deleteHistoricalRecordingContentVersion(expected, kind, targetId)
+                                                }
+                                            }
+                                        }
+                                    },
                                     onEdit = { expected, edit ->
                                         if (!resumed || selectedId != id || catalogVisible ||
                                             vm.hasPendingLocalFileOperation() || expected.recordingId != id) {

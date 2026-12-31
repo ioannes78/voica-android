@@ -43,6 +43,7 @@ internal fun CoreQaRecordingContentPanel(
     onSeekEvidence: (String, String) -> Unit,
     onSeekTranscript: (String, String) -> Unit,
     onAdopt: suspend (RecordingContentHistory, RecordingContentVersionKind, String) -> Boolean,
+    onDeleteHistory: suspend (RecordingContentHistory, RecordingContentVersionKind, String) -> Boolean,
     onEdit: suspend (RecordingCurrentContentSnapshot, RecordingContentEdit) -> Boolean,
     onExport: suspend (RecordingCurrentContentSnapshot, RecordingContentVersionKind) -> Boolean,
 ) {
@@ -80,7 +81,7 @@ internal fun CoreQaRecordingContentPanel(
                         else -> {
                             CurrentContent(requireNotNull(loaded.getOrNull()), evidenceSeekAvailable, onSeekEvidence, onSeekTranscript,
                                 onEdit, onExport, onChanged = { refresh++ })
-                            RecordingVersionHistory(recordingId, repository, onAdopt, onChanged = { refresh++ })
+                            RecordingVersionHistory(recordingId, repository, onAdopt, onDeleteHistory, onChanged = { refresh++ })
                         }
                     }
                 }
@@ -260,6 +261,7 @@ private fun RecordingVersionHistory(
     recordingId: String,
     repository: Stage12CContentRepository,
     onAdopt: suspend (RecordingContentHistory, RecordingContentVersionKind, String) -> Boolean,
+    onDeleteHistory: suspend (RecordingContentHistory, RecordingContentVersionKind, String) -> Boolean,
     onChanged: () -> Unit,
 ) {
     var opened by remember { mutableStateOf(false) }
@@ -299,13 +301,14 @@ private fun RecordingVersionHistory(
         return
     }
     var pending by remember(history) { mutableStateOf<Pair<RecordingContentVersionKind, RecordingContentVersionRow>?>(null) }
-    if (failed) Text("无法确认版本切换结果，请刷新后重试。", color = MaterialTheme.colorScheme.error)
+    var pendingDelete by remember(history) { mutableStateOf<Pair<RecordingContentVersionKind, RecordingContentVersionRow>?>(null) }
+    if (failed) Text("操作未确认成功。当前版本、被总结引用的转写、已变化的历史页或不再可用的录音不能删除；请刷新后核对。", color = MaterialTheme.colorScheme.error)
     Text("已完成的转写版本", style = MaterialTheme.typography.titleSmall)
     if (history.transcriptions.isEmpty()) Text("暂无已完成版本")
     history.transcriptions.forEach { row ->
-        HistoryVersionRow(row, row.id == history.currentTranscription?.transcriptionId, !busy && !failed) {
-            pending = RecordingContentVersionKind.TRANSCRIPTION to row
-        }
+        HistoryVersionRow(row, row.id == history.currentTranscription?.transcriptionId, !busy && !failed && pending == null && pendingDelete == null,
+            onSelect = { pending = RecordingContentVersionKind.TRANSCRIPTION to row },
+            onDelete = { pendingDelete = RecordingContentVersionKind.TRANSCRIPTION to row })
     }
     if (transcriptOffset > 0) TextButton(enabled = !busy, onClick = { transcriptOffset -= 25 }) { Text("上一页转写") }
     if (history.hasMoreTranscriptions) TextButton(enabled = !busy && transcriptOffset <= Int.MAX_VALUE - 25,
@@ -314,14 +317,41 @@ private fun RecordingVersionHistory(
     Text("已完成的总结版本", style = MaterialTheme.typography.titleSmall)
     if (history.summaries.isEmpty()) Text("暂无已完成版本")
     history.summaries.forEach { row ->
-        HistoryVersionRow(row, row.id == history.currentSummary?.summaryId, !busy && !failed) {
-            pending = RecordingContentVersionKind.SUMMARY to row
-        }
+        HistoryVersionRow(row, row.id == history.currentSummary?.summaryId, !busy && !failed && pending == null && pendingDelete == null,
+            onSelect = { pending = RecordingContentVersionKind.SUMMARY to row },
+            onDelete = { pendingDelete = RecordingContentVersionKind.SUMMARY to row })
     }
     if (summaryOffset > 0) TextButton(enabled = !busy, onClick = { summaryOffset -= 25 }) { Text("上一页总结") }
     if (history.hasMoreSummaries) TextButton(enabled = !busy && summaryOffset <= Int.MAX_VALUE - 25,
         onClick = { summaryOffset += 25 }) { Text("下一页总结") }
 
+    pendingDelete?.let { (kind, row) ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("永久删除此历史版本？") },
+            text = { Text("将删除该非当前版本及其修订，保留录音和当前版本。已被总结引用的转写不会删除。删除后无法恢复。") },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    pendingDelete = null
+                    if (!busy) {
+                        busy = true
+                        scope.launch {
+                            try {
+                                if (onDeleteHistory(history, kind, row.id)) onChanged() else failed = true
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                failed = true
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    }
+                }) { Text("确认删除", color = MaterialTheme.colorScheme.error) }
+            },
+        )
+    }
     pending?.let { (kind, row) ->
         AlertDialog(
             onDismissRequest = { pending = null },
@@ -353,11 +383,15 @@ private fun RecordingVersionHistory(
 }
 
 @Composable
-private fun HistoryVersionRow(row: RecordingContentVersionRow, current: Boolean, enabled: Boolean, onSelect: () -> Unit) {
+private fun HistoryVersionRow(row: RecordingContentVersionRow, current: Boolean, enabled: Boolean,
+    onSelect: () -> Unit, onDelete: () -> Unit) {
     val date = remember(row.createdAtMs) {
         java.text.DateFormat.getDateTimeInstance().format(java.util.Date(row.createdAtMs))
     }
     Text(row.label + " · " + date, style = MaterialTheme.typography.bodySmall)
     if (current) Text("当前版本", style = MaterialTheme.typography.labelSmall)
-    else TextButton(enabled = enabled, onClick = onSelect) { Text("设为当前") }
+    else {
+        TextButton(enabled = enabled, onClick = onSelect) { Text("设为当前") }
+        TextButton(enabled = enabled, onClick = onDelete) { Text("删除历史版本") }
+    }
 }

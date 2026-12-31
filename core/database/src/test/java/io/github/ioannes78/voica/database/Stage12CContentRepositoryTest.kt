@@ -225,6 +225,39 @@ class Stage12CContentRepositoryTest {
     }
 
     @Test
+    fun historicalDeletionRetainsCurrentSelectionAndReferencedTranscripts() = runBlocking {
+        insertRecording()
+        insertCompletedTranscription()
+        insertCompletedTranscription(SECOND_TRANSCRIPTION_ID, 6L, 7L)
+        insertCompletedSummary()
+        insertCompletedSummary(SECOND_SUMMARY_ID, 8L, 9L)
+        repository.setCurrentTranscriptionVersion(RECORDING_ID, SECOND_TRANSCRIPTION_ID)
+        repository.setCurrentAiSummaryVersion(RECORDING_ID, SECOND_SUMMARY_ID)
+        val initial = checkNotNull(repository.loadRecordingContentHistory(RECORDING_ID))
+        assertTrue(!repository.deleteHistoricalRecordingContentVersion(initial, RecordingContentVersionKind.TRANSCRIPTION, TRANSCRIPTION_ID))
+        assertTrue(!repository.deleteHistoricalRecordingContentVersion(initial, RecordingContentVersionKind.TRANSCRIPTION, SECOND_TRANSCRIPTION_ID))
+        assertTrue(!repository.deleteHistoricalRecordingContentVersion(initial, RecordingContentVersionKind.SUMMARY, SECOND_SUMMARY_ID))
+        assertTrue(repository.deleteHistoricalRecordingContentVersion(initial, RecordingContentVersionKind.SUMMARY, SUMMARY_ID))
+        assertNull(database.aiSummaryDao().findSummary(SUMMARY_ID))
+        assertTrue(!repository.deleteHistoricalRecordingContentVersion(initial, RecordingContentVersionKind.TRANSCRIPTION, TRANSCRIPTION_ID))
+        val refreshed = checkNotNull(repository.loadRecordingContentHistory(RECORDING_ID))
+        assertTrue(!repository.deleteHistoricalRecordingContentVersion(refreshed, RecordingContentVersionKind.TRANSCRIPTION, TRANSCRIPTION_ID))
+        assertEquals(setOf(SECOND_SUMMARY_ID), database.searchDao().findIndexedAiSummaryIds().toSet())
+        repository.setCurrentTranscriptionVersion(RECORDING_ID, TRANSCRIPTION_ID)
+        val current = checkNotNull(repository.loadRecordingContentHistory(RECORDING_ID))
+        assertTrue(!repository.deleteHistoricalRecordingContentVersion(refreshed, RecordingContentVersionKind.TRANSCRIPTION, SECOND_TRANSCRIPTION_ID))
+        assertTrue(repository.deleteHistoricalRecordingContentVersion(current, RecordingContentVersionKind.TRANSCRIPTION, SECOND_TRANSCRIPTION_ID))
+        assertNull(database.transcriptionDao().findTranscription(SECOND_TRANSCRIPTION_ID))
+        val final = checkNotNull(repository.loadRecordingContentHistory(RECORDING_ID))
+        assertEquals(TRANSCRIPTION_ID, final.currentTranscription?.transcriptionId)
+        assertEquals(SECOND_SUMMARY_ID, final.currentSummary?.summaryId)
+        assertEquals(1, final.transcriptions.size)
+        assertEquals(1, final.summaries.size)
+        database.recordingDao().updateState(RECORDING_ID, RecordingState.DELETING, 11L)
+        assertTrue(!repository.deleteHistoricalRecordingContentVersion(final, RecordingContentVersionKind.SUMMARY, SECOND_SUMMARY_ID))
+    }
+
+    @Test
     fun currentContentEditsKeepOriginalsAndReindexOnlyCurrentRevision() = runBlocking {
         insertRecording()
         insertCompletedTranscription()

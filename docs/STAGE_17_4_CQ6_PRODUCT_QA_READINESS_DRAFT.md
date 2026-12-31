@@ -201,3 +201,10 @@ CI 加速审查：R19 mutation test 原先每个变异重复扫描同一个全�
 T-A 在现有隔离验证客户端增加一次性控制调用 lane：专用单线程、有限等待（接口描述符、HANDSHAKE/START/STATUS/FINISH、进程退出记录六处）、超时/取消/异常后永久废弃本 lane，拒绝迟到结果及复用；不打断未知 native owner，不杀进程，不把超时当作释放。finally 先记录未确认释放/保留 Poison，后关闭 lane 及执行连接/死亡观察清理；OS bind/unbind/linkToDeath 清理本身仍可能阻塞，物理平台行为、可信 native release 仍未获验收。无真实调用、无授权开关变化、无 manifest/存储/冻结 Direct/Long 契约变化，P6/P7B 继续关闭。
 
 本次工作区维护后重新由 GitHub exact HEAD 恢复 38 个依赖源码文件并分别比对 Git blob SHA；候选受限 source gate PASS，28 项 mutation tests PASS (1.090s)，两个 Python 文件语法和 workflow YAML PASS。此测试是局部 fixture 而非全仓库或 Android/Kotlin 编译；真实 Kotlin 回归、完整全树扫描和 exact HEAD CI 仍待确认。保持既有 CI cadence 和检查，仅增加本 lane named XML evidence marker；无 APK handoff、无实际模型读取/安装/激活/推理、无真机操作、main 不变。
+
+
+### 用户批准的三轮集中收口策略（2027-01-01）
+
+用户同意停止新增重复性受限主机合成/模拟测试小阶段；后续以 R1 A/B/C 真实产品代码集中收口与全量 CI、R2 D 综合 QA 与独立审批后的 APK/设备验证、R3 真机问题修复及 E 完整验收为目标（轮数不是验收承诺）。保留现有源码边界、自动化回归、Fast/Quality/Cloud 检查、历史隔离/Poison、P6/P7B、冻结 Direct/Long、Room17/v97、main/PR draft。模型权重获取/读取、安装、实际验证、确认/激活、业务推理、APK 交付及设备操作均仍须分别批准。不得把 host/mock 成功改称设备通过。必要真实代码回归仍在正常 CI 运行；不另设重复性主机阶段。
+
+本轮新增既有历史版本产品管理缺口的代码候选：仅用户确认的非当前完成版本可删除；前台既有串行 content selection mutex，Room outer transaction 重新读取完整同页历史并精确匹配，检查传入 target 属于当前录音/完成状态；现有 deleteTranscriptionVersion/deleteAiSummaryVersion 执行原删除/依赖和 index 逻辑；任何当前版本、被总结引用的转写、stale page、非 ACTIVE 录音均拒绝，当前选择发生意外改变则整笔事务回滚。UI 明示永久删除与不可恢复，不删除录音或启动模型。不新增 schema/store/engine；不得据此认为支持删除唯一当前版本或高级修订恢复。新增一个实际 Room 集成回归及既有 fast XML marker，不扩展 synthetic host 测试。本地仅 workflow YAML 解析与精确改动审核；Android/Kotlin 及实机尚未执行。父 HEAD `e3d6b282f29b5da66f17ec789323848e4b14c3e8` 的 Android #3366、Quality #554、Cloud #199 在候选制作时进行中，不提前将其记为 PASS；Production #1967 和全部 handoff jobs SKIPPED。为避免重复取消 CI，暂存单一候选，待父运行结论后集中 promotion。

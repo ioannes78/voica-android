@@ -562,6 +562,39 @@ class Stage12CContentRepository(
         true
     }
 
+    /** Explicitly delete a non-current completed version from the exact visible history page.
+     * Preserve current selections and summary provenance; reuse the existing delete and index
+     * transaction. A stale page, missing recording or dependent summary cannot delete data. */
+    suspend fun deleteHistoricalRecordingContentVersion(
+        expected: RecordingContentHistory, kind: RecordingContentVersionKind, targetId: String,
+    ): Boolean = database.withTransaction {
+        val current = loadRecordingContentHistory(expected.recordingId, expected.transcriptOffset, expected.summaryOffset)
+        if (current == null || current != expected) return@withTransaction false
+        val outcome = when (kind) {
+            RecordingContentVersionKind.TRANSCRIPTION -> {
+                if (targetId == current.currentTranscription?.transcriptionId ||
+                    current.transcriptions.none { it.id == targetId }) return@withTransaction false
+                val target = transcriptionDao.findTranscription(targetId)
+                if (target?.recordingId != current.recordingId ||
+                    target.state != TranscriptionStateValue.COMPLETED) return@withTransaction false
+                deleteTranscriptionVersion(targetId)
+            }
+            RecordingContentVersionKind.SUMMARY -> {
+                if (targetId == current.currentSummary?.summaryId ||
+                    current.summaries.none { it.id == targetId }) return@withTransaction false
+                val target = aiSummaryDao.findSummary(targetId)
+                if (target?.recordingId != current.recordingId ||
+                    target.status != AiSummaryStateValue.COMPLETED) return@withTransaction false
+                deleteAiSummaryVersion(targetId)
+            }
+        }
+        if (outcome !is ContentVersionDeleteResult.Deleted) return@withTransaction false
+        // A selection changed unexpectedly: fail the outer Room transaction, including the delete.
+        check(resolveEffectiveTranscription(current.recordingId) == current.currentTranscription)
+        check(resolveEffectiveAiSummary(current.recordingId) == current.currentSummary)
+        true
+    }
+
     /**
      * Re-resolve the exact current summary at click time. Only original, exact segment evidence
      * is admitted here; speaker spans and edited anchors require their own verified mapping.
