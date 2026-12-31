@@ -549,6 +549,13 @@ internal class CoreQaProtectedCpuTask internal constructor(
     }
 
     @Synchronized
+    internal fun requireValidationRequest(attempt: CoreQaProductValidationAttempt): CoreQaProductCpuRequest {
+        check(phase == Phase.RESERVED && validationAttempt === attempt &&
+            reservation.request.task == CoreQaCpuTask.MODEL_VALIDATION)
+        return reservation.request
+    }
+
+    @Synchronized
     internal fun requirePreparedFileModelBinding(
         expectedRequest: CoreQaProductCpuRequest,
         snapshots: List<ModelDescriptorSnapshot>,

@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
 /**
  * Private T-A handshake for the existing nonexported :model_validator service.
@@ -23,6 +24,7 @@ internal object CoreQaValidationWire {
     const val HANDSHAKE = IBinder.FIRST_CALL_TRANSACTION
     const val START = HANDSHAKE + 1
     const val STATUS = HANDSHAKE + 2
+    const val FINISH = HANDSHAKE + 3
     private const val ATTEMPT = "coreqa_attempt"
     private const val TASK = "coreqa_task"
     private const val IDS = "coreqa_models"
@@ -47,7 +49,7 @@ internal object CoreQaValidationWire {
     }
 }
 
-internal enum class CoreQaValidationWorkerPhase { AWAITING_HANDSHAKE, HANDSHAKEN, RUNNING, VALIDATED, FAILED }
+internal enum class CoreQaValidationWorkerPhase { AWAITING_HANDSHAKE, HANDSHAKEN, RUNNING, VALIDATED, FAILED, EXIT_REQUESTED }
 
 /**
  * One attempt per actual validator process, with an explicit handshake
@@ -69,7 +71,7 @@ internal class CoreQaValidatorSessionBinder private constructor(
     init { attachInterface(null, CoreQaValidationWire.DESCRIPTOR) }
 
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-        if (code !in CoreQaValidationWire.HANDSHAKE..CoreQaValidationWire.STATUS) {
+        if (code !in CoreQaValidationWire.HANDSHAKE..CoreQaValidationWire.FINISH) {
             return super.onTransact(code, data, reply, flags)
         }
         check(CoreQaPolicy.allowsProductCpuValidation(application.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
@@ -108,6 +110,19 @@ internal class CoreQaValidatorSessionBinder private constructor(
                     }
                 }
                 CoreQaValidationWire.STATUS -> check(parentPid == caller && phase != CoreQaValidationWorkerPhase.AWAITING_HANDSHAKE)
+                CoreQaValidationWire.FINISH -> {
+                    check(parentPid == caller && phase in setOf(CoreQaValidationWorkerPhase.VALIDATED, CoreQaValidationWorkerPhase.FAILED))
+                    phase = CoreQaValidationWorkerPhase.EXIT_REQUESTED
+                    // Allow the reply to be delivered before this exact worker exits.
+                    // The delay is not a release signal; the parent requires independently observed death + exit record.
+                    workerScope.launch {
+                        delay(100L)
+                        check(CoreQaPolicy.allowsProductCpuValidation(application.packageName))
+                        check(android.os.Build.VERSION.SDK_INT >= 28 &&
+                            Application.getProcessName() == application.packageName + MODEL_VALIDATOR_PROCESS_SUFFIX)
+                        kotlin.system.exitProcess(0)
+                    }
+                }
             }
             response.writeNoException()
             response.writeString(envelope.attemptId)

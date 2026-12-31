@@ -101,12 +101,13 @@ PRODUCT_CPU_SYMBOLS = re.compile(
     r"\b(?:CoreQaProductCpuAdmission|CoreQaProductHeavyArbiter|fromPinnedProductCpuManifest|"
     r"forPinnedProductCpuTest|reviewProductCpuBudget|reserveProductCpuTask|recordProductCpuOwnershipAttempt|"
     r"releaseUnusedProductCpuTask|finishProductCpuTask|readProductCpuDeviceResources|reserveProductCpuTaskFromStorage|"
-    r"CoreQaProductCpuValidationReview|reviewProductCpuValidationObservation|CoreQaProtectedCpuTask|reserveProtectedProductCpuTask|recordProtectedCpuOwnershipAttempt|cancelUnusedProtectedCpuTask|completeProtectedCpuTask|reservePreparedFileAsrTask|requirePreparedFileModelBinding|prepareProductSummaryRuntime|reservePreparedSummaryRuntime|requirePreparedSummaryModelBinding|prepareProductValidationAttempt)\b"
+    r"CoreQaProductCpuValidationReview|reviewProductCpuValidationObservation|CoreQaProtectedCpuTask|reserveProtectedProductCpuTask|recordProtectedCpuOwnershipAttempt|cancelUnusedProtectedCpuTask|completeProtectedCpuTask|reservePreparedFileAsrTask|requirePreparedFileModelBinding|prepareProductSummaryRuntime|reservePreparedSummaryRuntime|requirePreparedSummaryModelBinding|prepareProductValidationAttempt|requireValidationRequest)\b"
 )
 VALIDATION_SERVICE_FILE = MAIN + "IsolatedModelValidation.kt"
 PRODUCT_VALIDATION_PROTOCOL_FILE = MAIN + "CoreQaIsolatedValidationProtocol.kt"
+PRODUCT_VALIDATION_CLIENT_FILE = MAIN + "CoreQaIsolatedValidationClient.kt"
 CPU_VALIDATION_OBSERVATION_FILES = {
-    PRODUCT_CPU_FILE, VALIDATION_SERVICE_FILE,
+    PRODUCT_CPU_FILE, VALIDATION_SERVICE_FILE, PRODUCT_VALIDATION_CLIENT_FILE, PRODUCT_VALIDATION_PROTOCOL_FILE,
     "core/model/src/main/kotlin/io/github/ioannes78/voica/model/CpuCandidateValidationObservation.kt",
     "engine/sherpa/src/main/kotlin/io/github/ioannes78/voica/sherpa/SherpaModelCandidateValidator.kt",
     "engine/fsmn/src/main/kotlin/io/github/ioannes78/voica/fsmn/FsmnModelCandidateValidator.kt",
@@ -156,10 +157,24 @@ def validate(sources):
     assert PRODUCT_CPU_FILE in sources, "Missing product CPU policy"
     assert PRODUCT_VALIDATION_ATTEMPT_FILE in sources, "Missing scoped validator observation"
     assert PRODUCT_VALIDATION_PROTOCOL_FILE in sources, "Missing scoped validator handshake"
+    assert PRODUCT_VALIDATION_CLIENT_FILE in sources, "Missing protected validator parent candidate"
+    client = sources[PRODUCT_VALIDATION_CLIENT_FILE]
+    assert "check(CoreQaPolicy.allowsProductCpuValidation(application.packageName))" in client
+    assert client.index("check(CoreQaPolicy.allowsProductCpuValidation(application.packageName))") < client.index("application.bindService(")
+    assert "val confirmsNativeRelease: Boolean get() = false" in client
+    assert "val authorizesConfirmation: Boolean get() = false" in client
+    assert client.count("completeProtectedCpuTask(scope, releaseConfirmed = false)") == 1
+    assert client.count("completeProtectedCpuTask(") == 1
+    assert "CoreQaValidatorDeathObservation.observe(attempt, remote)" in client
+    assert "ApplicationExitInfo.REASON_EXIT_SELF" in client
+    assert not re.search(r"\b(?:confirmProductModelAfterValidation|activateConfirmedProductModel|killProcess|exitProcess)\s*\(", client), "Parent observation cannot write confirmation or kill processes"
     protocol = sources[PRODUCT_VALIDATION_PROTOCOL_FILE]
     assert "check(CoreQaPolicy.allowsProductCpuValidation(application.packageName))" in protocol
     assert "processClaimed.compareAndSet(false, true)" in protocol
     assert "phase == CoreQaValidationWorkerPhase.HANDSHAKEN" in protocol
+    assert protocol.count("kotlin.system.exitProcess(0)") == 1
+    assert "phase = CoreQaValidationWorkerPhase.EXIT_REQUESTED" in protocol
+    assert "Application.getProcessName() == application.packageName + MODEL_VALIDATOR_PROCESS_SUFFIX" in protocol
     assert not re.search(r"\b(?:bindService|startService|killProcess|confirmProductModelAfterValidation|completeProtectedCpuTask)\s*\(", protocol), "Handshake must not initiate a binding or authorize release"
     scoped_service = sources[VALIDATION_SERVICE_FILE]
     assert "if (!CoreQaPolicy.allowsProductCpuValidation(packageName)) return null" in scoped_service
@@ -181,11 +196,11 @@ def validate(sources):
     assert "inventory, fixtureWriteScope = false)" in confirm, "Real pinned confirmation factory must be read-only"
     assert PRODUCT_EVIDENCE_FILE in sources and PRODUCT_TASK_FILE in sources, "Missing product model evidence/task plan"
     for path, text in sources.items():
-        if path not in (PRODUCT_CPU_FILE, PRODUCT_VALIDATION_ATTEMPT_FILE):
+        if path not in (PRODUCT_CPU_FILE, PRODUCT_VALIDATION_ATTEMPT_FILE, PRODUCT_VALIDATION_CLIENT_FILE):
             assert PRODUCT_VALIDATION_IDENTITY.search(text) is None, f"Validation identity outside reviewed scope: {path}"
-        if path != PRODUCT_VALIDATION_ATTEMPT_FILE:
+        if path not in (PRODUCT_VALIDATION_ATTEMPT_FILE, PRODUCT_VALIDATION_CLIENT_FILE):
             assert PRODUCT_VALIDATION_DEATH.search(text) is None, f"Death observation outside reviewed scope: {path}"
-        if path not in (PRODUCT_VALIDATION_ATTEMPT_FILE, PRODUCT_VALIDATION_PROTOCOL_FILE, PRODUCT_EVIDENCE_FILE, VALIDATION_SERVICE_FILE):
+        if path not in (PRODUCT_VALIDATION_ATTEMPT_FILE, PRODUCT_VALIDATION_PROTOCOL_FILE, PRODUCT_EVIDENCE_FILE, VALIDATION_SERVICE_FILE, PRODUCT_VALIDATION_CLIENT_FILE):
             assert PRODUCT_VALIDATION_WIRE.search(text) is None, f"Validation protocol outside reviewed worker scope: {path}"
         if path not in (PRODUCT_SUMMARY_PREP, PRODUCT_CPU_FILE):
             assert PRODUCT_SUMMARY_SYMBOLS.search(text) is None, f"Product summary preparation outside reviewed implementation: {path}"
@@ -204,8 +219,14 @@ def validate(sources):
             assert not re.search(r"\b(?:persistCompleted|reserveProtectedProductCpuTask|recordProtectedCpuOwnershipAttempt)\s*\(", text), "File preparation must not execute or persist"
         if path not in CPU_VALIDATION_OBSERVATION_FILES:
             assert CPU_VALIDATION_OBSERVATION_SYMBOLS.search(text) is None, f"CPU validation observation outside reviewed scope: {path}"
-        if path == PRODUCT_CPU_FILE:
-            assert not re.search(r"\b(?:observeCpuCandidateValidation|observeCpuDiarizationBundleValidation)\b", text), "CPU policy must not invoke engines"
+        if path in (PRODUCT_CPU_FILE, PRODUCT_VALIDATION_CLIENT_FILE, PRODUCT_VALIDATION_PROTOCOL_FILE):
+            assert not re.search(r"\b(?:observeCpuCandidateValidation|observeCpuDiarizationBundleValidation)\b", text), "CPU policy/transport must not invoke engines"
+        if path == VALIDATION_SERVICE_FILE:
+            # Only the guarded worker implementation may observe native validation.
+            for symbol, expected in (("CpuCandidateValidationObservation", 2),
+                                     ("observeCpuCandidateValidation", 3),
+                                     ("observeCpuDiarizationBundleValidation", 1)):
+                assert len(re.findall(r"\b" + symbol + r"\b", text)) == expected, f"Unexpected native observation entry: {symbol}"
         if path != PRODUCT_CONFIRM_FILE:
             assert PRODUCT_CONFIRM_SYMBOLS.search(text) is None, f"Product confirmation outside reviewed scope: {path}"
         if path not in (PRODUCT_CPU_FILE, PRODUCT_EVIDENCE_FILE, PRODUCT_STORAGE_LEASE_FILE):
@@ -214,7 +235,9 @@ def validate(sources):
             assert PRODUCT_EVIDENCE_SYMBOLS.search(text) is None, f"Product evidence reader outside reviewed scope: {path}"
         if path not in (PRODUCT_CPU_FILE, PRODUCT_TASK_FILE, PRODUCT_FILE_PREP, PRODUCT_SUMMARY_PREP):
             assert PRODUCT_TASK_SYMBOLS.search(text) is None, f"Product task request outside reviewed scope: {path}"
-        if path != PRODUCT_CPU_FILE:
+        if path != PRODUCT_VALIDATION_CLIENT_FILE:
+            assert not re.search(r"\b(?:CoreQaIsolatedValidationClient|CoreQaValidationTerminalObservation)\b", text), f"Validator parent outside reviewed candidate: {path}"
+        if path not in (PRODUCT_CPU_FILE, PRODUCT_VALIDATION_CLIENT_FILE):
             assert PRODUCT_CPU_SYMBOLS.search(text) is None, f"Product CPU policy outside reviewed implementation: {path}"
         if path not in (LOCAL_CONFIRM_STORAGE, PRODUCT_CONFIRM_FILE):
             assert LOCAL_CONFIRM_WRITE.search(text) is None, f"Local confirmation write outside storage: {path}"

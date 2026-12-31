@@ -31,6 +31,25 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 boundary.validate(mutated)
 
+    def test_ta_parent_observation_cannot_authorize_release(self):
+        for change in (
+            lambda text: text.replace("completeProtectedCpuTask(scope, releaseConfirmed = false)",
+                                      "completeProtectedCpuTask(scope, releaseConfirmed = true)"),
+            lambda text: text.replace("val confirmsNativeRelease: Boolean get() = false",
+                                      "val confirmsNativeRelease: Boolean get() = true"),
+            lambda text: text.replace("val authorizesConfirmation: Boolean get() = false",
+                                      "val authorizesConfirmation: Boolean get() = true"),
+            lambda text: text.replace("ApplicationExitInfo.REASON_EXIT_SELF", "0"),
+        ):
+            mutated = dict(self.sources)
+            mutated[boundary.PRODUCT_VALIDATION_CLIENT_FILE] = change(mutated[boundary.PRODUCT_VALIDATION_CLIENT_FILE])
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+        mutated = dict(self.sources)
+        mutated["app/src/coreQaProduct/java/Injected.kt"] = "fun bypass() = CoreQaIsolatedValidationClient()"
+        with self.assertRaises(AssertionError):
+            boundary.validate(mutated)
+
     def test_ta_worker_handshake_remains_denied_outside_reviewed_scope(self):
         mutated = dict(self.sources)
         mutated[boundary.MAIN + "CoreQaPolicy.kt"] = mutated[boundary.MAIN + "CoreQaPolicy.kt"].replace(
@@ -223,11 +242,13 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
                 mutated[path] = mutated.get(path, "") + f"\nfun bypass() = {name}()"
                 with self.assertRaises(AssertionError):
                     boundary.validate(mutated)
-        for name in ("observeCpuCandidateValidation", "observeCpuDiarizationBundleValidation"):
-            mutated = dict(self.sources)
-            mutated[boundary.PRODUCT_CPU_FILE] += f"\nfun bypass() = {name}()"
-            with self.assertRaises(AssertionError):
-                boundary.validate(mutated)
+        for path in (boundary.PRODUCT_CPU_FILE, boundary.PRODUCT_VALIDATION_CLIENT_FILE,
+                     boundary.PRODUCT_VALIDATION_PROTOCOL_FILE):
+            for name in ("observeCpuCandidateValidation", "observeCpuDiarizationBundleValidation"):
+                mutated = dict(self.sources)
+                mutated[path] += f"\nfun bypass() = {name}()"
+                with self.assertRaises(AssertionError):
+                    boundary.validate(mutated)
 
     def test_product_file_preparation_cannot_be_called_by_application_or_workers(self):
         for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt", boundary.LOCAL_OWNER):

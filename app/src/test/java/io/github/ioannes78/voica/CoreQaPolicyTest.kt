@@ -320,6 +320,33 @@ class CoreQaPolicyTest {
         assertEquals(2, closed)
     }
 
+    @Test fun scopedValidatorEnvelopeBindsOrderedJournalAndCannotAuthorizeRelease() {
+        val asset = cpuAdmissionAsset() ?: return
+        val inventory = CoreQaPinnedModelCatalog.readProductInstallSnapshots(asset.inputStream())
+        val ids = listOf("pyannote-segmentation-3-int8", "3dspeaker-campplus-zh-cn-16k")
+        val records = ids.mapIndexed { index, id ->
+            val snapshot = inventory.getValue(id)
+            ModelInstallJournalRecord(
+                operationId = "cq6-product-local-$id", snapshot = snapshot,
+                origin = ModelInstallOrigin.MANUAL,
+                phase = if (index == 0) ModelInstallPhase.FILE_VERIFY else ModelInstallPhase.READY,
+                downloadedBytes = requireNotNull(snapshot.descriptor.downloadSizeBytes),
+                createdAtMs = 10L, updatedAtMs = 20L,
+            )
+        }
+        val attempt = CoreQaProductValidationAttempt("a0554970-ace3-4955-bcc8-94e64bfaad6f", "bundle", records)
+        val envelope = attempt.envelope()
+        assertEquals(ids, envelope.models.map { it.modelId })
+        assertEquals(envelope.transportDigest(), attempt.envelope().transportDigest())
+        assertNotEquals(envelope.transportDigest(), envelope.copy(models = envelope.models.reversed()).transportDigest())
+        assertNotEquals(envelope.transportDigest(), envelope.copy(taskId = "other").transportDigest())
+        assertNotEquals(validationJournalDigest(records[0]), validationJournalDigest(records[0].copy(updatedAtMs = 21L)))
+        val report = CoreQaValidationTerminalObservation(attempt, CoreQaProductCpuValidationReview(ids), 123, 30L)
+        assertFalse(report.confirmsNativeRelease)
+        assertFalse(report.authorizesConfirmation)
+        assertFalse(CoreQaPolicy.allowsProductCpuValidation(CoreQaPolicy.PACKAGE))
+    }
+
     @Test fun productCpuValidationBundleAndCoverageNeverAuthorizeRelease() {
         val asset = cpuAdmissionAsset() ?: return
         val gate = CoreQaProductCpuAdmission.forPinnedProductCpuTest(asset.inputStream())
