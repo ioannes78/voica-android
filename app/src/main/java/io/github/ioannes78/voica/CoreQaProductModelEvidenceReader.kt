@@ -274,6 +274,23 @@ internal class CoreQaProtectedModelUse internal constructor(
         }
     }
 
+    /** Only the existing coordinator may consume these exact models through its
+     * still-reserved protected task. The independently closed gate is checked
+     * again here before returning a model path to that adapter. */
+    @Synchronized
+    internal fun bindProtectedFileModels(applicationId: String, expected: List<ModelDescriptorSnapshot>): List<ActiveModel> {
+        check(CoreQaPolicy.allowsProductFileInference(applicationId)) { CoreQaPolicy.EXECUTION_DENIED }
+        requireExactReadyModelBinding(expected)
+        return expected.map { readyModels.getValue(it.descriptor.modelId) }
+    }
+
+    @Synchronized
+    internal fun bindProtectedSummaryModel(applicationId: String, expected: ModelDescriptorSnapshot): ActiveModel {
+        check(CoreQaPolicy.allowsProductSummaryInference(applicationId)) { CoreQaPolicy.EXECUTION_DENIED }
+        requireExactReadyModelBinding(listOf(expected))
+        return readyModels.getValue(expected.descriptor.modelId)
+    }
+
     /** Validation metadata from the exact verified storage readback. The
      * protected lease remains owned by the task; no model path is returned. */
     @Synchronized

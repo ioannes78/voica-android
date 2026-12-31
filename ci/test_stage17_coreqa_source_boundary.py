@@ -250,6 +250,47 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     boundary.validate(mutated)
 
+    def test_product_file_runtime_bridge_does_not_open_host_or_native_release(self):
+        for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt", boundary.LOCAL_OWNER):
+            for name in ("startPreparedProductFile", "bindProtectedFileModels", "allowsProductFileInference",
+                         "bindExistingFilePipelineModels"):
+                mutated = dict(self.sources)
+                mutated[path] = mutated.get(path, "") + f"\nfun bypass() = {name}()"
+                with self.assertRaises(AssertionError):
+                    boundary.validate(mutated)
+        path = boundary.FILE_PIPELINE_COORDINATOR
+        for before, after in (
+            ("completeProtectedCpuTask(retained, releaseConfirmed = false)",
+             "completeProtectedCpuTask(retained, releaseConfirmed = true)"),
+            ('check(product == null) { "CoreQA product native release is unqualified" }', "check(true)"),
+            ("check(CoreQaPolicy.allowsProductFileInference(app.packageName))", "check(true)"),
+        ):
+            mutated = dict(self.sources)
+            assert before in mutated[path]
+            mutated[path] = mutated[path].replace(before, after)
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+
+    def test_product_summary_runtime_bridge_does_not_open_host_or_native_release(self):
+        for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt", boundary.LOCAL_OWNER):
+            for name in ("generateProtectedProductSummary", "bindProtectedSummaryModel", "allowsProductSummaryInference"):
+                mutated = dict(self.sources)
+                mutated[path] = mutated.get(path, "") + f"\nfun bypass() = {name}()"
+                with self.assertRaises(AssertionError):
+                    boundary.validate(mutated)
+        path = boundary.PRODUCT_SUMMARY_RUNTIME
+        for before, after in (
+            ("completeProtectedCpuTask(retained, releaseConfirmed = false)",
+             "completeProtectedCpuTask(retained, releaseConfirmed = true)"),
+            ('error("CoreQA product native release is unqualified")', "generated"),
+            ("check(effective == prepared.cpuRequest.effectiveSummaryConfig)", "check(true)"),
+        ):
+            mutated = dict(self.sources)
+            assert before in mutated[path]
+            mutated[path] = mutated[path].replace(before, after)
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+
     def test_product_file_preparation_cannot_be_called_by_application_or_workers(self):
         for path in ("app/src/coreQaProduct/java/Injected.kt", boundary.MAIN + "Injected.kt", boundary.LOCAL_OWNER):
             for name in ("CoreQaProductFileTranscriptionPreparation", "prepareProductFileTranscription",

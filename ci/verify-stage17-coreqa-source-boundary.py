@@ -124,10 +124,11 @@ PRODUCT_STORAGE_LEASE_FILE = MAIN + "CoreQaModelQuarantine.kt"
 PRODUCT_STORAGE_LEASE_SYMBOLS = re.compile(r"\b(?:CoreQaProductStorageLease|acquireProductModelStorageLease|CoreQaProductStorageReleaseUnconfirmed)\b")
 FILE_PIPELINE_RUNNER = MAIN + "FileTranscriptionPipelineRunner.kt"
 FILE_PIPELINE_COORDINATOR = MAIN + "TranscriptionCoordinator.kt"
-FILE_PIPELINE_SYMBOLS = re.compile(r"\b(?:runExistingFileTranscriptionPipeline|FileTranscriptionActiveModels|FileTranscriptionPipelineResult)\b")
+FILE_PIPELINE_SYMBOLS = re.compile(r"\b(?:runExistingFileTranscriptionPipeline|FileTranscriptionActiveModels|FileTranscriptionPipelineResult|bindExistingFilePipelineModels)\b")
 PRODUCT_FILE_PREP = MAIN + "CoreQaProductFileTranscriptionPreparation.kt"
 PRODUCT_FILE_PREP_SYMBOLS = re.compile(r"\b(?:CoreQaProductFileTranscriptionPreparation|CoreQaPreparedFileTranscription|prepareProductFileTranscription|fromPinnedProductFileTranscriptionManifest|forPinnedProductFilePreparationTest|requirePinnedPreparedFilePlan)\b")
 PRODUCT_SUMMARY_PREP = MAIN + "CoreQaProductSummaryRuntimePreparation.kt"
+PRODUCT_SUMMARY_RUNTIME = MAIN + "AppLocalLlmRuntime.kt"
 PRODUCT_SUMMARY_SYMBOLS = re.compile(r"\b(?:CoreQaPreparedSummaryRuntime|CoreQaSummaryOutputShape|buildCoreQaPreparedSummaryRuntime)\b")
 FROZEN_SUMMARY_GENERATE = re.compile(r"\bgenerateFrozenOfflineSummary\b")
 PRODUCT_TASK_FILE = MAIN + "CoreQaProductTaskRequests.kt"
@@ -202,7 +203,9 @@ def validate(sources):
             assert PRODUCT_VALIDATION_DEATH.search(text) is None, f"Death observation outside reviewed scope: {path}"
         if path not in (PRODUCT_VALIDATION_ATTEMPT_FILE, PRODUCT_VALIDATION_PROTOCOL_FILE, PRODUCT_EVIDENCE_FILE, VALIDATION_SERVICE_FILE, PRODUCT_VALIDATION_CLIENT_FILE):
             assert PRODUCT_VALIDATION_WIRE.search(text) is None, f"Validation protocol outside reviewed worker scope: {path}"
-        if path not in (PRODUCT_SUMMARY_PREP, PRODUCT_CPU_FILE):
+        if path == PRODUCT_SUMMARY_RUNTIME:
+            assert PRODUCT_SUMMARY_SYMBOLS.findall(text) == ["CoreQaPreparedSummaryRuntime"]
+        elif path not in (PRODUCT_SUMMARY_PREP, PRODUCT_CPU_FILE):
             assert PRODUCT_SUMMARY_SYMBOLS.search(text) is None, f"Product summary preparation outside reviewed implementation: {path}"
         assert FROZEN_SUMMARY_GENERATE.search(text) is None, f"Alternate frozen summary generation entry forbidden: {path}"
         if path == PRODUCT_SUMMARY_PREP:
@@ -212,6 +215,8 @@ def validate(sources):
             assert FILE_PIPELINE_SYMBOLS.search(text) is None, f"Shared file pipeline outside existing coordinator: {path}"
         if path == PRODUCT_CPU_FILE:
             assert not re.search(r"\b(?:CoreQaProductFileTranscriptionPreparation|prepareProductFileTranscription|fromPinnedProductFileTranscriptionManifest|forPinnedProductFilePreparationTest)\b", text), "CPU policy may verify prepared metadata, not construct preparation owner"
+        elif path == FILE_PIPELINE_COORDINATOR:
+            assert PRODUCT_FILE_PREP_SYMBOLS.findall(text) == ["CoreQaPreparedFileTranscription"] * 2
         elif path != PRODUCT_FILE_PREP:
             assert PRODUCT_FILE_PREP_SYMBOLS.search(text) is None, f"Product file transcription outside reviewed scope: {path}"
         else:
@@ -237,8 +242,47 @@ def validate(sources):
             assert PRODUCT_TASK_SYMBOLS.search(text) is None, f"Product task request outside reviewed scope: {path}"
         if path != PRODUCT_VALIDATION_CLIENT_FILE:
             assert not re.search(r"\b(?:CoreQaIsolatedValidationClient|CoreQaValidationTerminalObservation)\b", text), f"Validator parent outside reviewed candidate: {path}"
-        if path not in (PRODUCT_CPU_FILE, PRODUCT_VALIDATION_CLIENT_FILE):
+        if path == FILE_PIPELINE_COORDINATOR:
+            assert PRODUCT_CPU_SYMBOLS.findall(text) == [
+                "CoreQaProductCpuAdmission", "CoreQaProductCpuAdmission", "CoreQaProtectedCpuTask",
+                "reservePreparedFileAsrTask", "recordProtectedCpuOwnershipAttempt",
+                "completeProtectedCpuTask", "cancelUnusedProtectedCpuTask",
+            ], "Unexpected product CPU call in the shared transcription coordinator"
+            assert text.count("fun startPreparedProductFile(") == 1
+            assert text.count("check(CoreQaPolicy.allowsProductFileInference(") == 3
+            entry = text[text.index("fun startPreparedProductFile("):text.index("private fun startFile(")]
+            assert entry.index("check(CoreQaPolicy.allowsProductFileInference(") < entry.index("return startFile(")
+            assert "check(product == null) { \"CoreQA product native release is unqualified\" }" in text
+            assert text.index("check(product == null)") < text.index("transcriptionRepository.persistCompleted(")
+            assert "completeProtectedCpuTask(retained, releaseConfirmed = false)" in text
+        elif path == PRODUCT_SUMMARY_RUNTIME:
+            assert PRODUCT_CPU_SYMBOLS.findall(text) == [
+                "CoreQaProductCpuAdmission", "reservePreparedSummaryRuntime",
+                "recordProtectedCpuOwnershipAttempt", "completeProtectedCpuTask", "cancelUnusedProtectedCpuTask",
+            ], "Unexpected product CPU call in existing summary runtime"
+            assert text.count("fun generateProtectedProductSummary(") == 1
+            summary = text[text.index("fun generateProtectedProductSummary("):text.index("private suspend fun generateResolved(")]
+            assert summary.count("check(CoreQaPolicy.allowsProductSummaryInference(") == 2
+            assert summary.index("check(CoreQaPolicy.allowsProductSummaryInference(") < summary.index("reservePreparedSummaryRuntime(")
+            assert "check(effective == prepared.cpuRequest.effectiveSummaryConfig)" in summary
+            assert "error(\"CoreQA product native release is unqualified\")" in summary
+            assert "completeProtectedCpuTask(retained, releaseConfirmed = false)" in summary
+            assert text.count("executionController.generate(") == 1
+            assert text.count("generateResolved(") == 3
+        elif path not in (PRODUCT_CPU_FILE, PRODUCT_VALIDATION_CLIENT_FILE):
             assert PRODUCT_CPU_SYMBOLS.search(text) is None, f"Product CPU policy outside reviewed implementation: {path}"
+        if path != FILE_PIPELINE_COORDINATOR:
+            assert not re.search(r"\bstartPreparedProductFile\b", text), f"Product file entry not authorized: {path}"
+        if path not in (PRODUCT_EVIDENCE_FILE, PRODUCT_CPU_FILE, FILE_PIPELINE_COORDINATOR):
+            assert not re.search(r"\bbindProtectedFileModels\b", text), f"Bound product model path outside reviewed implementation: {path}"
+        if path not in (MAIN + "CoreQaPolicy.kt", PRODUCT_EVIDENCE_FILE, PRODUCT_CPU_FILE, FILE_PIPELINE_COORDINATOR):
+            assert not re.search(r"\ballowsProductFileInference\b", text), f"Product inference policy outside reviewed implementation: {path}"
+        if path != PRODUCT_SUMMARY_RUNTIME:
+            assert not re.search(r"\bgenerateProtectedProductSummary\b", text), f"Product summary entry not authorized: {path}"
+        if path not in (PRODUCT_EVIDENCE_FILE, PRODUCT_CPU_FILE, PRODUCT_SUMMARY_RUNTIME):
+            assert not re.search(r"\bbindProtectedSummaryModel\b", text), f"Bound summary model outside reviewed implementation: {path}"
+        if path not in (MAIN + "CoreQaPolicy.kt", PRODUCT_EVIDENCE_FILE, PRODUCT_CPU_FILE, PRODUCT_SUMMARY_RUNTIME):
+            assert not re.search(r"\ballowsProductSummaryInference\b", text), f"Product summary policy outside reviewed implementation: {path}"
         if path not in (LOCAL_CONFIRM_STORAGE, PRODUCT_CONFIRM_FILE):
             assert LOCAL_CONFIRM_WRITE.search(text) is None, f"Local confirmation write outside storage: {path}"
         if path not in (LOCAL_CONFIRM_STORAGE, LOCAL_JOURNAL_FILE):
@@ -281,7 +325,7 @@ def validate(sources):
     assert policy.count("fun allowsProductSpeechImport(") == 1
     assert "fun allowsProductCpuValidation(applicationId: String): Boolean = isCoreQa(applicationId) && false" in policy
     assert policy.count("fun allowsProductCpuValidation(") == 1
-    for operation in ("allowsProductGemmaImport", "allowsProductGemmaDiscard"):
+    for operation in ("allowsProductGemmaImport", "allowsProductGemmaDiscard", "allowsProductFileInference", "allowsProductSummaryInference"):
         assert f"fun {operation}(applicationId: String): Boolean = isCoreQa(applicationId) && false" in policy
         assert policy.count(f"fun {operation}(") == 1
     foreground = sources[MAIN + "CoreQaForegroundModelImport.kt"]

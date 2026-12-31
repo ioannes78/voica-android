@@ -10,6 +10,7 @@ import io.github.ioannes78.voica.sherpa.SherpaModelCandidateValidator
 import io.github.ioannes78.voica.sherpa.SherpaRuntime
 import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
+import io.github.ioannes78.voica.model.ActiveModel
 import io.github.ioannes78.voica.model.ModelCatalogCodec
 import io.github.ioannes78.voica.model.ModelEnvironment
 import io.github.ioannes78.voica.audio.PcmSourceResolver
@@ -33,6 +34,8 @@ class CoreQaPolicyTest {
             assertFalse(CoreQaPolicy.allowsProductGemmaImport(id))
             assertFalse(CoreQaPolicy.allowsProductGemmaDiscard(id))
             assertFalse(CoreQaPolicy.allowsProductCpuValidation(id))
+            assertFalse(CoreQaPolicy.allowsProductFileInference(id))
+            assertFalse(CoreQaPolicy.allowsProductSummaryInference(id))
             assertFalse(CoreQaPolicy.allowsProductModelInstallation(id))
         }
     }
@@ -284,6 +287,16 @@ class CoreQaPolicyTest {
             prepared.input.totalSampleCount, prepared.modelMetadata,
         ))
         assertNotNull(prepared.autoDiarizationRequest)
+        // Same engine metadata, exact protected snapshots only. No real model
+        // files are opened and this projection is not execution authorization.
+        val bound = prepared.modelMetadata.all.map { snapshot ->
+            ActiveModel(descriptor = snapshot.descriptor, manifestDigest = snapshot.manifestDigest, installedDirectory = null)
+        }
+        assertEquals(prepared.modelMetadata, bindExistingFilePipelineModels(prepared.modelMetadata, bound).metadata())
+        assertTrue(runCatching { bindExistingFilePipelineModels(prepared.modelMetadata, bound.dropLast(1)) }.isFailure)
+        assertTrue(runCatching { bindExistingFilePipelineModels(prepared.modelMetadata, bound + bound.first()) }.isFailure)
+        val stale = bound.toMutableList().apply { this[0] = this[0].copy(manifestDigest = "c".repeat(64)) }
+        assertTrue(runCatching { bindExistingFilePipelineModels(prepared.modelMetadata, stale) }.isFailure)
         // The exact pinned plan is reconstructed before acquiring storage.
         val gate = CoreQaProductCpuAdmission.forPinnedProductCpuTest(asset.inputStream())
         val privateRoot = java.nio.file.Files.createTempDirectory("prepared-file-asr").toFile()

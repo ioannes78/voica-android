@@ -1,5 +1,6 @@
 package io.github.ioannes78.voica
 
+import android.content.Context
 import android.content.res.AssetManager
 import io.github.ioannes78.voica.audio.PcmSourceResolver
 import io.github.ioannes78.voica.database.CanonicalTranscriptionLineage
@@ -38,6 +39,8 @@ import io.github.ioannes78.voica.transcript.VadEngineFactory
 import java.io.File
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -278,13 +281,37 @@ class TranscriptionCoordinator(
     fun start(
         recordingId: String,
         mode: TranscriptionMode,
+    ): Boolean = startFile(recordingId, mode, null)
+
+    private data class ProtectedFileExecution(
+        val context: Context,
+        val prepared: CoreQaPreparedFileTranscription,
+        val admission: CoreQaProductCpuAdmission,
+        val observe: () -> CoreQaProductCpuObservation,
+    )
+
+    /** Candidate B entry to this same coordinator. Not wired to the product
+     * host; the independent business-inference gate is permanently closed here.
+     * The resource/owner observer still requires device-qualified integration. */
+    internal fun startPreparedProductFile(
+        context: Context,
+        prepared: CoreQaPreparedFileTranscription,
+        admission: CoreQaProductCpuAdmission,
+        observe: () -> CoreQaProductCpuObservation,
     ): Boolean {
+        val app = context.applicationContext
+        check(CoreQaPolicy.allowsProductFileInference(app.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        val mode = requireNotNull(prepared.cpuRequest.fileAsrSelection).mode
+        return startFile(prepared.input.lineage.recordingId, mode, ProtectedFileExecution(app, prepared, admission, observe))
+    }
+
+    private fun startFile(recordingId: String, mode: TranscriptionMode, product: ProtectedFileExecution?): Boolean {
         require(recordingId.isNotBlank())
         synchronized(lock) {
             if (currentJob?.isActive == true) return false
             val job =
                 scope.launch {
-                    runTranscription(recordingId, mode)
+                    runTranscription(recordingId, mode, product)
                 }
             currentJob = job
             currentRecordingId = recordingId
@@ -321,10 +348,13 @@ class TranscriptionCoordinator(
     private suspend fun runTranscription(
         recordingId: String,
         mode: TranscriptionMode,
+        product: ProtectedFileExecution?,
     ) {
         var transcriptionId: String? = null
         var leases: List<ModelLease> = emptyList()
-        val settings = localSpeechSettings()
+        var protectedTask: CoreQaProtectedCpuTask? = null
+        var productAttempted = false
+        val settings = product?.prepared?.settings ?: localSpeechSettings()
         val requestedModelId =
             when (mode) {
                 TranscriptionMode.FAST -> settings.selectedRealtimeModelId()
@@ -343,17 +373,30 @@ class TranscriptionCoordinator(
                     progress = TranscriptionProgress(TranscriptionPhase.PREPARING),
                 )
 
-            val input = bindFileTranscriptionInput(recordingId, pcmSourceResolver, loadCanonicalLineage, isRecordingActive)
+            val input = product?.prepared?.input
+                ?: bindFileTranscriptionInput(recordingId, pcmSourceResolver, loadCanonicalLineage, isRecordingActive)
 
-            val models = resolveActiveModels(mode, settings)
-            leases =
-                models.all.map { active ->
-                    modelUseRegistry.acquire(
-                        modelId = active.descriptor.modelId,
-                        version = active.descriptor.version,
-                        revision = active.descriptor.revision,
-                    )
+            val models = if (product == null) {
+                resolveActiveModels(mode, settings).also { activeModels ->
+                    leases = activeModels.all.map { active ->
+                        modelUseRegistry.acquire(
+                            modelId = active.descriptor.modelId,
+                            version = active.descriptor.version,
+                            revision = active.descriptor.revision,
+                        )
+                    }
                 }
+            } else {
+                check(CoreQaPolicy.allowsProductFileInference(product.context.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+                val coroutine = currentCoroutineContext()
+                val reserved = checkNotNull(product.admission.reservePreparedFileAsrTask(
+                    product.prepared, product.context.noBackupFilesDir,
+                    { asset -> product.context.assets.open(asset) }, { coroutine.ensureActive() }, product.observe,
+                )) { "CPU owner unavailable" }
+                protectedTask = reserved
+                bindExistingFilePipelineModels(product.prepared.modelMetadata,
+                    reserved.bindProtectedFileModels(product.context.packageName, product.prepared))
+            }
 
             val request =
                 FileTranscriptionRequestFactory.build(
@@ -363,6 +406,7 @@ class TranscriptionCoordinator(
                     totalSampleCount = input.totalSampleCount,
                     models = models.metadata(),
                 )
+            if (product != null) check(request == product.prepared.request)
             if (!isRecordingActive(recordingId)) {
                 throw CancellationException("recording is being deleted")
             }
@@ -383,11 +427,21 @@ class TranscriptionCoordinator(
                         )
                 }
 
+            if (product != null) {
+                check(CoreQaPolicy.allowsProductFileInference(product.context.packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+                product.admission.recordProtectedCpuOwnershipAttempt(checkNotNull(protectedTask), product.observe)
+                productAttempted = true
+            }
             val completed = runExistingFileTranscriptionPipeline(
                 recordingId, mode, input, models, engineProvider, progressListener,
             )
 
             input.requireCurrent()
+            // A successful pipeline return is not qualified native-close evidence.
+            // Do not publish a completed product version until that release
+            // contract is independently implemented and reviewed. Ordinary
+            // production/legacy QA behavior is unchanged.
+            check(product == null) { "CoreQA product native release is unqualified" }
             transcriptionRepository.persistCompleted(
                 transcriptionId = createdTranscriptionId,
                 segments = completed.segments.map(::toWrite),
@@ -447,6 +501,10 @@ class TranscriptionCoordinator(
                     message = error.message ?: error::class.java.simpleName,
                 )
         } finally {
+            if (product != null) protectedTask?.let { retained ->
+                if (productAttempted) product.admission.completeProtectedCpuTask(retained, releaseConfirmed = false)
+                else product.admission.cancelUnusedProtectedCpuTask(retained)
+            }
             leases.asReversed().forEach { lease ->
                 runCatching { lease.close() }
             }

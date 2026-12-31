@@ -103,6 +103,28 @@ internal suspend fun runExistingFileTranscriptionPipeline(
         }
     }
 
+/** Project the exact retained ready/builtin models into the historical runner.
+ * No active-model resolution, fallback, or lease acquisition occurs here. */
+internal fun bindExistingFilePipelineModels(
+    metadata: FileTranscriptionModelMetadata,
+    bound: List<ActiveModel>,
+): FileTranscriptionActiveModels {
+    val expected = metadata.all
+    val byId = bound.associateBy { it.descriptor.modelId }
+    check(byId.size == bound.size && byId.keys == expected.map { it.descriptor.modelId }.toSet())
+    fun resolve(snapshot: ModelDescriptorSnapshot?): ActiveModel? = snapshot?.let {
+        byId.getValue(it.descriptor.modelId).also { active ->
+            check(ModelDescriptorSnapshot(active.descriptor, active.manifestDigest) == it)
+        }
+    }
+    return FileTranscriptionActiveModels(
+        checkNotNull(resolve(metadata.vad)), resolve(metadata.firstPass), resolve(metadata.punctuation),
+        resolve(metadata.secondPass), resolve(metadata.timelineAlignment), metadata.realtimeAsrChoice,
+        metadata.offlineAsrQualityChoice, metadata.realtimeSettings, metadata.performance, metadata.senseVoiceSettings,
+        metadata.funAsrSettings, metadata.qwenSettings, metadata.vadSettings,
+    ).also { check(it.metadata() == metadata) }
+}
+
 internal data class FileTranscriptionPipelineResult(
     val segments: List<TranscriptSegment>,
     val warning: String?,

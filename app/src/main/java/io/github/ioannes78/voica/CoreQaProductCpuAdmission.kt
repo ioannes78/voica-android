@@ -20,6 +20,7 @@ import io.github.ioannes78.voica.model.CpuCandidateBackendSelection
 import io.github.ioannes78.voica.model.CpuCandidateCloseObservation
 import io.github.ioannes78.voica.model.Stage16BCandidateRuntimes
 import io.github.ioannes78.voica.sherpa.SherpaRuntime
+import io.github.ioannes78.voica.model.ActiveModel
 import io.github.ioannes78.voica.model.ModelDescriptorSnapshot
 import io.github.ioannes78.voica.model.ModelEnvironment
 import io.github.ioannes78.voica.model.ModelKind
@@ -490,6 +491,13 @@ internal class CoreQaProductHeavyArbiter {
     }
 
     @Synchronized
+    internal fun bindProtectedSummaryModel(applicationId: String, prepared: CoreQaPreparedSummaryRuntime): ActiveModel {
+        check(CoreQaPolicy.allowsProductSummaryInference(applicationId)) { CoreQaPolicy.EXECUTION_DENIED }
+        requirePreparedSummaryModelBinding(prepared.cpuRequest, prepared.model)
+        return protection.bindProtectedSummaryModel(applicationId, prepared.model)
+    }
+
+    @Synchronized
     internal fun recordAttempt(lease: Reservation) {
         check(owner === lease && !attempted && !poisoned)
         attempted = true
@@ -563,6 +571,13 @@ internal class CoreQaProtectedCpuTask internal constructor(
         check(phase == Phase.RESERVED && reservation.request == expectedRequest &&
             expectedRequest.task == CoreQaCpuTask.FILE_ASR)
         protection.requireExactReadyModelBinding(snapshots)
+    }
+
+    @Synchronized
+    internal fun bindProtectedFileModels(applicationId: String, prepared: CoreQaPreparedFileTranscription): List<ActiveModel> {
+        check(CoreQaPolicy.allowsProductFileInference(applicationId)) { CoreQaPolicy.EXECUTION_DENIED }
+        requirePreparedFileModelBinding(prepared.cpuRequest, prepared.modelMetadata.all)
+        return protection.bindProtectedFileModels(applicationId, prepared.modelMetadata.all)
     }
 
     @Synchronized

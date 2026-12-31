@@ -4,6 +4,7 @@ import android.content.Context
 import io.github.ioannes78.voica.localllm.AndroidLocalLlmResourceProbe
 import io.github.ioannes78.voica.localllm.LiteRtLmRuntimeContract
 import io.github.ioannes78.voica.localllm.LiteRtLocalLlmRuntime
+import io.github.ioannes78.voica.localllm.LocalLlmBackend
 import io.github.ioannes78.voica.localllm.LocalLlmBackendPolicy
 import io.github.ioannes78.voica.localllm.LocalLlmExecutionController
 import io.github.ioannes78.voica.localllm.LocalLlmFailure
@@ -27,6 +28,10 @@ import io.github.ioannes78.voica.model.ModelManager
 import io.github.ioannes78.voica.model.ModelUseRegistry
 import java.io.File
 import java.util.WeakHashMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.StateFlow
 
 /** Application-facing Local LLM boundary shared by all future Stage 17 product features. */
@@ -40,7 +45,8 @@ class AppLocalLlmRuntime internal constructor(
     private val resourceProbe: AndroidLocalLlmResourceProbe =
         AndroidLocalLlmResourceProbe(context.applicationContext),
 ) {
-    private val applicationId = context.applicationContext.packageName
+    private val applicationContext = context.applicationContext
+    private val applicationId = applicationContext.packageName
     private val executionController = LocalLlmExecutionController(coordinator)
 
     val state: StateFlow<LocalLlmRuntimeState> = coordinator.state
@@ -87,21 +93,70 @@ class AppLocalLlmRuntime internal constructor(
                 revision = active.descriptor.revision,
             )
         try {
-            val request =
-                LocalLlmGenerationRequest(
-                    prompt = prompt,
-                    modelIdentity = resolved.identity,
-                    config = effectiveConfig,
-                )
-            val decision = resourceDecisionOverride ?: resourceGate.evaluate(resourceProbe.snapshot())
-            return executionController.generate(
-                modelPath = resolved.modelFile.absolutePath,
-                request = request,
-                resourceDecision = decision,
-            )
+            return generateResolved(prompt, effectiveConfig, resolved, resourceDecisionOverride)
         } finally {
             lease.close()
         }
+    }
+
+    /** Candidate C adapter to the same execution controller, not an alternate
+     * runtime or a new Direct/Long contract. No caller is wired in this build.
+     * A generation return/IDLE state is not independently qualified release
+     * evidence, so this candidate cannot return a product summary result. */
+    internal suspend fun generateProtectedProductSummary(
+        prompt: String,
+        config: LocalLlmRuntimeConfig,
+        prepared: CoreQaPreparedSummaryRuntime,
+        admission: CoreQaProductCpuAdmission,
+        observe: () -> CoreQaProductCpuObservation,
+    ): LocalLlmGenerationResult = withContext(Dispatchers.IO) {
+        check(CoreQaPolicy.allowsProductSummaryInference(applicationId)) { CoreQaPolicy.EXECUTION_DENIED }
+        require(prompt.isNotBlank())
+        val effective = effectiveFrozenSummaryCpuConfig(config)
+        check(effective == prepared.cpuRequest.effectiveSummaryConfig)
+        val coroutine = currentCoroutineContext()
+        val retained = checkNotNull(admission.reservePreparedSummaryRuntime(
+            prepared, applicationContext.noBackupFilesDir, { asset -> applicationContext.assets.open(asset) },
+            { coroutine.ensureActive() }, observe,
+        )) { "CPU owner unavailable" }
+        var attempted = false
+        try {
+            val active = retained.bindProtectedSummaryModel(applicationId, prepared)
+            val resolved = resolveManagedLocalLlmModel(active, LocalLlmBackendPolicy.CPU)
+            check(resolved.identity == prepared.identity)
+            Stage172OfflineSummaryModelContract.requireMatches(resolved.identity)
+            coroutine.ensureActive()
+            check(CoreQaPolicy.allowsProductSummaryInference(applicationId)) { CoreQaPolicy.EXECUTION_DENIED }
+            admission.recordProtectedCpuOwnershipAttempt(retained, observe)
+            attempted = true
+            val generated = generateResolved(prompt, effective, resolved, null)
+            check(generated.modelIdentity == prepared.identity &&
+                generated.backendResolution.resolvedBackend == LocalLlmBackend.CPU &&
+                !generated.backendResolution.fallbackAttempted)
+            error("CoreQA product native release is unqualified")
+        } finally {
+            if (attempted) admission.completeProtectedCpuTask(retained, releaseConfirmed = false)
+            else admission.cancelUnusedProtectedCpuTask(retained)
+        }
+    }
+
+    private suspend fun generateResolved(
+        prompt: String,
+        effectiveConfig: LocalLlmRuntimeConfig,
+        resolved: ResolvedManagedLocalLlmModel,
+        resourceDecisionOverride: LocalLlmResourceDecision?,
+    ): LocalLlmGenerationResult {
+        val request = LocalLlmGenerationRequest(
+            prompt = prompt,
+            modelIdentity = resolved.identity,
+            config = effectiveConfig,
+        )
+        val decision = resourceDecisionOverride ?: resourceGate.evaluate(resourceProbe.snapshot())
+        return executionController.generate(
+            modelPath = resolved.modelFile.absolutePath,
+            request = request,
+            resourceDecision = decision,
+        )
     }
 
     private fun modelFailure(
