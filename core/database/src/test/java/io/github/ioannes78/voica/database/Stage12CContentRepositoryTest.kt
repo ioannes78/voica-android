@@ -221,6 +221,62 @@ class Stage12CContentRepositoryTest {
     }
 
     @Test
+    fun currentContentEditsKeepOriginalsAndReindexOnlyCurrentRevision() = runBlocking {
+        insertRecording()
+        insertCompletedTranscription()
+        insertCompletedSummary()
+        repository.setCurrentTranscriptionVersion(RECORDING_ID, TRANSCRIPTION_ID)
+        repository.setCurrentAiSummaryVersion(RECORDING_ID, SUMMARY_ID)
+        database.transcriptionDao().insertSegment(TranscriptSegmentEntity(
+            id = "edit-segment", transcriptionId = TRANSCRIPTION_ID, segmentIndex = 0,
+            startSampleIndex = 100L, endSampleIndexExclusive = 200L,
+            firstPassRawText = "oldtokenfixture", secondPassRawText = null, finalText = "oldtokenfixture",
+            detectedLanguage = null, confidence = null,
+        ))
+        val before = checkNotNull(repository.loadRecordingCurrentContent(RECORDING_ID))
+        assertTrue(repository.editRecordingCurrentContent(before,
+            RecordingContentEdit(RecordingContentEditKind.TRANSCRIPT_PARAGRAPH, "edit-segment", "newtokenfixture")))
+        assertTrue(!repository.editRecordingCurrentContent(before,
+            RecordingContentEdit(RecordingContentEditKind.TRANSCRIPT_PARAGRAPH, "edit-segment", "stale")))
+        val revised = checkNotNull(repository.loadRecordingCurrentContent(RECORDING_ID))
+        assertEquals("newtokenfixture", revised.paragraphs.single().text)
+        assertEquals(TranscriptRevisionTimingQualityValue.ANCHORED, revised.paragraphs.single().timingQuality)
+        assertEquals(100L, revised.paragraphs.single().anchorStartSampleIndex)
+        assertEquals("oldtokenfixture", database.transcriptionDao().loadSegments(TRANSCRIPTION_ID).single().finalText)
+        assertTrue(repository.searchRecordingCurrentContent("newtokenfixture").any { it.recordingId == RECORDING_ID })
+        assertTrue(repository.searchRecordingCurrentContent("oldtokenfixture").isEmpty())
+
+        val originalRevision = repository.createAiSummaryRevision(SUMMARY_ID,
+            """{"schemaVersion":1,"title":"summarytitle","overview":"oldoverviewfixture","sections":[{"id":"s","type":"CUSTOM","label":"Section","items":[{"id":"item","text":"olditemfixture","provenance":"AI_ORIGINAL","sourceItemId":"original-item","sourceEvidenceRefs":["S00001"]}]}]}""")
+        val summaryBefore = checkNotNull(repository.loadRecordingCurrentContent(RECORDING_ID))
+        assertTrue(repository.editRecordingCurrentContent(summaryBefore,
+            RecordingContentEdit(RecordingContentEditKind.SUMMARY_ITEM, "item", "newitemfixture")))
+        val summaryAfter = checkNotNull(repository.loadRecordingCurrentContent(RECORDING_ID))
+        val item = checkNotNull(summaryAfter.editableSummaryDocument()).sections.single().items.single()
+        assertEquals("newitemfixture", item.text)
+        assertEquals("USER_EDITED", item.provenance.name)
+        assertEquals(listOf("S00001"), item.sourceEvidenceRefs)
+        assertTrue(repository.loadAiSummaryRevision(originalRevision) != null)
+        assertTrue(repository.searchRecordingCurrentContent("newitemfixture").any { it.recordingId == RECORDING_ID })
+        assertTrue(repository.searchRecordingCurrentContent("olditemfixture").isEmpty())
+        assertTrue(!repository.editRecordingCurrentContent(summaryBefore,
+            RecordingContentEdit(RecordingContentEditKind.SUMMARY_OVERVIEW, null, "stale")))
+
+        repository.createAiSummaryRevision(SUMMARY_ID, """{"schemaVersion":1,"title":"broken"}""")
+        val broken = checkNotNull(repository.loadRecordingCurrentContent(RECORDING_ID))
+        assertNull(broken.editableSummaryDocument())
+        assertTrue(!repository.editRecordingCurrentContent(broken,
+            RecordingContentEdit(RecordingContentEditKind.SUMMARY_TITLE, null, "not allowed")))
+        assertTrue(repository.searchRecordingCurrentContent("summary").none {
+            it.kind != SearchDocumentTypeValue.RECORDING
+        })
+        database.recordingDao().updateState(RECORDING_ID, RecordingState.DELETING, 11L)
+        assertTrue(!repository.editRecordingCurrentContent(broken,
+            RecordingContentEdit(RecordingContentEditKind.SUMMARY_TITLE, null, "not allowed")))
+        assertTrue(repository.searchRecordingCurrentContent("newtokenfixture").isEmpty())
+    }
+
+    @Test
     fun currentSummarySegmentSeekRequiresExactSourceAssetAndCurrentSummary() = runBlocking {
         insertRecording()
         insertCompletedTranscription()

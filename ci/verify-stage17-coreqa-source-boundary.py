@@ -347,6 +347,12 @@ def validate(sources):
         exporter = sources[MAIN + name]
         assert exporter.count("!CoreQaPolicy.allowsCustomExport(appContext.packageName)") >= 2, name
         assert "CoreQaPolicy.exportDirectory(appContext.packageName)" in exporter, name
+    text_export = sources[MAIN + "ContentTextExportCoordinator.kt"]
+    downloads = text_export[text_export.index("suspend fun exportToDownloads("):text_export.index("suspend fun exportToTree(")]
+    assert downloads.index("if (CoreQaPolicy.allowsCustomExport(appContext.packageName))") < downloads.index("destinationStore.current().treeUri")
+    for path, text in sources.items():
+        if path.startswith(PRODUCT):
+            assert not re.search(r"\b(?:prepareShare|copyToClipboard|exportToTree|exportToUri)\s*\(", text), f"External content destination in CoreQA: {path}"
     importer = sources[MAIN + "LocalAudioImportCoordinator.kt"]
     for name in ("allowsImportProvider", "allowsImportSize", "allowsImportContainer"):
         assert "CoreQaPolicy." + name + "(" in importer, name

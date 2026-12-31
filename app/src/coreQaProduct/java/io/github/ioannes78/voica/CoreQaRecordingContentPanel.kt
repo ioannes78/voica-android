@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -17,8 +18,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import io.github.ioannes78.voica.ai.AiSummaryRevisionCodec
 import io.github.ioannes78.voica.database.RecordingCurrentContentSnapshot
+import io.github.ioannes78.voica.database.RecordingContentEdit
+import io.github.ioannes78.voica.database.RecordingContentEditKind
+import io.github.ioannes78.voica.database.editableSummaryDocument
 import io.github.ioannes78.voica.database.RecordingContentHistory
 import io.github.ioannes78.voica.database.RecordingContentVersionKind
 import io.github.ioannes78.voica.database.RecordingContentVersionRow
@@ -40,6 +43,8 @@ internal fun CoreQaRecordingContentPanel(
     onSeekEvidence: (String, String) -> Unit,
     onSeekTranscript: (String, String) -> Unit,
     onAdopt: suspend (RecordingContentHistory, RecordingContentVersionKind, String) -> Boolean,
+    onEdit: suspend (RecordingCurrentContentSnapshot, RecordingContentEdit) -> Boolean,
+    onExport: suspend (RecordingCurrentContentSnapshot, RecordingContentVersionKind) -> Boolean,
 ) {
     // Dispose all loaded text when the foreground recording changes or the activity pauses.
     if (!foreground) return
@@ -73,7 +78,8 @@ internal fun CoreQaRecordingContentPanel(
                         loaded.isFailure -> Text("读取内容失败，请刷新。", color = MaterialTheme.colorScheme.error)
                         loaded.getOrNull()?.recordingId != recordingId -> Text("录音不存在或不可用。")
                         else -> {
-                            CurrentContent(requireNotNull(loaded.getOrNull()), evidenceSeekAvailable, onSeekEvidence, onSeekTranscript)
+                            CurrentContent(requireNotNull(loaded.getOrNull()), evidenceSeekAvailable, onSeekEvidence, onSeekTranscript,
+                                onEdit, onExport, onChanged = { refresh++ })
                             RecordingVersionHistory(recordingId, repository, onAdopt, onChanged = { refresh++ })
                         }
                     }
@@ -85,7 +91,17 @@ internal fun CoreQaRecordingContentPanel(
 
 @Composable
 private fun CurrentContent(content: RecordingCurrentContentSnapshot, evidenceSeekAvailable: Boolean,
-    onSeekEvidence: (String, String) -> Unit, onSeekTranscript: (String, String) -> Unit) {
+    onSeekEvidence: (String, String) -> Unit, onSeekTranscript: (String, String) -> Unit,
+    onEdit: suspend (RecordingCurrentContentSnapshot, RecordingContentEdit) -> Boolean,
+    onExport: suspend (RecordingCurrentContentSnapshot, RecordingContentVersionKind) -> Boolean,
+    onChanged: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var edit by remember(content) { mutableStateOf<RecordingContentEdit?>(null) }
+    var export by remember(content) { mutableStateOf<RecordingContentVersionKind?>(null) }
+    var busy by remember(content) { mutableStateOf(false) }
+    var feedback by remember(content) { mutableStateOf<String?>(null) }
+    feedback?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     Text("当前转写", style = MaterialTheme.typography.titleSmall,
         modifier = Modifier.padding(top = 12.dp))
     val transcription = content.transcription
@@ -94,6 +110,9 @@ private fun CurrentContent(content: RecordingCurrentContentSnapshot, evidenceSee
     } else {
         Text(if (transcription.revisionId == null) "模型原稿" else "当前人工修订",
             style = MaterialTheme.typography.bodySmall)
+        TextButton(enabled = !busy && content.paragraphs.isNotEmpty(), onClick = { export = RecordingContentVersionKind.TRANSCRIPTION }) {
+            Text("导出当前转写")
+        }
         var visibleCount by remember(transcription) { mutableStateOf(30) }
         content.paragraphs.take(visibleCount).forEach { paragraph ->
             val start = paragraph.anchorStartSampleIndex
@@ -109,6 +128,9 @@ private fun CurrentContent(content: RecordingCurrentContentSnapshot, evidenceSee
                 }
             }
             Text(paragraph.text, modifier = Modifier.padding(bottom = 8.dp))
+            TextButton(enabled = !busy && paragraph.text.length <= 16_384, onClick = {
+                edit = RecordingContentEdit(RecordingContentEditKind.TRANSCRIPT_PARAGRAPH, paragraph.stableId, paragraph.text)
+            }) { Text("编辑段落") }
         }
         if (content.paragraphs.isEmpty()) Text("该转写没有可显示的文本。")
         if (visibleCount < content.paragraphs.size) {
@@ -128,21 +150,30 @@ private fun CurrentContent(content: RecordingCurrentContentSnapshot, evidenceSee
         if (content.summarySourceTranscriptionId != content.transcription?.transcriptionId) {
             Text("该总结来自其他转写版本，不代表当前转写。", style = MaterialTheme.typography.bodySmall)
         }
-        if (summary.revisionId != null) {
-            val document = remember(content.summaryRevisionPayload) {
-                content.summaryRevisionPayload?.let { runCatching { AiSummaryRevisionCodec.decode(it) }.getOrNull() }
-            }
-            if (document == null) {
-                Text("当前修订无法读取，不会替换为原始结果。", color = MaterialTheme.colorScheme.error)
-            } else {
+        val document = remember(content) { content.editableSummaryDocument() }
+        TextButton(enabled = !busy && (document != null || (summary.revisionId == null && !content.summaryDisplayText.isNullOrBlank())),
+            onClick = { export = RecordingContentVersionKind.SUMMARY }) { Text("导出当前总结") }
+        if (document != null) {
                 Text(document.title, style = MaterialTheme.typography.titleSmall)
+                TextButton(enabled = !busy && document.title.length <= 16_384, onClick = {
+                    edit = RecordingContentEdit(RecordingContentEditKind.SUMMARY_TITLE, null, document.title)
+                }) { Text("编辑标题") }
                 Text(document.overview)
+                TextButton(enabled = !busy && document.overview.length <= 16_384, onClick = {
+                    edit = RecordingContentEdit(RecordingContentEditKind.SUMMARY_OVERVIEW, null, document.overview)
+                }) { Text("编辑概述") }
                 document.sections.forEach { section ->
                     Text(section.label, style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.padding(top = 8.dp))
-                    section.items.forEach { item -> Text("• ${item.text}") }
+                    section.items.forEach { item ->
+                        Text("• ${item.text}")
+                        TextButton(enabled = !busy && item.text.length <= 16_384, onClick = {
+                            edit = RecordingContentEdit(RecordingContentEditKind.SUMMARY_ITEM, item.id, item.text)
+                        }) { Text("编辑条目") }
+                    }
                 }
-            }
+        } else if (summary.revisionId != null) {
+            Text("当前修订无法读取，不会替换为原始结果。", color = MaterialTheme.colorScheme.error)
         } else {
             Text(content.summaryDisplayText?.takeIf { it.isNotBlank() } ?: "该总结没有可显示的内容。")
         }
@@ -170,6 +201,57 @@ private fun CurrentContent(content: RecordingCurrentContentSnapshot, evidenceSee
             TextButton(onClick = { evidenceCount += 20 }) { Text("更多证据") }
         }
         Text("只定位原始证据；不代表人工修订内容的全部证据。", style = MaterialTheme.typography.bodySmall)
+    }
+    edit?.let { request ->
+        var draft by remember(request) { mutableStateOf(request.text) }
+        AlertDialog(
+            onDismissRequest = { edit = null },
+            title = { Text("人工修订") },
+            text = {
+                Column {
+                    Text("保存为新修订，不改动模型原稿或原始证据。")
+                    OutlinedTextField(value = draft, onValueChange = { if (it.length <= 16_384) draft = it },
+                        label = { Text("修订内容") }, minLines = 3, maxLines = 8)
+                }
+            },
+            dismissButton = { TextButton(onClick = { edit = null }) { Text("取消") } },
+            confirmButton = {
+                TextButton(enabled = !busy && draft.isNotBlank() && draft.trim() != request.text.trim(), onClick = {
+                    edit = null
+                    busy = true
+                    scope.launch {
+                        try {
+                            if (onEdit(content, request.copy(text = draft))) onChanged()
+                            else feedback = "修订未保存，当前内容可能已变化，请刷新。"
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { feedback = "修订未保存，请刷新后重试。" }
+                        finally { busy = false }
+                    }
+                }) { Text("保存修订") }
+            },
+        )
+    }
+    export?.let { kind ->
+        AlertDialog(
+            onDismissRequest = { export = null },
+            title = { Text("导出当前文本？") },
+            text = { Text("保存 TXT 到 Downloads/WENZHI-CoreQA。该目录不是应用私有存储，请确认允许在本机共享存储中保留文字。") },
+            dismissButton = { TextButton(onClick = { export = null }) { Text("取消") } },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    export = null
+                    busy = true
+                    scope.launch {
+                        try {
+                            feedback = if (onExport(content, kind)) "已导出到 WENZHI-CoreQA。"
+                            else "未能确认导出成功，请刷新后核对。"
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { feedback = "未能确认导出成功，请核对目录。" }
+                        finally { busy = false }
+                    }
+                }) { Text("确认导出") }
+            },
+        )
     }
 }
 

@@ -308,3 +308,12 @@ C5-C 精确实测 HEAD `0250a4658490cfdd59a933a52e299e3040f236b5`：Android PR C
 本批 B/C 代码候选复用既有 TranscriptionCoordinator/FileTranscriptionPipelineRunner/FileTranscriptionRequestFactory/TranscriptionRepository 和原 AppLocalLlmRuntime 的同一 executionController。B 在原 coordinator 内接受 exact prepared request，先检查独立 false gate，再在原 protected task 取得持久化/就绪证据与精确 active model binding（不走旧 active model fallback），匹配 canonical input 和 version request，共用原 PCM/pipeline/progress/cancel/fail 逻辑。C 从现有 frozen config 重新验证 CPU 及 pinned Gemma identity，同一 protected storage/CPU task 与 existing generation controller，不另造 runtime、数据库或修改 frozen Direct/Long。两个入口均未接入 CoreQA host/启动/工作者；CoreQA 原 full manager/LLM registry/native/OfflineQa gates 及 manifest 未开放。未取得可信 native release 时，B 不执行 persistCompleted、C 不返回生成结果，两者均保留已尝试的 owner，不以运行结果/IDLE 或布尔值释放。普通生产/历史 QA 路径按原契约继续。产品 ASR/diarization/Direct/Long 完整可用性、真实资源 observer、可信 release authority、UI task wiring、内容编辑/安全导出/全文搜索、D/E 验收仍未完成；本批不构成产品执行授权。
 
 受限本地验证：主机恢复后，T-A 前一候选相关 30 余个已获取的源码文件的 R19 lexical gate 与全部 22 mutation tests PASS；B 单独的 lexical gate + 23 tests PASS；B/C 联合候选相同受限 source fixture 的 lexical gate + 24 tests PASS。当前没有本地完整 Android SDK/Gradle/Kotlin 编译工具链；未运行全仓库扫描、Kotlin 测试或新候选 GitHub CI。新增精确模型绑定回归、独立两 gate false assertions 及 B/C lexical 禁止旁路/成功释放回归，待同批完整 CI。Room17/v97、CI cadence、生产 main、PR draft、P6/P7B、历史 Poison、安全授权全部不变。
+
+
+### 集中批次：内容管理（2026-12-31）
+
+原 Stage12CContentRepository 增加当前快照 CAS 的明确修订：逐段编辑转写，保留原段落引用/时间锚、已编辑内容不再声称精确时序；总结标题、概述、条目复用 AiSummaryRevisionCodec/Editor，保持原稿与 provenance，腐坏的已选修订禁止回退原始内容。现有 revision writes / reindex 在同一 outer Room transaction，拒绝 stale snapshot、非 ACTIVE recording、空或超限文本。原 foreground content selection mutex 同样串行化 UI edit/export 与证据定位；现有 Room17 schema 不变。
+
+明确确认后导出当前 TXT 至 Downloads/WENZHI-CoreQA，提示共享存储非私有；使用既有 ContentTextExportCoordinator，CoreQA 忽略旧 custom tree 偏好，禁止分享/复制到系统剪贴板/任意 SAF 目标，不访问模型。导出前重新匹配完整当前 snapshot；无法解析的人工修订不导出原始结果。使用现有 UnifiedSearchRepository/SearchIndexRebuilder 的本地 lexical FTS（显式请求时刷新必要索引），返回最多 50 个当前录音/转写/总结命中，排除非 ACTIVE、版本/修订不匹配或腐坏的 summary revision；仅打开所属录音、无自动播放/证据跳转、无 embedding/问答，P7B 仍 NO-GO。搜索/导出/编辑为代码候选，未执行真实手机/真实资料操作。
+
+受限本地 source gate、25 项源码变异测试、workflow YAML parse PASS；新增真实 Room regression 和 Kotlin 文本导出投影 test 加入现有 fast XML marker，未进行本地 Kotlin/Android 编译。集中代码批次准备在唯一开发分支作 fast-forward，以一次完整 Android PR CI、Quality、Cloud 核验 exact HEAD（不作标题 edit、不会授权 handoff）；完整 CI 结果单独记录。真实可信 native release、实际业务 inference admission、说话人分离 protected bridge/自动串行、完整 Direct/Long task lifecycle、内容高级编辑/删除等仍未关闭；继续保留全部独立实际操作授权及 Stage17.3 物理门禁，E 不得提前宣布 Freeze/正式验收。

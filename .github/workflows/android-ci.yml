@@ -365,6 +365,11 @@ jobs:
           history_seek = "versionSelectionSerializesWithEvidenceSeekWithoutAlteringPlayback"
           assert history_seek in player_cases and all(player_cases[history_seek].find(k) is None for k in ("skipped","failure","error"))
           print("CQ6_CONTENT_HISTORY explicitSelection=true existingIndex=true versionSeekSerial=true nativeExecution=false")
+          content_edit = "currentContentEditsKeepOriginalsAndReindexOnlyCurrentRevision"
+          assert content_edit in history_cases and all(history_cases[content_edit].find(k) is None for k in ("skipped","failure","error"))
+          content_export = "currentTextExportUsesExactVisibleContentAndNeverFallsBackFromBrokenRevision"
+          assert content_export in cpu_cases and all(cpu_cases[content_export].find(k) is None for k in ("skipped","failure","error"))
+          print("CQ6_CONTENT_MANAGEMENT originalRetained=true staleDenied=true currentFts=true brokenRevisionDenied=true exportProjection=true nativeExecution=false")
           guarded_install_cases = {c.get("name"): c for c in ET.parse(Path("app/build/test-results/testDebugUnitTest/TEST-io.github.ioannes78.voica.CoreQaForegroundModelImportTest.xml")).getroot().findall(".//testcase")}
           guarded_install_case = guarded_install_cases["realInstallGateDeniedAndExistingInstallStatePreserved"]
           assert all(guarded_install_case.find(k) is None for k in ("skipped","failure","error"))

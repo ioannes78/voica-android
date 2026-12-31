@@ -17,6 +17,11 @@ import io.github.ioannes78.voica.audio.PcmSourceResolver
 import io.github.ioannes78.voica.audio.PcmSource
 import io.github.ioannes78.voica.audio.PcmReadResult
 import io.github.ioannes78.voica.database.CanonicalTranscriptionLineage
+import io.github.ioannes78.voica.database.EffectiveAiSummaryRef
+import io.github.ioannes78.voica.database.EffectiveTranscriptionRef
+import io.github.ioannes78.voica.database.EffectiveTranscriptParagraph
+import io.github.ioannes78.voica.database.RecordingCurrentContentSnapshot
+import io.github.ioannes78.voica.database.RecordingContentVersionKind
 import io.github.ioannes78.voica.transcript.TranscriptionMode
 import io.github.ioannes78.voica.localllm.LiteRtLmRuntimeContract
 import io.github.ioannes78.voica.localllm.LocalLlmBackendPolicy
@@ -28,6 +33,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CoreQaPolicyTest {
+    @Test fun currentTextExportUsesExactVisibleContentAndNeverFallsBackFromBrokenRevision() {
+        val snapshot = RecordingCurrentContentSnapshot(
+            recordingId = "recording", transcription = EffectiveTranscriptionRef("transcript", "revision"),
+            transcriptionMode = null, canonicalProfileId = null,
+            paragraphs = listOf(EffectiveTranscriptParagraph("p", "当前人工修订", "[]", null, null, null,
+                "INHERIT", "APPROXIMATE", true)),
+            summary = EffectiveAiSummaryRef("summary", "broken-revision"), summaryModel = null,
+            summaryDisplayText = "不得导出原始总结", summaryRevisionPayload = "{}",
+            summarySourceTranscriptionId = "previous", summaryEvidence = emptyList(),
+        )
+        val text = checkNotNull(currentCoreQaTextDocument(snapshot, RecordingContentVersionKind.TRANSCRIPTION, "录音"))
+        assertEquals("当前人工修订", text.plainText)
+        assertNull(currentCoreQaTextDocument(snapshot, RecordingContentVersionKind.SUMMARY, "录音"))
+        val legacy = snapshot.copy(summary = EffectiveAiSummaryRef("summary", null),
+            summaryRevisionPayload = null, summaryDisplayText = "原始总结")
+        val document = checkNotNull(currentCoreQaTextDocument(legacy, RecordingContentVersionKind.SUMMARY, "录音"))
+        assertTrue(document.plainText.contains("本总结来自其他转写版本"))
+        assertTrue(document.plainText.endsWith("原始总结"))
+    }
+
     @Test fun realProductGemmaQuarantineReadAndDiscardStayDenied() {
         for (id in listOf(CoreQaPolicy.PACKAGE, "io.github.ioannes78.voica", "io.github.ioannes78.voica.qa",
             "io.github.ioannes78.voica.m4blab")) {

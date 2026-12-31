@@ -30,6 +30,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.ioannes78.voica.audio.PlaybackSnapshot
 import io.github.ioannes78.voica.audio.PlaybackState
 import io.github.ioannes78.voica.database.RecordingLibraryRepository
+import io.github.ioannes78.voica.database.RecordingCurrentContentSnapshot
+import io.github.ioannes78.voica.database.RecordingContentVersionKind
 import io.github.ioannes78.voica.database.Stage12CContentRepository
 import io.github.ioannes78.voica.playback.AndroidPlaybackController
 import io.github.ioannes78.voica.database.VoicaDatabase
@@ -57,6 +59,16 @@ internal class CoreQaLibraryContainer(private val application: Application) {
     private val database = VoicaDatabase.create(application)
     val repository = RecordingLibraryRepository(database = database, recordingsRoot = root)
     val contentRepository = Stage12CContentRepository(database)
+    private val textExporter by lazy { ContentTextExportCoordinator(application) }
+    suspend fun exportCurrentContent(expected: RecordingCurrentContentSnapshot,
+        kind: RecordingContentVersionKind, recordingName: String): Boolean {
+        val document = withContext(Dispatchers.IO) {
+            val current = contentRepository.loadRecordingCurrentContent(expected.recordingId)
+            if (current == null || current != expected) null
+            else currentCoreQaTextDocument(current, kind, recordingName)
+        } ?: return false
+        return textExporter.exportToDownloads(document, TextExportFormat.TXT).exported
+    }
     private val canonical = CanonicalAudioCoordinator(
         repository = repository, recordingsRoot = root, applicationScope = scope,
         sourceAllowed = { source ->
@@ -126,6 +138,7 @@ class CoreQaLibraryActivity : ComponentActivity() {
     private val foregroundOwner = Any()
     private var selectedId by mutableStateOf<String?>(null)
     private var catalogVisible by mutableStateOf(false)
+    private var searchVisible by mutableStateOf(false)
     private var resumed by mutableStateOf(false)
     private var chosenUri by mutableStateOf<Uri?>(null)
     private var pendingPicker = false
@@ -199,6 +212,7 @@ class CoreQaLibraryActivity : ComponentActivity() {
 
     private fun openCatalog() {
         if (!resumed) return
+        searchVisible = false
         selectRecording(null)
         catalogVisible = true
         library.modelImport.enter(foregroundOwner)
@@ -219,6 +233,7 @@ class CoreQaLibraryActivity : ComponentActivity() {
 
     private fun selectRecording(id: String?) {
         if (id != null && (catalogVisible || library.modelImport.state.value.busy)) return
+        if (id != null) searchVisible = false
         library.playback.select(foregroundOwner, id)
         selectedId = id
     }
@@ -229,6 +244,7 @@ class CoreQaLibraryActivity : ComponentActivity() {
         if (library.modelImport.state.value.busy) {
             catalogVisible = true
             selectedId = null
+            searchVisible = false
         }
         library.playback.enter(foregroundOwner, selectedId)
         if (catalogVisible) library.modelImport.enter(foregroundOwner)
@@ -270,11 +286,11 @@ class CoreQaLibraryActivity : ComponentActivity() {
                     val importState by library.modelImport.state.collectAsState()
                     val showCatalog = catalogVisible || importState.busy
                     val selected = recordings.firstOrNull { it.id == selectedId }
-                    BackHandler(enabled = selectedId != null || showCatalog) {
-                        if (showCatalog) closeCatalog() else selectRecording(null)
+                    BackHandler(enabled = selectedId != null || showCatalog || searchVisible) {
+                        if (showCatalog) closeCatalog() else if (searchVisible) searchVisible = false else selectRecording(null)
                     }
                     val contentModifier = Modifier.fillMaxSize().padding(top = 12.dp)
-                    Column(modifier = if (selectedId != null || showCatalog) {
+                    Column(modifier = if (selectedId != null || showCatalog || searchVisible) {
                         contentModifier.verticalScroll(rememberScrollState())
                     } else contentModifier) {
                         Text("闻知 CoreQA · 本地录音库", style = MaterialTheme.typography.titleLarge,
@@ -312,6 +328,12 @@ class CoreQaLibraryActivity : ComponentActivity() {
                                 onRefresh = { if (resumed) library.modelImport.refresh(foregroundOwner) },
                                 onDiscard = { if (resumed && catalogVisible && CoreQaPolicy.allowsProductGemmaDiscard(packageName)) library.modelImport.discard(foregroundOwner) },
                             )
+                        } else if (searchVisible) {
+                            Button(onClick = { searchVisible = false }, modifier = Modifier.padding(16.dp)) { Text("返回录音库") }
+                            CoreQaCurrentContentSearch(resumed, library.contentRepository) { id ->
+                                if (resumed && !catalogVisible && !importState.busy && !vm.hasPendingLocalFileOperation() &&
+                                    recordings.any { it.id == id }) selectRecording(id)
+                            }
                         } else if (selectedId != null) {
                             Button(onClick = { selectRecording(null) }, modifier = Modifier.padding(16.dp)) {
                                 Text("返回录音库")
@@ -359,6 +381,28 @@ class CoreQaLibraryActivity : ComponentActivity() {
                                             }
                                         }
                                     },
+                                    onEdit = { expected, edit ->
+                                        if (!resumed || selectedId != id || catalogVisible ||
+                                            vm.hasPendingLocalFileOperation() || expected.recordingId != id) {
+                                            false
+                                        } else {
+                                            player.selectContentVersion(foregroundOwner, id) {
+                                                withContext(Dispatchers.IO) {
+                                                    library.contentRepository.editRecordingCurrentContent(expected, edit)
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onExport = { expected, kind ->
+                                        if (!resumed || selectedId != id || catalogVisible ||
+                                            vm.hasPendingLocalFileOperation() || expected.recordingId != id) {
+                                            false
+                                        } else {
+                                            player.selectContentVersion(foregroundOwner, id) {
+                                                library.exportCurrentContent(expected, kind, it.displayName)
+                                            }
+                                        }
+                                    },
                                     onSeekTranscript = { transcriptionId, segmentId ->
                                         if (resumed && selectedId == id && !catalogVisible &&
                                             !vm.hasPendingLocalFileOperation()) {
@@ -383,6 +427,9 @@ class CoreQaLibraryActivity : ComponentActivity() {
                             }
                         } else {
                             Button(onClick = {
+                                if (resumed && !vm.hasPendingLocalFileOperation() && !importState.busy) searchVisible = true
+                            }, modifier = Modifier.padding(horizontal = 16.dp)) { Text("全文搜索") }
+                            Button(onClick = {
                                 if (!vm.hasPendingLocalFileOperation()) openCatalog()
                                 else Toast.makeText(this@CoreQaLibraryActivity, "请先等待录音文件操作结束。", Toast.LENGTH_SHORT).show()
                             }, modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -392,7 +439,7 @@ class CoreQaLibraryActivity : ComponentActivity() {
                                 padding = PaddingValues(0.dp), viewModel = vm,
                                 onOpenRecording = { selectRecording(it) },
                                 onOpenUnifiedSearch = {
-                                    Toast.makeText(this@CoreQaLibraryActivity, "当前仅支持本地录音名称搜索", Toast.LENGTH_SHORT).show()
+                                    if (resumed && !vm.hasPendingLocalFileOperation() && !importState.busy) searchVisible = true
                                 },
                                 localLibraryOnly = true,
                             )

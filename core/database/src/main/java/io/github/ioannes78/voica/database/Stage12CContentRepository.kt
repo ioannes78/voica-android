@@ -1,6 +1,10 @@
 package io.github.ioannes78.voica.database
 
 import androidx.room.withTransaction
+import io.github.ioannes78.voica.ai.AiSummaryRevisionCodec
+import io.github.ioannes78.voica.ai.AiSummaryRevisionDocument
+import io.github.ioannes78.voica.ai.AiSummaryRevisionEditor
+import io.github.ioannes78.voica.ai.SummaryResultCodec
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -51,7 +55,30 @@ data class RecordingCurrentContentSnapshot(
     val summaryRevisionPayload: String?,
     val summarySourceTranscriptionId: String?,
     val summaryEvidence: List<AiSummaryEvidenceEntity>,
+    val summaryStructuredPayload: String? = null,
 )
+
+/** Existing structured revision format; never substitute an original when a selected
+ * revision cannot be decoded. Legacy unstructured results stay read-only. */
+fun RecordingCurrentContentSnapshot.editableSummaryDocument(): AiSummaryRevisionDocument? {
+    val ref = summary ?: return null
+    return runCatching {
+        if (ref.revisionId != null) {
+            AiSummaryRevisionCodec.decode(requireNotNull(summaryRevisionPayload))
+        } else {
+            AiSummaryRevisionCodec.fromOriginal(SummaryResultCodec.decode(
+                requireNotNull(summaryStructuredPayload), summaryEvidence.map { it.sourceRef }.toSet(),
+            ))
+        }
+    }.getOrNull()
+}
+
+enum class RecordingContentEditKind { TRANSCRIPT_PARAGRAPH, SUMMARY_TITLE, SUMMARY_OVERVIEW, SUMMARY_ITEM }
+
+data class RecordingContentEdit(val kind: RecordingContentEditKind, val targetId: String?, val text: String)
+
+/** Bounded presentation-only lexical result. No AI retrieval or Q&A route. */
+data class RecordingContentSearchHit(val recordingId: String, val kind: String, val title: String, val snippet: String)
 
 /** Metadata-only history page. No model output or native handle is loaded. */
 data class RecordingContentVersionRow(val id: String, val label: String, val createdAtMs: Long)
@@ -390,7 +417,100 @@ class Stage12CContentRepository(
             RecordingCurrentContentSnapshot(recordingId, transcription, transcript?.mode,
                 transcript?.canonicalProfileId, paragraphs, summary, entity?.model,
                 entity?.displayText, revision?.revisionPayloadJson, entity?.transcriptionId,
-                summary?.let { aiSummaryDao.loadEvidence(it.summaryId) }.orEmpty())
+                summary?.let { aiSummaryDao.loadEvidence(it.summaryId) }.orEmpty(), entity?.structuredPayloadJson)
+        }
+
+    /** One explicit edit of a currently displayed recording snapshot. The existing
+     * revision APIs and reindex run in the same outer transaction as stale/active checks.
+     * Keep all original versions and original evidence; do not fabricate timing. */
+    suspend fun editRecordingCurrentContent(
+        expected: RecordingCurrentContentSnapshot, edit: RecordingContentEdit,
+    ): Boolean = database.withTransaction {
+        val value = edit.text.trim()
+        if (value.isEmpty() || value.length > 16_384) return@withTransaction false
+        val current = loadRecordingCurrentContent(expected.recordingId)
+        if (current == null || current != expected) return@withTransaction false
+        when (edit.kind) {
+            RecordingContentEditKind.TRANSCRIPT_PARAGRAPH -> {
+                val ref = current.transcription ?: return@withTransaction false
+                val target = current.paragraphs.singleOrNull { it.stableId == edit.targetId }
+                    ?: return@withTransaction false
+                if (target.text == value) return@withTransaction false
+                val drafts = current.paragraphs.map { paragraph ->
+                    val changed = paragraph.stableId == target.stableId
+                    val timing = if (!changed) paragraph.timingQuality
+                    else if (paragraph.anchorStartSampleIndex != null && paragraph.anchorEndSampleIndexExclusive != null &&
+                        paragraph.timingQuality != TranscriptRevisionTimingQualityValue.APPROXIMATE) {
+                        TranscriptRevisionTimingQualityValue.ANCHORED
+                    } else TranscriptRevisionTimingQualityValue.APPROXIMATE
+                    TranscriptionRevisionParagraphDraft(
+                        if (changed) value else paragraph.text, paragraph.sourceAnchorRefsJson,
+                        paragraph.anchorStartSampleIndex, paragraph.anchorEndSampleIndexExclusive, paragraph.speakerId,
+                        paragraph.speakerDisplayMode, timing, changed || paragraph.isUserModified,
+                    )
+                }
+                createTranscriptionRevision(ref.transcriptionId, drafts)
+            }
+            else -> {
+                val ref = current.summary ?: return@withTransaction false
+                val document = current.editableSummaryDocument() ?: return@withTransaction false
+                val edited = when (edit.kind) {
+                    RecordingContentEditKind.SUMMARY_TITLE ->
+                        if (edit.targetId == null) AiSummaryRevisionEditor.editTitle(document, value) else return@withTransaction false
+                    RecordingContentEditKind.SUMMARY_OVERVIEW ->
+                        if (edit.targetId == null) AiSummaryRevisionEditor.editOverview(document, value) else return@withTransaction false
+                    RecordingContentEditKind.SUMMARY_ITEM -> {
+                        val target = edit.targetId ?: return@withTransaction false
+                        if (document.sections.flatMap { it.items }.count { it.id == target } != 1) return@withTransaction false
+                        AiSummaryRevisionEditor.editItem(document, target, value)
+                    }
+                    else -> return@withTransaction false
+                }
+                if (edited == document) return@withTransaction false
+                val encoded = AiSummaryRevisionCodec.encode(edited)
+                check(AiSummaryRevisionCodec.decode(encoded) == edited)
+                createAiSummaryRevision(ref.summaryId, encoded, edited.schemaVersion)
+            }
+        }
+        true
+    }
+
+    /** Explicit local lexical search via the existing Stage 14 FTS index.
+     * Refresh the existing index only on request, and exclude stale effective
+     * versions/revisions, inactive rows and corrupt selected summary revisions. */
+    suspend fun searchRecordingCurrentContent(query: String): List<RecordingContentSearchHit> =
+        database.withTransaction {
+            val term = query.trim()
+            if (term.isEmpty() || term.length > 100) return@withTransaction emptyList()
+            searchIndexRebuilder.rebuildIfRequired()
+            val types = setOf(SearchDocumentTypeValue.RECORDING, SearchDocumentTypeValue.TRANSCRIPT_UNIT,
+                SearchDocumentTypeValue.SUMMARY_TITLE_OVERVIEW, SearchDocumentTypeValue.SUMMARY_ITEM)
+            val rows = UnifiedSearchRepository(database).search(term, types, limit = 50)
+            val result = mutableListOf<RecordingContentSearchHit>()
+            for (row in rows) {
+                val id = row.recordingId ?: continue
+                if (!database.recordingDao().isRecordingActive(id)) continue
+                when (row.documentType) {
+                    SearchDocumentTypeValue.RECORDING -> Unit
+                    SearchDocumentTypeValue.TRANSCRIPT_UNIT -> {
+                        val ref = resolveEffectiveTranscription(id) ?: continue
+                        if (row.transcriptionId != ref.transcriptionId || row.revisionId != ref.revisionId) continue
+                    }
+                    SearchDocumentTypeValue.SUMMARY_TITLE_OVERVIEW, SearchDocumentTypeValue.SUMMARY_ITEM -> {
+                        val ref = resolveEffectiveAiSummary(id) ?: continue
+                        if (row.aiSummaryId != ref.summaryId || row.revisionId != ref.revisionId) continue
+                        if (ref.revisionId != null) {
+                            val revision = dao.findAiSummaryRevision(ref.revisionId) ?: continue
+                            if (revision.aiSummaryId != ref.summaryId ||
+                                runCatching { AiSummaryRevisionCodec.decode(revision.revisionPayloadJson) }.isFailure) continue
+                        }
+                    }
+                    else -> continue
+                }
+                result += RecordingContentSearchHit(id, row.documentType,
+                    row.displayTitle.take(120), row.displayText.take(240))
+            }
+            result.toList()
         }
 
     /** The bounded metadata page and effective selections share the same Room snapshot. */

@@ -349,5 +349,17 @@ class CoreQaSourceBoundaryTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             boundary.validate(mutated)
 
+    def test_product_text_export_cannot_redirect_or_share(self):
+        mutated = dict(self.sources)
+        path = boundary.MAIN + "ContentTextExportCoordinator.kt"
+        mutated[path] = mutated[path].replace("if (CoreQaPolicy.allowsCustomExport(appContext.packageName))", "if (true)")
+        with self.assertRaises((AssertionError, ValueError)):
+            boundary.validate(mutated)
+        for name in ("prepareShare", "copyToClipboard", "exportToTree", "exportToUri"):
+            mutated = dict(self.sources)
+            mutated["app/src/coreQaProduct/java/Injected.kt"] = f"fun bypass() = {name}()"
+            with self.assertRaises(AssertionError):
+                boundary.validate(mutated)
+
 if __name__ == "__main__":
     unittest.main()

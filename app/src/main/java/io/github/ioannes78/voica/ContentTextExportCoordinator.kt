@@ -127,9 +127,12 @@ class ContentTextExportCoordinator(
         document: TextContentDocument,
         format: TextExportFormat,
     ): TextExportResult {
-        val preferred = destinationStore.current()
-        preferred.treeUri?.let { treeUri ->
-            return exportToTree(document, format, treeUri)
+        // CoreQA always uses its isolated Downloads namespace; even a stale
+        // saved custom tree must not redirect an explicitly local export.
+        if (CoreQaPolicy.allowsCustomExport(appContext.packageName)) {
+            destinationStore.current().treeUri?.let { treeUri ->
+                return exportToTree(document, format, treeUri)
+            }
         }
 
         require(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
