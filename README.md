@@ -105,6 +105,8 @@ Stage 14 已完成正式发布冻结和真机长录音验证：
 
 ## 当前开发状态
 
+> 以下为历史 Stage 14 发布快照；开发分支、新 AI 接管及下一任务以 [项目状态与接管检查点](docs/PROJECT_STATE.md) 和 [项目级规则](AGENTS.md) 为入口，并重新核验 GitHub 实际状态。
+
 **Stage 14 — Voica V1.0 Release Freeze：FINAL / ACCEPTED / FROZEN**
 
 当前主线正式基线：
@@ -187,6 +189,8 @@ Voica 的 QS668 / CB08 行为优先级：
 推荐从以下文档开始：
 
 - [开发规则](AGENTS.md)
+- [当前工作包与接管检查点](docs/PROJECT_STATE.md)
+- [AI 开发额度优化规范 V1.0](docs/ENGINEERING_EFFICIENCY_V1.md)
 - [产品需求](docs/PRODUCT_REQUIREMENTS.md)
 - [系统架构](docs/ARCHITECTURE.md)
 - [Stage 13C+ 路线图](docs/ROADMAP_STAGE_13C_PLUS.md)
