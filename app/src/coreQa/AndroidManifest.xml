@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- CQ1–CQ4: no hardware, network, job or native execution permissions. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" tools:node="remove" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:node="remove" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" tools:node="remove" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" tools:node="remove" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" tools:node="remove" />
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" tools:node="remove" />
+    <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" tools:node="remove" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" tools:node="remove" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+    <application android:name=".CoreQaPreflightApplication" tools:replace="android:name">
+        <provider android:name="androidx.startup.InitializationProvider" tools:node="remove" />
+        <provider android:name="androidx.core.content.FileProvider" android:enabled="false" />
+        <service android:name=".IsolatedModelValidationService" tools:node="remove" />
+        <service android:name=".PlaybackForegroundService" tools:node="remove" />
+        <service android:name=".DeviceSessionForegroundService" tools:node="remove" />
+        <service android:name=".PhoneMicrophoneForegroundService" tools:node="remove" />
+        <service android:name=".MediaProcessingForegroundService" tools:node="remove" />
+        <service android:name=".LocalAiForegroundService" tools:node="remove" />
+        <service android:name=".ModelInstallUidtJobService" tools:node="remove" />
+        <service android:name="androidx.work.impl.foreground.SystemForegroundService" tools:node="remove" />
+        <service android:name="androidx.work.impl.background.systemjob.SystemJobService" tools:node="remove" />
+        <service android:name="androidx.room.MultiInstanceInvalidationService" tools:node="remove" />
+        <receiver android:name=".TaskNotificationActionReceiver" tools:node="remove" />
+        <receiver android:name=".OfflineSummaryNotificationActionReceiver" tools:node="remove" />
+        <receiver android:name=".ModelInstallActionReceiver" tools:node="remove" />
+        <receiver android:name=".NotificationPresentationDismissReceiver" tools:node="remove" />
+        <receiver android:name="androidx.work.impl.utils.ForceStopRunnable$BroadcastReceiver" tools:node="remove" />
+        <receiver android:name="androidx.work.impl.background.systemalarm.RescheduleReceiver" tools:node="remove" />
+        <receiver android:name="androidx.work.impl.diagnostics.DiagnosticsReceiver" tools:node="remove" />
+        <receiver android:name="androidx.profileinstaller.ProfileInstallReceiver" tools:node="remove" />
+        <activity android:name=".Stage17P1LocalLlmActivity" tools:node="remove" />
+        <activity android:name=".Stage17P0LocalLlmActivity" tools:node="remove" />
+        <activity android:name=".Stage16A16AudioCalibrationActivity" tools:node="remove" />
+        <activity android:name=".Stage159FinalGateActivity" tools:node="remove" />
+        <activity android:name=".Stage158ReconciliationProbeActivity" tools:node="remove" />
+        <activity android:name=".Stage157D2ReverseControlProbeActivity" tools:node="remove" />
+        <activity android:name=".Stage157D1CRealtimeOnlyProbeActivity" tools:node="remove" />
+        <activity android:name=".Stage157D1DualControlProbeActivity" tools:node="remove" />
+        <activity android:name=".Stage157D0PassiveRealtimeProbeActivity" tools:node="remove" />
+        <activity android:name=".Stage15RealtimeProbeActivity" tools:node="remove" />
+        <!-- Retain the compiled product launcher, but make it unavailable in this preflight. -->
+        <activity android:name=".MainActivity" android:enabled="false" android:exported="false"
+            tools:replace="android:exported" />
+        <activity android:name=".CoreQaPreflightActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

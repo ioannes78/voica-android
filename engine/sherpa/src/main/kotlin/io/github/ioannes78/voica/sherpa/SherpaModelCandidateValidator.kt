@@ -4,11 +4,17 @@ import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import io.github.ioannes78.voica.audio.PcmReadResult
 import io.github.ioannes78.voica.audio.PcmSource
+import io.github.ioannes78.voica.model.CpuCandidateValidationObservation
+import io.github.ioannes78.voica.model.CpuCandidateValidationCoverage
+import io.github.ioannes78.voica.model.CpuCandidateBackendSelection
+import io.github.ioannes78.voica.model.CpuCandidateCloseObservation
 import io.github.ioannes78.voica.model.ModelCandidateValidator
 import io.github.ioannes78.voica.model.ModelDescriptor
 import io.github.ioannes78.voica.model.ModelKind
 import io.github.ioannes78.voica.model.SpeakerModelRole
 import io.github.ioannes78.voica.transcript.VadEngine
+import io.github.ioannes78.voica.transcript.DiarizationConfig
+import io.github.ioannes78.voica.transcript.DiarizationWindow
 import java.io.File
 import java.util.concurrent.CancellationException
 
@@ -46,7 +52,76 @@ class SherpaModelCandidateValidator : ModelCandidateValidator {
                 validateSpeaker(descriptor, installedDirectory)
             ModelKind.ASR_LARGE ->
                 validateLargeOfflineAsr(descriptor, installedDirectory)
+            ModelKind.LOCAL_LLM ->
+                error("LOCAL_LLM candidates must be validated by the LiteRT-LM validator")
         }
+    }
+
+    /** Explicit CPU observation for future independently admitted product validation.
+     * The historical validate() contract is unchanged. No release receipt.
+     */
+    suspend fun observeCpuCandidateValidation(
+        descriptor: ModelDescriptor,
+        installedDirectory: File,
+    ): CpuCandidateValidationObservation {
+        require(descriptor.runtimeId == SherpaRuntime.RUNTIME_ID)
+        validate(descriptor, installedDirectory)
+        val structureOnly = descriptor.kind == ModelKind.SPEAKER &&
+            descriptor.speakerRole == SpeakerModelRole.DIARIZATION_SEGMENTATION
+        return CpuCandidateValidationObservation(
+            descriptors = listOf(descriptor),
+            runtimeId = SherpaRuntime.RUNTIME_ID,
+            packagedRuntimeVersion = SherpaRuntime.RUNTIME_VERSION,
+            coverage = if (structureOnly) CpuCandidateValidationCoverage.STRUCTURE_ONLY
+                else CpuCandidateValidationCoverage.BOUNDED_INFERENCE,
+            backend = if (structureOnly) CpuCandidateBackendSelection.NOT_OPENED
+                else CpuCandidateBackendSelection.EXPLICIT_CPU,
+            closeObservation = if (structureOnly) CpuCandidateCloseObservation.NOT_OPENED
+                else CpuCandidateCloseObservation.CLOSE_CALLS_RETURNED,
+        )
+    }
+
+    /**
+     * Pyannote has no standalone native Kotlin session. Exercise the actual
+     * existing Stage 9 segmentation + embedding engine together, CPU only.
+     * The caller must retain both exact model-use leases and independent
+     * resource/runtime authorization; no user audio or real execution here.
+     */
+    suspend fun observeCpuDiarizationBundleValidation(
+        segmentation: ModelDescriptor,
+        segmentationDirectory: File,
+        embedding: ModelDescriptor,
+        embeddingDirectory: File,
+    ): CpuCandidateValidationObservation {
+        require(segmentation.modelId != embedding.modelId)
+        require(segmentation.runtimeId == SherpaRuntime.RUNTIME_ID && embedding.runtimeId == SherpaRuntime.RUNTIME_ID)
+        require(segmentation.kind == ModelKind.SPEAKER &&
+            segmentation.speakerRole == SpeakerModelRole.DIARIZATION_SEGMENTATION)
+        require(embedding.kind == ModelKind.SPEAKER && embedding.speakerRole == SpeakerModelRole.EMBEDDING)
+        // Resolve both paths before any native initialization.
+        requireSingleOnnx(segmentation, segmentationDirectory)
+        requireSingleOnnx(embedding, embeddingDirectory)
+        val engine = validationInit {
+            SherpaOfflineDiarizationEngine(segmentation, segmentationDirectory, embedding, embeddingDirectory,
+                SherpaDiarizationSettings(numThreads = 1))
+        }
+        try {
+            val samples = ShortArray(160_000) { index -> if ((index / 80) % 2 == 0) 1_024 else -1_024 }
+            val result = validationInferenceSuspend {
+                engine.diarize(DiarizationWindow(startSampleIndex = 0L, samples = samples), DiarizationConfig(), null)
+            }
+            check(result.turns.all { it.startSampleIndex >= 0L &&
+                it.endSampleIndexExclusive <= samples.size.toLong() &&
+                it.endSampleIndexExclusive > it.startSampleIndex })
+        } finally {
+            engine.close()
+        }
+        // A successful return is a joint bounded smoke observation, not a
+        // segmentation quality or isolated process-release guarantee.
+        return CpuCandidateValidationObservation(
+            listOf(segmentation, embedding), SherpaRuntime.RUNTIME_ID, SherpaRuntime.RUNTIME_VERSION,
+            CpuCandidateValidationCoverage.DIARIZATION_BUNDLE_INFERENCE,
+            CpuCandidateBackendSelection.EXPLICIT_CPU, CpuCandidateCloseObservation.CLOSE_CALLS_RETURNED)
     }
 
     private fun validateSpeaker(

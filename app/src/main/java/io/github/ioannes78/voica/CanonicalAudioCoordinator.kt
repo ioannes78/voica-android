@@ -59,6 +59,7 @@ class CanonicalAudioCoordinator(
     private val mediaDecoder: CompressedAudioDecoder = AndroidMediaDecoder(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowMs: () -> Long = System::currentTimeMillis,
+    private val sourceAllowed: (CanonicalConversionSource) -> Boolean = { true },
 ) {
     private val serial = Mutex()
     private val canonicalDir = File(recordingsRoot, CANONICAL_DIRECTORY)
@@ -216,6 +217,8 @@ class CanonicalAudioCoordinator(
                 recordingId = recordingId,
                 profileId = PROFILE_ID,
             ) ?: return CanonicalGenerationOutcome.NoSource
+        // Scoped CoreQA admission before any source reads, conversion, or native decoder.
+        if (!sourceAllowed(source)) return CanonicalGenerationOutcome.NoSource
         val generationStartedNanos = System.nanoTime()
 
         val existingCanonical = source.existingCanonical

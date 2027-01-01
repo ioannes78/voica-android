@@ -131,14 +131,31 @@ class TranscriptionRepository(
         return id
     }
 
+    /** Atomically admit a new file-transcription version against the frozen Room lineage. */
+    suspend fun createBound(request: NewTranscriptionRequest, expected: CanonicalTranscriptionLineage): String =
+        database.withTransaction {
+            require(request.recordingId == expected.recordingId &&
+                request.sourceCanonicalAssetId == expected.canonicalAssetId &&
+                request.sourceCanonicalSha256.equals(expected.canonicalSha256, ignoreCase = true) &&
+                request.canonicalProfileId == expected.canonicalProfileId)
+            requireCurrentLineage(expected)
+            create(request)
+        }
+
+    private suspend fun requireCurrentLineage(expected: CanonicalTranscriptionLineage) {
+        check(database.recordingDao().readCanonicalTranscriptionLineage(
+            expected.recordingId, expected.canonicalProfileId,
+        ) == expected) { "canonical audio lineage changed; prepare a new transcription" }
+    }
+
     suspend fun transition(
         transcriptionId: String,
         state: String,
-    ) {
+    ) = database.withTransaction {
         val current =
             dao.findTranscription(transcriptionId)
                 ?: error("transcription not found")
-        if (current.state == state) return
+        if (current.state == state) return@withTransaction
         require(isAllowedTransition(current.state, state)) {
             "invalid transcription state transition: " +
                 current.state + " -> " + state
@@ -197,6 +214,7 @@ class TranscriptionRepository(
     suspend fun persistCompleted(
         transcriptionId: String,
         segments: List<TranscriptSegmentWrite>,
+        expectedLineage: CanonicalTranscriptionLineage? = null,
     ) {
         val before =
             dao.findTranscription(transcriptionId)
@@ -219,6 +237,17 @@ class TranscriptionRepository(
 
         val completedAt = nowMs()
         database.withTransaction {
+            val current = dao.findTranscription(transcriptionId) ?: error("transcription not found")
+            check(current == transcription && current.state == TranscriptionStateValue.PERSISTING) {
+                "transcription changed before result commit"
+            }
+            if (expectedLineage != null) {
+                require(current.recordingId == expectedLineage.recordingId &&
+                    current.sourceCanonicalAssetId == expectedLineage.canonicalAssetId &&
+                    current.sourceCanonicalSha256.equals(expectedLineage.canonicalSha256, ignoreCase = true) &&
+                    current.canonicalProfileId == expectedLineage.canonicalProfileId)
+                requireCurrentLineage(expectedLineage)
+            }
             segments.forEach { segment ->
                 val segmentId = idFactory()
                 require(segmentId.isNotBlank())
@@ -282,12 +311,12 @@ class TranscriptionRepository(
         state: String,
         errorCode: String,
         errorMessage: String?,
-    ) {
+    ) = database.withTransaction {
         require(state in TERMINAL_FAILURE_STATES)
         val current =
             dao.findTranscription(transcriptionId)
                 ?: error("transcription not found")
-        if (current.state == state) return
+        if (current.state == state) return@withTransaction
         require(current.state in TranscriptionStateValue.ACTIVE) {
             "terminal transition requires an active transcription"
         }

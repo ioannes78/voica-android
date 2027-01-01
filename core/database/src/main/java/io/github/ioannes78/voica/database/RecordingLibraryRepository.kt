@@ -406,33 +406,7 @@ class RecordingLibraryRepository(
         recordingId: String,
         profileId: String,
     ): CanonicalTranscriptionLineage? {
-        val row = dao.findWithAssets(recordingId) ?: return null
-        if (row.recording.state != RecordingState.ACTIVE) return null
-
-        val canonical =
-            row.assets.firstOrNull { asset ->
-                asset.role == AudioAssetRole.CANONICAL_WAV &&
-                    asset.integrityState == AudioIntegrityState.VERIFIED &&
-                    asset.formatValidationState == AudioValidationState.VALID
-            } ?: return null
-
-        val derivation =
-            row.derivations
-                .filter { item ->
-                    item.profileId == profileId &&
-                        item.outputAssetId == canonical.assetId &&
-                        item.state == AudioDerivationState.READY
-                }
-                .maxByOrNull { it.updatedAtMs }
-                ?: return null
-
-        return CanonicalTranscriptionLineage(
-            recordingId = recordingId,
-            canonicalAssetId = canonical.assetId,
-            canonicalSha256 = canonical.sha256,
-            canonicalProfileId = derivation.profileId,
-            canonicalPipelineVersion = derivation.pipelineVersion,
-        )
+        return dao.readCanonicalTranscriptionLineage(recordingId, profileId)
     }
 
     suspend fun loadCanonicalConversionSource(
@@ -966,3 +940,37 @@ private fun AudioAssetEntity.toModel(): RecordingAsset =
         integrityState = integrityState,
         formatValidationState = formatValidationState,
     )
+
+/** Shared Room metadata projection for recording and bound transcription transactions. */
+internal suspend fun RecordingDao.readCanonicalTranscriptionLineage(
+    recordingId: String,
+    profileId: String,
+): CanonicalTranscriptionLineage? {
+    val row = findWithAssets(recordingId) ?: return null
+    if (row.recording.state != RecordingState.ACTIVE) return null
+
+    val canonical =
+        row.assets.firstOrNull { asset ->
+            asset.role == AudioAssetRole.CANONICAL_WAV &&
+                asset.integrityState == AudioIntegrityState.VERIFIED &&
+                asset.formatValidationState == AudioValidationState.VALID
+        } ?: return null
+
+    val derivation =
+        row.derivations
+            .filter { item ->
+                item.profileId == profileId &&
+                    item.outputAssetId == canonical.assetId &&
+                    item.state == AudioDerivationState.READY
+            }
+            .maxByOrNull { it.updatedAtMs }
+            ?: return null
+
+    return CanonicalTranscriptionLineage(
+        recordingId = recordingId,
+        canonicalAssetId = canonical.assetId,
+        canonicalSha256 = canonical.sha256,
+        canonicalProfileId = derivation.profileId,
+        canonicalPipelineVersion = derivation.pipelineVersion,
+    )
+}

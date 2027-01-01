@@ -6,6 +6,13 @@ import androidx.test.core.app.ApplicationProvider
 import io.github.ioannes78.voica.audio.PcmReadResult
 import io.github.ioannes78.voica.audio.PcmSource
 import io.github.ioannes78.voica.audio.PcmSourceResolver
+import io.github.ioannes78.voica.database.AudioAssetEntity
+import io.github.ioannes78.voica.database.AudioAssetRole
+import io.github.ioannes78.voica.database.AudioDerivationEntity
+import io.github.ioannes78.voica.database.AudioDerivationState
+import io.github.ioannes78.voica.database.AudioIntegrityState
+import io.github.ioannes78.voica.database.AudioValidationState
+import io.github.ioannes78.voica.audio.CanonicalPcmProfile
 import io.github.ioannes78.voica.database.CanonicalTranscriptionLineage
 import io.github.ioannes78.voica.database.RecordingEntity
 import io.github.ioannes78.voica.database.RecordingSourceType
@@ -97,6 +104,21 @@ class TranscriptionCoordinatorTest {
                     updatedAtMs = 1L,
                 ),
             )
+            database.recordingDao().insertAssetIgnore(AudioAssetEntity(
+                assetId = "canonical-1", recordingId = RECORDING_ID,
+                role = AudioAssetRole.CANONICAL_WAV, relativePath = "canonical/test.wav",
+                container = "WAV", codec = "PCM", sampleFormat = "PCM16_LE",
+                sampleRateHz = 16000, channelCount = 1, sizeBytes = 44L + TOTAL_SAMPLES * 2L,
+                sha256 = "a".repeat(64), integrityState = AudioIntegrityState.VERIFIED,
+                formatValidationState = AudioValidationState.VALID, createdAtMs = 1L, verifiedAtMs = 1L,
+            ))
+            database.recordingDao().upsertDerivation(AudioDerivationEntity(
+                recordingId = RECORDING_ID, profileId = CanonicalPcmProfile.PROFILE_ID,
+                sourceSha256 = "b".repeat(64), sourceAssetId = "device-1",
+                outputAssetId = "canonical-1", pipelineVersion = 1, state = AudioDerivationState.READY,
+                startedAtMs = 1L, updatedAtMs = 1L, completedAtMs = 1L, errorCode = null, errorDetail = null,
+            ))
+
         }
     }
 
@@ -180,6 +202,43 @@ class TranscriptionCoordinatorTest {
 
         assertEquals(Stage13AOfflineModelIds.FUNASR_NANO, persisted.secondPassAsrModelId)
         assertEquals("测试。", completed.segments.single().finalText)
+    }
+
+    @Test
+    fun changedCanonicalIdentityCannotPersistCompletedVersion() = runBlocking {
+        val descriptors = listOf(
+            descriptor(Stage8ModelIds.VAD, ModelKind.VAD),
+            descriptor(Stage8ModelIds.PUNCTUATION, ModelKind.PUNCTUATION),
+            descriptor(Stage13AOfflineModelIds.SENSEVOICE, ModelKind.ASR_SECOND_PASS),
+        )
+        var canonicalSha = "a".repeat(64)
+        var sourceOpens = 0
+        val coordinator = TranscriptionCoordinator(
+            scope = scope,
+            pcmSourceResolver = object : PcmSourceResolver {
+                override suspend fun resolvePcmSource(recordingId: String): PcmSource {
+                    sourceOpens++
+                    // First open is preparation, later open belongs to pipeline.
+                    if (sourceOpens > 1) canonicalSha = "b".repeat(64)
+                    return FakePcmSource(ShortArray(TOTAL_SAMPLES))
+                }
+            },
+            transcriptionRepository = repository,
+            loadCanonicalLineage = { recordingId, profileId ->
+                CanonicalTranscriptionLineage(recordingId, "canonical-1", canonicalSha, profileId, 1)
+            },
+            modelManager = FakeModelManager(descriptors.associate { it.modelId to active(it) }),
+            modelUseRegistry = ModelUseRegistry(),
+            engineProvider = FakeEngineProvider,
+        )
+        assertTrue(coordinator.start(RECORDING_ID, TranscriptionMode.HIGH_QUALITY))
+        val failed = coordinator.state.filterIsInstance<TranscriptionRunState.Failed>().first()
+        assertTrue(failed.message.contains("canonical audio lineage changed"))
+        val versions = repository.observeVersions(RECORDING_ID).first()
+        assertEquals(1, versions.size)
+        assertEquals(TranscriptionStateValue.FAILED_RECOVERABLE, versions.single().state)
+        assertEquals("a".repeat(64), versions.single().sourceCanonicalSha256)
+        assertTrue(repository.loadSegments(versions.single().id).isEmpty())
     }
 
     private fun coordinator(

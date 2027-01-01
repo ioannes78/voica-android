@@ -6,6 +6,15 @@ import org.junit.Test
 
 class PlaybackFocusPolicyTest {
     @Test
+    fun coreQaFocusGainNeverResumesAfterTransientLossOrDuck() {
+        val policy = PlaybackFocusPolicy(allowResumeOnGain = false)
+        repeat(2) {
+            policy.onTransientLoss(wasPlaying = true)
+            assertFalse(policy.consumeResumeOnGain())
+        }
+    }
+
+    @Test
     fun transientLossCanResumeOnlyWhenItInterruptedPlayback() {
         val policy = PlaybackFocusPolicy()
 

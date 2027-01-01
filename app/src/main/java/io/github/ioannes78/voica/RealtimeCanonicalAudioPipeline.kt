@@ -92,7 +92,9 @@ class RealtimeCanonicalAudioPipeline(
     suspend fun run() {
         synchronized(lifecycleLock) {
             check(!running) { "RealtimeCanonicalAudioPipeline is already running" }
-            check(!closed) { "RealtimeCanonicalAudioPipeline is closed" }
+            // The owner can close a transport before its dispatched worker enters run().
+            // A closed pipeline must not create a decoder or crash the parent scope.
+            if (closed) return
             running = true
         }
         synchronized(statsLock) { counters.running = true }
@@ -342,7 +344,7 @@ class RealtimeCanonicalAudioPipeline(
     }
 
     override fun close() {
-        closed = true
+        synchronized(lifecycleLock) { closed = true }
     }
 
     private class Counters(

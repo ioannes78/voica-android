@@ -28,6 +28,15 @@ android {
     }
 }
 
+// Match app's existing Robolectric runtime artifact repository. These
+// downloads are outside Gradle's dependency resolution/cache.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    systemProperty(
+        "robolectric.dependency.repo.url",
+        "https://maven-central.storage-download.googleapis.com/maven2",
+    )
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
@@ -42,6 +51,7 @@ dependencies {
     val roomVersion = "2.8.5"
 
     implementation(project(":core:ai"))
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
 
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")

@@ -19,6 +19,9 @@ import io.github.ioannes78.voica.ble.RoutedNotification
 import io.github.ioannes78.voica.protocol.ProtocolConstants
 import io.github.ioannes78.voica.protocol.ProtocolFrame
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -178,6 +181,52 @@ class RealtimeAudioRuntimeTest {
         transport.closeCurrentGeneration()
         awaitReleases(runtime, 1)
         runtime.close()
+    }
+
+    @Test
+    fun stopAndCloseBeforeWorkerDispatchDoesNotCreateDecoderOrFailParent() = runBlocking {
+        val transport = FakeTransport(generation = 3)
+        val backend = FakeBackend()
+        // Hold the actual worker dispatch until shutdown has reached its join.
+        val pending = java.util.ArrayDeque<Runnable>()
+        val deferredDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                pending.addLast(block)
+            }
+        }
+        val runtime = RealtimeAudioRuntime(
+            scope = this,
+            transport = transport,
+            packetInspector = backend,
+            decoderFactory = backend,
+            workerDispatcher = deferredDispatcher,
+        )
+
+        val started = runtime.start()
+        val stopped = runtime.stop()
+        val phaseAfterStop = runtime.snapshot().phase
+        val queuedWorkers = pending.size
+        val closing = launch(start = CoroutineStart.UNDISPATCHED) { runtime.close() }
+        val joinedBeforeDispatch = closing.isCompleted
+        // Drain before asserting so a failed assertion never strands a dispatched child.
+        while (pending.isNotEmpty()) pending.removeFirst().run()
+        withTimeout(2_000L) { closing.join() }
+
+        assertTrue(started.success)
+        assertTrue(stopped.success)
+        assertEquals(RealtimeRuntimePhase.IDLE, phaseAfterStop)
+        assertEquals(1, queuedWorkers)
+        assertFalse(joinedBeforeDispatch)
+        val snapshot = runtime.snapshot()
+        assertEquals(RealtimeRuntimePhase.CLOSED, snapshot.phase)
+        assertEquals(1L, snapshot.transportRuntimeCreates)
+        assertEquals(1L, snapshot.transportRuntimeReleases)
+        assertEquals(0L, snapshot.decoderCreateCount)
+        assertEquals(0L, snapshot.decoderReleaseCount)
+        assertFalse(snapshot.pipeline.running)
+        assertFalse(snapshot.source.sessionActive)
+        assertFalse(snapshot.fence.audioGateOpen)
+        assertTrue(pending.isEmpty())
     }
 
     @Test

@@ -1,0 +1,32 @@
+{
+  "repository": "ymcui/cmrc2018",
+  "commit": "c0eb1b6ba219847457e6af3180da722bbeb656af",
+  "licenseStatus": "SOURCE_DECLARED_CC_BY_SA_4.0_REVIEW_PENDING_DO_NOT_IMPORT",
+  "files": [
+    {
+      "path": "squad-style-data/cmrc2018_train.json",
+      "blob": "cd56f7d38f6f4a6f92df2616479bbf134a37bebf",
+      "bytes": 7408757
+    },
+    {
+      "path": "squad-style-data/cmrc2018_dev.json",
+      "blob": "94c1f2df14a669b0b7b836665d6339a34df8aa97",
+      "bytes": 3299139
+    },
+    {
+      "path": "squad-style-data/cmrc2018_trial.json",
+      "blob": "020e3559e914d23404ffc5bf9411ee52a9c38451",
+      "bytes": 800221
+    }
+  ],
+  "license": "CC-BY-SA-4.0",
+  "licenseEvidence": {
+    "officialDatasetPage": "https://ymcui.com/cmrc2018/",
+    "repositoryLicensePath": "LICENCE",
+    "repositoryLicenseBlob": "3b7b82d0da2db857eda1a798dbd908ea136f07b5",
+    "repositoryLicenseBytes": 20131,
+    "repositoryReadmeBlob": "e6fe1cd6b58600936cd8d4e3bc0839dc6a7714e2",
+    "pinnedCommit": "c0eb1b6ba219847457e6af3180da722bbeb656af",
+    "licenseTextTitle": "Attribution-ShareAlike 4.0 International"
+  }
+}

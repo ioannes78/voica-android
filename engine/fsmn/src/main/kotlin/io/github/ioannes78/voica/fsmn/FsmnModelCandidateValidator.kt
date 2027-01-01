@@ -3,6 +3,10 @@ package io.github.ioannes78.voica.fsmn
 import io.github.ioannes78.voica.audio.CanonicalPcmProfile
 import io.github.ioannes78.voica.audio.PcmReadResult
 import io.github.ioannes78.voica.audio.PcmSource
+import io.github.ioannes78.voica.model.CpuCandidateValidationObservation
+import io.github.ioannes78.voica.model.CpuCandidateValidationCoverage
+import io.github.ioannes78.voica.model.CpuCandidateBackendSelection
+import io.github.ioannes78.voica.model.CpuCandidateCloseObservation
 import io.github.ioannes78.voica.model.ModelCandidateValidator
 import io.github.ioannes78.voica.model.ModelDescriptor
 import io.github.ioannes78.voica.model.ModelKind
@@ -55,6 +59,18 @@ class FsmnModelCandidateValidator : ModelCandidateValidator {
         } finally {
             source.close()
         }
+    }
+
+    /** Existing default ONNX Runtime CPU path; normal close return is observation only. */
+    suspend fun observeCpuCandidateValidation(
+        descriptor: ModelDescriptor,
+        installedDirectory: File,
+    ): CpuCandidateValidationObservation {
+        validate(descriptor, installedDirectory)
+        return CpuCandidateValidationObservation(listOf(descriptor),
+            Stage16BCandidateRuntimes.FSMN_VAD_ID, Stage16BCandidateRuntimes.FSMN_VAD_VERSION,
+            CpuCandidateValidationCoverage.BOUNDED_INFERENCE,
+            CpuCandidateBackendSelection.ORT_DEFAULT_CPU, CpuCandidateCloseObservation.CLOSE_CALLS_RETURNED)
     }
 
     private fun requiredFile(

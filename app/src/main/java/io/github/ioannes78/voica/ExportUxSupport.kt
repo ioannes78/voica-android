@@ -72,6 +72,7 @@ class ExportDestinationStore(context: Context) {
         treeUri: Uri,
         label: String = resolveTreeLabel(treeUri),
     ) {
+        check(CoreQaPolicy.allowsCustomExport(appContext.packageName)) { CoreQaPolicy.CUSTOM_EXPORT_DENIED }
         preferences.edit()
             .putString(KEY_TREE_URI, treeUri.toString())
             .putString(KEY_TREE_LABEL, label.ifBlank { CUSTOM_FALLBACK_LABEL })
@@ -124,6 +125,9 @@ class ExportDestinationStore(context: Context) {
     }
 
     private fun readDestination(): ExportDestinationSnapshot {
+        if (!CoreQaPolicy.allowsCustomExport(appContext.packageName)) {
+            return ExportDestinationSnapshot(null, DEFAULT_DISPLAY_LABEL)
+        }
         val uri =
             preferences.getString(KEY_TREE_URI, null)
                 ?.takeIf { it.isNotBlank() }
@@ -148,8 +152,8 @@ class ExportDestinationStore(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_DISPLAY_LABEL = "系统下载 / WENZHI"
-        const val DEFAULT_SHORT_LABEL = "下载/WENZHI"
+        val DEFAULT_DISPLAY_LABEL: String get() = "系统下载 / " + CoreQaPolicy.exportDirectory(BuildConfig.APPLICATION_ID)
+        val DEFAULT_SHORT_LABEL: String get() = "下载/" + CoreQaPolicy.exportDirectory(BuildConfig.APPLICATION_ID)
         private const val CUSTOM_FALLBACK_LABEL = "自定义文件夹"
         private const val PREFERENCES_NAME = "export-destination"
         private const val KEY_TREE_URI = "tree-uri"

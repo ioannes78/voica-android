@@ -10,7 +10,14 @@ import android.content.ServiceConnection
 import android.os.Binder
 import android.os.IBinder
 import android.os.SystemClock
+import io.github.ioannes78.voica.localllm.LiteRtLmModelCandidateValidator
+import io.github.ioannes78.voica.localllm.LiteRtLmModelValidationException
+import io.github.ioannes78.voica.localllm.LiteRtLmModelValidationStage
+import io.github.ioannes78.voica.localllm.LiteRtLmRuntimeContract
 import io.github.ioannes78.voica.model.ModelCandidateValidator
+import io.github.ioannes78.voica.model.CpuCandidateValidationObservation
+import io.github.ioannes78.voica.fsmn.FsmnModelCandidateValidator
+import io.github.ioannes78.voica.sherpa.SherpaRuntime
 import io.github.ioannes78.voica.model.ModelDescriptor
 import io.github.ioannes78.voica.model.ModelStorage
 import io.github.ioannes78.voica.model.Stage16BCandidateRuntimes
@@ -25,6 +32,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -49,6 +58,9 @@ internal class AndroidIsolatedModelCandidateValidator(
         descriptor: ModelDescriptor,
         installedDirectory: File,
     ) {
+        check(CoreQaPolicy.allowsNativeModelValidation(application.packageName)) {
+            CoreQaPolicy.EXECUTION_DENIED
+        }
         validationMutex.withLock {
             require(installedDirectory.isDirectory) {
                 "STATIC_VALIDATION_FAILED · 模型安装目录不存在"
@@ -178,12 +190,56 @@ class IsolatedModelValidationService : Service() {
     private val binder = Binder()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    override fun onBind(intent: Intent?): IBinder {
+    override fun onBind(intent: Intent?): IBinder? {
+        if (CoreQaPolicy.isCoreQa(packageName)) {
+            if (!CoreQaPolicy.allowsProductCpuValidation(packageName)) return null
+            return CoreQaValidatorSessionBinder.create(application, intent, scope, ::validateCoreQaCandidate)
+        }
+        if (!CoreQaPolicy.allowsNativeModelValidation(packageName)) return null
         val request = ValidationRequest.fromIntent(intent)
         scope.launch {
             validate(request)
         }
         return binder
+    }
+
+    /**
+     * T-A worker-only CPU dispatch, connected only through the hard-denied private handshake.
+     * Existing native validator implementations own initialization/inference
+     * and close. A returned observation is not native process release.
+     */
+    private suspend fun validateCoreQaCandidate(envelope: CoreQaValidationEnvelope): CpuCandidateValidationObservation {
+        check(CoreQaPolicy.allowsProductCpuValidation(packageName)) { CoreQaPolicy.EXECUTION_DENIED }
+        val job = currentCoroutineContext()
+        val checkCancelled = { job.ensureActive() }
+        val inventory = assets.open(CoreQaPinnedModelCatalog.ASSET_NAME).use {
+            CoreQaPinnedModelCatalog.readProductInstallSnapshots(it)
+        }
+        val candidates = CoreQaProductModelEvidenceReader(inventory, noBackupFilesDir)
+            .recheckValidationUnderParentLease(packageName, envelope, checkCancelled)
+        checkCancelled()
+        val first = candidates.first()
+        val descriptor = first.snapshot.descriptor
+        val observation = if (candidates.size == 2) {
+            val second = candidates[1]
+            SherpaModelCandidateValidator().observeCpuDiarizationBundleValidation(
+                descriptor, first.directory, second.snapshot.descriptor, second.directory)
+        } else {
+            check(candidates.size == 1)
+            when (descriptor.runtimeId) {
+                LiteRtLmRuntimeContract.RUNTIME_ID ->
+                    LiteRtLmModelCandidateValidator().observeCpuCandidateValidation(descriptor, first.directory)
+                Stage16BCandidateRuntimes.FSMN_VAD_ID ->
+                    FsmnModelCandidateValidator().observeCpuCandidateValidation(descriptor, first.directory)
+                SherpaRuntime.RUNTIME_ID ->
+                    SherpaModelCandidateValidator().observeCpuCandidateValidation(descriptor, first.directory)
+                else -> error("unsupported CoreQA CPU validator")
+            }
+        }
+        checkCancelled()
+        check(observation.descriptors == candidates.map { it.snapshot.descriptor } &&
+            !observation.confirmsNativeRelease && !observation.authorizesConfirmation)
+        return observation
     }
 
     override fun onDestroy() {
@@ -218,6 +274,15 @@ class IsolatedModelValidationService : Service() {
                     status = IsolatedModelValidationStatus.OUT_OF_MEMORY,
                     message = oom.message ?: "模型加载或推理时内存不足",
                 )
+            } catch (error: LiteRtLmModelValidationException) {
+                ValidationResult(
+                    status =
+                        when (error.stage) {
+                            LiteRtLmModelValidationStage.NATIVE_INIT ->
+                                IsolatedModelValidationStatus.NATIVE_INIT_FAILED
+                        },
+                    message = error.cause?.message ?: error.message.orEmpty(),
+                )
             } catch (error: SherpaModelValidationException) {
                 ValidationResult(
                     status =
@@ -244,10 +309,10 @@ class IsolatedModelValidationService : Service() {
 }
 
 private fun modelCandidateValidatorFor(descriptor: ModelDescriptor): ModelCandidateValidator =
-    if (descriptor.runtimeId == Stage16BCandidateRuntimes.FSMN_VAD_ID) {
-        createFsmnValidator()
-    } else {
-        SherpaModelCandidateValidator()
+    when (descriptor.runtimeId) {
+        LiteRtLmRuntimeContract.RUNTIME_ID -> LiteRtLmModelCandidateValidator()
+        Stage16BCandidateRuntimes.FSMN_VAD_ID -> createFsmnValidator()
+        else -> SherpaModelCandidateValidator()
     }
 
 private fun createFsmnValidator(): ModelCandidateValidator {

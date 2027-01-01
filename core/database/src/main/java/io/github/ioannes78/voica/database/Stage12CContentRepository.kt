@@ -1,6 +1,10 @@
 package io.github.ioannes78.voica.database
 
 import androidx.room.withTransaction
+import io.github.ioannes78.voica.ai.AiSummaryRevisionCodec
+import io.github.ioannes78.voica.ai.AiSummaryRevisionDocument
+import io.github.ioannes78.voica.ai.AiSummaryRevisionEditor
+import io.github.ioannes78.voica.ai.SummaryResultCodec
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -36,6 +40,77 @@ data class EffectiveTranscriptionRef(
 data class EffectiveAiSummaryRef(
     val summaryId: String,
     val revisionId: String?,
+)
+
+/** Read-only current content from one Room snapshot; no adoption, recovery or writes. */
+data class RecordingCurrentContentSnapshot(
+    val recordingId: String,
+    val transcription: EffectiveTranscriptionRef?,
+    val transcriptionMode: String?,
+    val canonicalProfileId: String?,
+    val paragraphs: List<EffectiveTranscriptParagraph>,
+    val summary: EffectiveAiSummaryRef?,
+    val summaryModel: String?,
+    val summaryDisplayText: String?,
+    val summaryRevisionPayload: String?,
+    val summarySourceTranscriptionId: String?,
+    val summaryEvidence: List<AiSummaryEvidenceEntity>,
+    val summaryStructuredPayload: String? = null,
+)
+
+/** Existing structured revision format; never substitute an original when a selected
+ * revision cannot be decoded. Legacy unstructured results stay read-only. */
+fun RecordingCurrentContentSnapshot.editableSummaryDocument(): AiSummaryRevisionDocument? {
+    val ref = summary ?: return null
+    return runCatching {
+        if (ref.revisionId != null) {
+            AiSummaryRevisionCodec.decode(requireNotNull(summaryRevisionPayload))
+        } else {
+            AiSummaryRevisionCodec.fromOriginal(SummaryResultCodec.decode(
+                requireNotNull(summaryStructuredPayload), summaryEvidence.map { it.sourceRef }.toSet(),
+            ))
+        }
+    }.getOrNull()
+}
+
+enum class RecordingContentEditKind { TRANSCRIPT_PARAGRAPH, SUMMARY_TITLE, SUMMARY_OVERVIEW, SUMMARY_ITEM }
+
+data class RecordingContentEdit(val kind: RecordingContentEditKind, val targetId: String?, val text: String)
+
+/** Bounded presentation-only lexical result. No AI retrieval or Q&A route. */
+data class RecordingContentSearchHit(val recordingId: String, val kind: String, val title: String, val snippet: String)
+
+/** Metadata-only history page. No model output or native handle is loaded. */
+data class RecordingContentVersionRow(val id: String, val label: String, val createdAtMs: Long)
+
+/** Metadata-only revision stamp to invalidate an older destructive confirmation. */
+data class HistoricalContentRevisionStamp(
+    val currentRevisionId: String?,
+    val latestRevisionNumber: Int,
+    val metadataUpdatedAtMs: Long?,
+)
+
+data class RecordingContentHistory(
+    val recordingId: String,
+    val transcriptOffset: Int,
+    val summaryOffset: Int,
+    val currentTranscription: EffectiveTranscriptionRef?,
+    val currentSummary: EffectiveAiSummaryRef?,
+    val transcriptions: List<RecordingContentVersionRow>,
+    val summaries: List<RecordingContentVersionRow>,
+    val hasMoreTranscriptions: Boolean,
+    val hasMoreSummaries: Boolean,
+    val transcriptionRevisionStamps: Map<String, HistoricalContentRevisionStamp> = emptyMap(),
+    val summaryRevisionStamps: Map<String, HistoricalContentRevisionStamp> = emptyMap(),
+)
+
+enum class RecordingContentVersionKind { TRANSCRIPTION, SUMMARY }
+
+/** Read-only projection of a verified existing transcript segment; never a runtime handle. */
+data class CurrentCanonicalSegmentSeek(
+    val assetId: String,
+    val totalSampleCount: Long,
+    val startSampleIndex: Long,
 )
 
 data class ContentCompletionDecision(
@@ -320,6 +395,282 @@ class Stage12CContentRepository(
             searchIndexRebuilder.reindexEffectiveRecording(summary.recordingId)
         }
         return deleted
+    }
+
+    /** Read the existing current-effective selections and their payloads atomically.
+     *  Inactive/deleting recordings must not expose retained content. */
+    suspend fun loadRecordingCurrentContent(recordingId: String): RecordingCurrentContentSnapshot? =
+        database.withTransaction {
+            if (!database.recordingDao().isRecordingActive(recordingId)) return@withTransaction null
+            val transcription = resolveEffectiveTranscription(recordingId)
+            val transcript = transcription?.let { transcriptionDao.findTranscription(it.transcriptionId) }
+            check(transcription == null || (transcript?.recordingId == recordingId &&
+                transcript.state == TranscriptionStateValue.COMPLETED))
+            val paragraphs = transcription?.let {
+                loadEffectiveTranscriptParagraphs(it.transcriptionId)
+            }.orEmpty()
+            val summary = resolveEffectiveAiSummary(recordingId)
+            val entity = summary?.let { aiSummaryDao.findSummary(it.summaryId) }
+            check(summary == null || (entity?.recordingId == recordingId &&
+                entity.status == AiSummaryStateValue.COMPLETED))
+            entity?.transcriptionId?.let { sourceId ->
+                check(transcriptionDao.findTranscription(sourceId)?.recordingId == recordingId)
+            }
+            val revision = summary?.let { ref ->
+                ref.revisionId?.let { revisionId ->
+                    dao.findAiSummaryRevision(revisionId).also {
+                        check(it?.aiSummaryId == ref.summaryId)
+                    }
+                }
+            }
+            RecordingCurrentContentSnapshot(recordingId, transcription, transcript?.mode,
+                transcript?.canonicalProfileId, paragraphs, summary, entity?.model,
+                entity?.displayText, revision?.revisionPayloadJson, entity?.transcriptionId,
+                summary?.let { aiSummaryDao.loadEvidence(it.summaryId) }.orEmpty(), entity?.structuredPayloadJson)
+        }
+
+    /** One explicit edit of a currently displayed recording snapshot. The existing
+     * revision APIs and reindex run in the same outer transaction as stale/active checks.
+     * Keep all original versions and original evidence; do not fabricate timing. */
+    suspend fun editRecordingCurrentContent(
+        expected: RecordingCurrentContentSnapshot, edit: RecordingContentEdit,
+    ): Boolean = database.withTransaction {
+        val value = edit.text.trim()
+        if (value.isEmpty() || value.length > 16_384) return@withTransaction false
+        val current = loadRecordingCurrentContent(expected.recordingId)
+        if (current == null || current != expected) return@withTransaction false
+        when (edit.kind) {
+            RecordingContentEditKind.TRANSCRIPT_PARAGRAPH -> {
+                val ref = current.transcription ?: return@withTransaction false
+                val target = current.paragraphs.singleOrNull { it.stableId == edit.targetId }
+                    ?: return@withTransaction false
+                if (target.text == value) return@withTransaction false
+                val drafts = current.paragraphs.map { paragraph ->
+                    val changed = paragraph.stableId == target.stableId
+                    val timing = if (!changed) paragraph.timingQuality
+                    else if (paragraph.anchorStartSampleIndex != null && paragraph.anchorEndSampleIndexExclusive != null &&
+                        paragraph.timingQuality != TranscriptRevisionTimingQualityValue.APPROXIMATE) {
+                        TranscriptRevisionTimingQualityValue.ANCHORED
+                    } else TranscriptRevisionTimingQualityValue.APPROXIMATE
+                    TranscriptionRevisionParagraphDraft(
+                        if (changed) value else paragraph.text, paragraph.sourceAnchorRefsJson,
+                        paragraph.anchorStartSampleIndex, paragraph.anchorEndSampleIndexExclusive, paragraph.speakerId,
+                        paragraph.speakerDisplayMode, timing, changed || paragraph.isUserModified,
+                    )
+                }
+                createTranscriptionRevision(ref.transcriptionId, drafts)
+            }
+            else -> {
+                val ref = current.summary ?: return@withTransaction false
+                val document = current.editableSummaryDocument() ?: return@withTransaction false
+                val edited = when (edit.kind) {
+                    RecordingContentEditKind.SUMMARY_TITLE ->
+                        if (edit.targetId == null) AiSummaryRevisionEditor.editTitle(document, value) else return@withTransaction false
+                    RecordingContentEditKind.SUMMARY_OVERVIEW ->
+                        if (edit.targetId == null) AiSummaryRevisionEditor.editOverview(document, value) else return@withTransaction false
+                    RecordingContentEditKind.SUMMARY_ITEM -> {
+                        val target = edit.targetId ?: return@withTransaction false
+                        if (document.sections.flatMap { it.items }.count { it.id == target } != 1) return@withTransaction false
+                        AiSummaryRevisionEditor.editItem(document, target, value)
+                    }
+                    else -> return@withTransaction false
+                }
+                if (edited == document) return@withTransaction false
+                val encoded = AiSummaryRevisionCodec.encode(edited)
+                check(AiSummaryRevisionCodec.decode(encoded) == edited)
+                createAiSummaryRevision(ref.summaryId, encoded, edited.schemaVersion)
+            }
+        }
+        true
+    }
+
+    /** Explicit local lexical search via the existing Stage 14 FTS index.
+     * Refresh the existing index only on request, and exclude stale effective
+     * versions/revisions, inactive rows and corrupt selected summary revisions. */
+    suspend fun searchRecordingCurrentContent(query: String): List<RecordingContentSearchHit> =
+        database.withTransaction {
+            val term = query.trim()
+            if (term.isEmpty() || term.length > 100) return@withTransaction emptyList()
+            searchIndexRebuilder.rebuildIfRequired()
+            val types = setOf(SearchDocumentTypeValue.RECORDING, SearchDocumentTypeValue.TRANSCRIPT_UNIT,
+                SearchDocumentTypeValue.SUMMARY_TITLE_OVERVIEW, SearchDocumentTypeValue.SUMMARY_ITEM)
+            val rows = UnifiedSearchRepository(database).search(term, types, limit = 50)
+            val result = mutableListOf<RecordingContentSearchHit>()
+            for (row in rows) {
+                val id = row.recordingId ?: continue
+                if (!database.recordingDao().isRecordingActive(id)) continue
+                when (row.documentType) {
+                    SearchDocumentTypeValue.RECORDING -> Unit
+                    SearchDocumentTypeValue.TRANSCRIPT_UNIT -> {
+                        val ref = resolveEffectiveTranscription(id) ?: continue
+                        if (row.transcriptionId != ref.transcriptionId || row.revisionId != ref.revisionId) continue
+                    }
+                    SearchDocumentTypeValue.SUMMARY_TITLE_OVERVIEW, SearchDocumentTypeValue.SUMMARY_ITEM -> {
+                        val ref = resolveEffectiveAiSummary(id) ?: continue
+                        if (row.aiSummaryId != ref.summaryId || row.revisionId != ref.revisionId) continue
+                        if (ref.revisionId != null) {
+                            val revision = dao.findAiSummaryRevision(ref.revisionId) ?: continue
+                            if (revision.aiSummaryId != ref.summaryId ||
+                                runCatching { AiSummaryRevisionCodec.decode(revision.revisionPayloadJson) }.isFailure) continue
+                        }
+                    }
+                    else -> continue
+                }
+                result += RecordingContentSearchHit(id, row.documentType,
+                    row.displayTitle.take(120), row.displayText.take(240))
+            }
+            result.toList()
+        }
+
+    /** The bounded metadata page and effective selections share the same Room snapshot. */
+    suspend fun loadRecordingContentHistory(
+        recordingId: String, transcriptOffset: Int = 0, summaryOffset: Int = 0,
+    ): RecordingContentHistory? = database.withTransaction {
+        require(transcriptOffset >= 0 && summaryOffset >= 0)
+        if (!database.recordingDao().isRecordingActive(recordingId)) return@withTransaction null
+        val pageSize = 25
+        val transcripts = transcriptionDao.loadCompletedHistoryPage(recordingId, pageSize + 1, transcriptOffset)
+        val summaries = aiSummaryDao.loadCompletedHistoryPage(recordingId, pageSize + 1, summaryOffset)
+        val transcriptRows = transcripts.take(pageSize)
+        val summaryRows = summaries.take(pageSize)
+        val transcriptMetadata = transcriptRows.associate { it.id to dao.findTranscriptionMetadata(it.id) }
+        RecordingContentHistory(
+            recordingId, transcriptOffset, summaryOffset, resolveEffectiveTranscription(recordingId), resolveEffectiveAiSummary(recordingId),
+            transcriptRows.map { row ->
+                row.copy(label = transcriptMetadata[row.id]?.displayName?.takeIf { it.isNotBlank() } ?: row.label)
+            }, summaryRows, transcripts.size > pageSize, summaries.size > pageSize,
+            transcriptionRevisionStamps = transcriptRows.associate { row ->
+                val metadata = transcriptMetadata[row.id]
+                row.id to HistoricalContentRevisionStamp(metadata?.currentRevisionId,
+                    dao.maxTranscriptionRevisionNumber(row.id), metadata?.updatedAtMs)
+            },
+            summaryRevisionStamps = summaryRows.associate { row ->
+                val metadata = dao.findAiSummaryMetadata(row.id)
+                row.id to HistoricalContentRevisionStamp(metadata?.currentRevisionId,
+                    dao.maxAiSummaryRevisionNumber(row.id), metadata?.updatedAtMs)
+            },
+        )
+    }
+
+    /** Explicit selection only. Recheck active recording + both effective refs inside the
+     * existing Room transaction, including the existing search-index update. */
+    suspend fun adoptRecordingContentVersion(
+        expected: RecordingContentHistory, kind: RecordingContentVersionKind, targetId: String,
+    ): Boolean = database.withTransaction {
+        val recordingId = expected.recordingId
+        if (!database.recordingDao().isRecordingActive(recordingId) ||
+            resolveEffectiveTranscription(recordingId) != expected.currentTranscription ||
+            resolveEffectiveAiSummary(recordingId) != expected.currentSummary
+        ) return@withTransaction false
+        when (kind) {
+            RecordingContentVersionKind.TRANSCRIPTION -> {
+                if (expected.transcriptions.none { it.id == targetId }) return@withTransaction false
+                val target = transcriptionDao.findTranscription(targetId)
+                if (target?.recordingId != recordingId || target.state != TranscriptionStateValue.COMPLETED) {
+                    return@withTransaction false
+                }
+                setCurrentTranscriptionVersion(recordingId, targetId)
+            }
+            RecordingContentVersionKind.SUMMARY -> {
+                if (expected.summaries.none { it.id == targetId }) return@withTransaction false
+                val target = aiSummaryDao.findSummary(targetId)
+                if (target?.recordingId != recordingId || target.status != AiSummaryStateValue.COMPLETED ||
+                    (target.transcriptionId != null &&
+                        transcriptionDao.findTranscription(target.transcriptionId)?.recordingId != recordingId)
+                ) return@withTransaction false
+                setCurrentAiSummaryVersion(recordingId, targetId)
+            }
+        }
+        true
+    }
+
+    /** Explicitly delete a non-current completed version from the exact visible history page.
+     * Preserve current selections and summary provenance; reuse the existing delete and index
+     * transaction. A stale page, missing recording or dependent summary cannot delete data. */
+    suspend fun deleteHistoricalRecordingContentVersion(
+        expected: RecordingContentHistory, kind: RecordingContentVersionKind, targetId: String,
+    ): Boolean = database.withTransaction {
+        val current = loadRecordingContentHistory(expected.recordingId, expected.transcriptOffset, expected.summaryOffset)
+        if (current == null || current != expected) return@withTransaction false
+        val outcome = when (kind) {
+            RecordingContentVersionKind.TRANSCRIPTION -> {
+                if (targetId == current.currentTranscription?.transcriptionId ||
+                    current.transcriptions.none { it.id == targetId }) return@withTransaction false
+                val target = transcriptionDao.findTranscription(targetId)
+                if (target?.recordingId != current.recordingId ||
+                    target.state != TranscriptionStateValue.COMPLETED) return@withTransaction false
+                deleteTranscriptionVersion(targetId)
+            }
+            RecordingContentVersionKind.SUMMARY -> {
+                if (targetId == current.currentSummary?.summaryId ||
+                    current.summaries.none { it.id == targetId }) return@withTransaction false
+                val target = aiSummaryDao.findSummary(targetId)
+                if (target?.recordingId != current.recordingId ||
+                    target.status != AiSummaryStateValue.COMPLETED) return@withTransaction false
+                deleteAiSummaryVersion(targetId)
+            }
+        }
+        if (outcome !is ContentVersionDeleteResult.Deleted) return@withTransaction false
+        // A selection changed unexpectedly: fail the outer Room transaction, including the delete.
+        check(resolveEffectiveTranscription(current.recordingId) == current.currentTranscription)
+        check(resolveEffectiveAiSummary(current.recordingId) == current.currentSummary)
+        true
+    }
+
+    /**
+     * Re-resolve the exact current summary at click time. Only original, exact segment evidence
+     * is admitted here; speaker spans and edited anchors require their own verified mapping.
+     */
+    suspend fun resolveCurrentSummarySegmentSeek(
+        recordingId: String, summaryId: String, evidenceId: String,
+    ): CurrentCanonicalSegmentSeek? = database.withTransaction {
+        if (!database.recordingDao().isRecordingActive(recordingId) ||
+            resolveCurrentAiSummaryId(recordingId) != summaryId) return@withTransaction null
+        val summary = aiSummaryDao.findSummary(summaryId) ?: return@withTransaction null
+        if (summary.recordingId != recordingId || summary.status != AiSummaryStateValue.COMPLETED) return@withTransaction null
+        val sourceId = summary.transcriptionId ?: return@withTransaction null
+        val transcript = transcriptionDao.findTranscription(sourceId) ?: return@withTransaction null
+        if (transcript.recordingId != recordingId || transcript.state != TranscriptionStateValue.COMPLETED ||
+            transcript.canonicalProfileId != "CANONICAL_PCM16_16000_MONO_WAV_V1") return@withTransaction null
+        val evidence = aiSummaryDao.loadEvidence(summaryId).singleOrNull { it.id == evidenceId }
+            ?: return@withTransaction null
+        if (evidence.aiSummaryId != summaryId || evidence.sourceKind != "TRANSCRIPT_SEGMENT" ||
+            evidence.startSampleIndex < 0L || evidence.endSampleIndexExclusive <= evidence.startSampleIndex ||
+            evidence.endSampleIndexExclusive > transcript.totalSampleCount) return@withTransaction null
+        val segment = transcriptionDao.loadSegments(sourceId).singleOrNull { it.id == evidence.sourceId }
+            ?: return@withTransaction null
+        if (segment.transcriptionId != sourceId || segment.startSampleIndex != evidence.startSampleIndex ||
+            segment.endSampleIndexExclusive != evidence.endSampleIndexExclusive) return@withTransaction null
+        resolveCanonicalSegmentSeek(recordingId, transcript, segment)
+    }
+
+    /** Original exact segment only: a revised or no-longer-current transcript is not a seek authority. */
+    suspend fun resolveCurrentTranscriptSegmentSeek(
+        recordingId: String, transcriptionId: String, segmentId: String,
+    ): CurrentCanonicalSegmentSeek? = database.withTransaction {
+        if (!database.recordingDao().isRecordingActive(recordingId) ||
+            resolveEffectiveTranscription(recordingId) != EffectiveTranscriptionRef(transcriptionId, null)) return@withTransaction null
+        val transcript = transcriptionDao.findTranscription(transcriptionId) ?: return@withTransaction null
+        val segment = transcriptionDao.loadSegments(transcriptionId).singleOrNull { it.id == segmentId }
+            ?: return@withTransaction null
+        resolveCanonicalSegmentSeek(recordingId, transcript, segment)
+    }
+
+    private suspend fun resolveCanonicalSegmentSeek(
+        recordingId: String, transcript: TranscriptionEntity, segment: TranscriptSegmentEntity,
+    ): CurrentCanonicalSegmentSeek? {
+        if (transcript.recordingId != recordingId || transcript.state != TranscriptionStateValue.COMPLETED ||
+            transcript.canonicalProfileId != "CANONICAL_PCM16_16000_MONO_WAV_V1" ||
+            segment.transcriptionId != transcript.id || segment.startSampleIndex < 0L ||
+            segment.endSampleIndexExclusive <= segment.startSampleIndex ||
+            segment.endSampleIndexExclusive > transcript.totalSampleCount) return null
+        val asset = database.recordingDao().findAsset(recordingId, AudioAssetRole.CANONICAL_WAV) ?: return null
+        if (asset.recordingId != recordingId || asset.assetId != transcript.sourceCanonicalAssetId ||
+            asset.integrityState != AudioIntegrityState.VERIFIED || asset.formatValidationState != AudioValidationState.VALID ||
+            asset.sampleRateHz != 16_000 || asset.channelCount != 1 ||
+            !asset.sha256.matches(Regex("[0-9a-fA-F]{64}")) ||
+            !asset.sha256.equals(transcript.sourceCanonicalSha256, ignoreCase = true)) return null
+        return CurrentCanonicalSegmentSeek(asset.assetId, transcript.totalSampleCount, segment.startSampleIndex)
     }
 
     suspend fun resolveCurrentTranscriptionId(recordingId: String): String? {

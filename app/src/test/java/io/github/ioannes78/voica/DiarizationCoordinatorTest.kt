@@ -6,6 +6,13 @@ import androidx.test.core.app.ApplicationProvider
 import io.github.ioannes78.voica.audio.PcmReadResult
 import io.github.ioannes78.voica.audio.PcmSource
 import io.github.ioannes78.voica.audio.PcmSourceResolver
+import io.github.ioannes78.voica.database.AudioAssetEntity
+import io.github.ioannes78.voica.database.AudioAssetRole
+import io.github.ioannes78.voica.database.AudioDerivationEntity
+import io.github.ioannes78.voica.database.AudioDerivationState
+import io.github.ioannes78.voica.database.AudioIntegrityState
+import io.github.ioannes78.voica.database.AudioValidationState
+import io.github.ioannes78.voica.audio.CanonicalPcmProfile
 import io.github.ioannes78.voica.database.CanonicalTranscriptionLineage
 import io.github.ioannes78.voica.database.DiarizationRepository
 import io.github.ioannes78.voica.database.DiarizationStateValue
@@ -97,6 +104,20 @@ class DiarizationCoordinatorTest {
                     updatedAtMs = 1L,
                 ),
             )
+            database.recordingDao().insertAssetIgnore(AudioAssetEntity(
+                assetId = "canonical-stage9", recordingId = RECORDING_ID,
+                role = AudioAssetRole.CANONICAL_WAV, relativePath = "canonical/stage9.wav",
+                container = "WAV", codec = "PCM", sampleFormat = "PCM16_LE",
+                sampleRateHz = 16000, channelCount = 1, sizeBytes = 44L + TOTAL_SAMPLES * 2L,
+                sha256 = "a".repeat(64), integrityState = AudioIntegrityState.VERIFIED,
+                formatValidationState = AudioValidationState.VALID, createdAtMs = 1L, verifiedAtMs = 1L,
+            ))
+            database.recordingDao().upsertDerivation(AudioDerivationEntity(
+                recordingId = RECORDING_ID, profileId = CanonicalPcmProfile.PROFILE_ID,
+                sourceSha256 = "b".repeat(64), sourceAssetId = "device-1",
+                outputAssetId = "canonical-stage9", pipelineVersion = 1, state = AudioDerivationState.READY,
+                startedAtMs = 1L, updatedAtMs = 1L, completedAtMs = 1L, errorCode = null, errorDetail = null,
+            ))
         }
     }
 
@@ -245,6 +266,37 @@ class DiarizationCoordinatorTest {
         descriptors.forEach { descriptor ->
             assertFalse(registry.isInUse(descriptor.modelId, descriptor.version, descriptor.revision))
         }
+    }
+
+    @Test
+    fun changedCanonicalIdentityCannotPersistSpeakerTurns() = runBlocking {
+        val descriptors = requiredDescriptors()
+        var sha = "a".repeat(64)
+        var opens = 0
+        val coordinator = DiarizationCoordinator(
+            scope = scope,
+            pcmSourceResolver = object : PcmSourceResolver {
+                override suspend fun resolvePcmSource(recordingId: String): PcmSource {
+                    opens++
+                    if (opens > 1) sha = "d".repeat(64)
+                    return PatternPcmSource(TOTAL_SAMPLES)
+                }
+            },
+            diarizationRepository = diarizationRepository,
+            transcriptionRepository = transcriptionRepository,
+            loadCanonicalLineage = { recordingId, profileId ->
+                CanonicalTranscriptionLineage(recordingId, "canonical-stage9", sha, profileId, 1)
+            },
+            modelManager = FakeModelManager(descriptors.associate { it.modelId to active(it) }),
+            modelUseRegistry = ModelUseRegistry(),
+            engineProvider = FakeEngineProvider(),
+        )
+        assertTrue(coordinator.start(RECORDING_ID))
+        coordinator.state.filterIsInstance<DiarizationRunState.Failed>().first()
+        val run = diarizationRepository.observeRuns(RECORDING_ID).first().single()
+        assertEquals(DiarizationStateValue.FAILED_RECOVERABLE, run.state)
+        assertTrue(diarizationRepository.loadTurns(run.id).isEmpty())
+        assertTrue(diarizationRepository.loadSpeakers(run.id).isEmpty())
     }
 
     private fun coordinator(

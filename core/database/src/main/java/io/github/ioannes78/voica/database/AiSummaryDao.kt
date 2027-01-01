@@ -4,12 +4,16 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface AiSummaryDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertSummary(summary: AiSummaryEntity)
+
+    @Update
+    suspend fun updateSummary(summary: AiSummaryEntity): Int
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertEvidence(evidence: List<AiSummaryEvidenceEntity>)
@@ -20,11 +24,36 @@ interface AiSummaryDao {
     @Query(
         """
         SELECT * FROM ai_summaries
+        WHERE promptVersion = :promptVersion AND status IN (:statuses)
+        ORDER BY createdAtMs ASC
+        """,
+    )
+    suspend fun loadByPromptVersionAndStatuses(
+        promptVersion: Int,
+        statuses: List<String>,
+    ): List<AiSummaryEntity>
+
+    @Query(
+        """
+        SELECT * FROM ai_summaries
         WHERE recordingId = :recordingId
         ORDER BY createdAtMs DESC
         """,
     )
     fun observeForRecording(recordingId: String): Flow<List<AiSummaryEntity>>
+
+    @Query("""
+        SELECT id, model AS label, createdAtMs FROM ai_summaries
+        WHERE recordingId = :recordingId AND status = 'COMPLETED'
+          AND (transcriptionId IS NULL OR EXISTS (
+            SELECT 1 FROM transcriptions AS src
+            WHERE src.id = ai_summaries.transcriptionId AND src.recordingId = :recordingId
+          ))
+        ORDER BY createdAtMs DESC, id ASC LIMIT :limit OFFSET :offset
+    """)
+    suspend fun loadCompletedHistoryPage(
+        recordingId: String, limit: Int, offset: Int,
+    ): List<RecordingContentVersionRow>
 
     @Query(
         """

@@ -1,10 +1,10 @@
 package io.github.ioannes78.voica.playback
 
-internal class PlaybackFocusPolicy {
+internal class PlaybackFocusPolicy(private val allowResumeOnGain: Boolean = true) {
     private var resumeEligible = false
 
     fun onTransientLoss(wasPlaying: Boolean) {
-        resumeEligible = wasPlaying
+        resumeEligible = allowResumeOnGain && wasPlaying
     }
 
     fun cancelResume() {

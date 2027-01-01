@@ -1,6 +1,5 @@
 package io.github.ioannes78.voica
 
-import io.github.ioannes78.voica.audio.PlaybackController
 import io.github.ioannes78.voica.database.LibraryDeleteResult
 import io.github.ioannes78.voica.database.LocalDeletePreparation
 import io.github.ioannes78.voica.database.RecordingLibraryRepository
@@ -30,15 +29,13 @@ interface RecordingDeletionHooks {
 }
 
 class DefaultRecordingDeletionHooks(
-    private val playbackController: PlaybackController,
+    private val playbackController: ServiceBackedPlaybackController,
     private val canonicalAudioCoordinator: CanonicalAudioCoordinator,
     private val transcriptionCoordinator: TranscriptionCoordinator,
     private val diarizationCoordinator: DiarizationCoordinator,
 ) : RecordingDeletionHooks {
     override suspend fun stopPlaybackIfTarget(recordingId: String) {
-        if (playbackController.snapshot.value.recordingId == recordingId) {
-            playbackController.unload()
-        }
+        playbackController.unloadIfRecording(recordingId)
     }
 
     override suspend fun cancelCanonicalAndAwait(recordingId: String) {

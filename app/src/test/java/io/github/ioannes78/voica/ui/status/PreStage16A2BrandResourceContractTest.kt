@@ -1,6 +1,8 @@
 package io.github.ioannes78.voica.ui.status
 
+import io.github.ioannes78.voica.CoreQaPolicy
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -108,6 +110,14 @@ class Stage16XWenzhiBrandResourceContractTest {
         assertTrue(settings.contains("关于闻知"))
         assertTrue(settings.contains("闻知 WENZHI"))
 
+        // Preserve the historic product/QA contract, with exactly one new package exception.
+        listOf("io.github.ioannes78.voica", "io.github.ioannes78.voica.qa",
+            "io.github.ioannes78.voica.m4blab", "io.github.ioannes78.voica.debug",
+            "example.coreqa", "io.github.ioannes78.voica.coreqa.other").forEach { id ->
+            assertEquals("WENZHI", CoreQaPolicy.exportDirectory(id))
+        }
+        assertEquals("WENZHI-CoreQA", CoreQaPolicy.exportDirectory(CoreQaPolicy.PACKAGE))
+
         listOf(
             sourceRoot.resolve("ContentTextExportCoordinator.kt"),
             sourceRoot.resolve("LocalAudioExportCoordinator.kt"),
@@ -121,9 +131,13 @@ class Stage16XWenzhiBrandResourceContractTest {
                 "${sourceFile.name} still uses a Voica fallback export name",
                 source.contains("\"Voica-\""),
             )
-            assertTrue(
-                "${sourceFile.name} must use the WENZHI default export directory",
-                source.contains("DIRECTORY_DOWNLOADS + \"/WENZHI/\""),
+            // Both insertion and collision lookup must use the same exact-package directory policy.
+            val directoryExpression =
+                "DIRECTORY_DOWNLOADS + \"/\" + CoreQaPolicy.exportDirectory(appContext.packageName) + \"/\""
+            assertEquals(
+                "${sourceFile.name} must route both insertion and collision lookup through WENZHI policy",
+                2,
+                source.split(directoryExpression).size - 1,
             )
         }
     }
